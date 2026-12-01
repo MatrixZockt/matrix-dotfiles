@@ -71,6 +71,14 @@ done
 if [[ $DRY_RUN -eq 0 ]]; then
     command -v gtk-update-icon-cache >/dev/null && \
         gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1
+    # ...and the MIME cache, which is the other half of the same job. It is what
+    # file managers and gio read to answer "what opens this type": an entry that
+    # was just copied in is not offered as a handler for the types it claims
+    # until this runs. The visible symptom is the AppImage double-click doing
+    # nothing on a fresh install -- the entry exists, the helper exists, and the
+    # mimeinfo.cache still lists the old answer.
+    command -v update-desktop-database >/dev/null && \
+        update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1
 fi
 
 # systemd USER units from extras/systemd. These are what make a helper survive

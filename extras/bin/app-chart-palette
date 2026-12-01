@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""app-chart-palette — the two GTK4 apps that draw their charts themselves.
+
+WHY THIS EXISTS
+    Two apps on this desktop paint charts with colours compiled into them, so
+    no stylesheet on earth reaches those pixels:
+
+      Baobab 50  -- baobab-chart.vala does, in construct():
+                      chart_colors[0].parse("#e01b24");
+                      ... through chart_colors[5].parse("#9141ac");
+                    and get_item_color() parses "#d3d6d1" (the centre) and
+                    "#e0e2dd" (the same centre, hovered). The Vala source is
+                    the only place those live; the shipped binary carries the
+                    eight strings and no stylesheet rules that could shadow
+                    them, so every ring in the sunburst is Adwaita's six-hue
+                    spectrum next to a desktop with one muted accent.
+
+      LACT 0.10.1 -- lact-gui/src/app/graphs_window/plot/mod.rs defines
+                    PlotColorScheme as a Rust constant: accent_bg
+                    RGBAColor(53, 132, 228, 1.0) and plot background
+                    RGBAColor(29, 29, 32, 1.0). The series lines themselves are
+                    coloured by plotters' Palette99 in render_thread.rs, which
+                    is a 21-entry table of RGB triples compiled into the binary.
+                    LACT's own CSS is already taking this palette -- the window,
+                    sidebar and buttons are right -- only the plotted pixels are
+                    not.
+
+WHAT IT DOES
+    Nothing is written into /usr: the system binaries stay exactly as pacman
+    shipped them. Each is COPIED to ~/.local/bin (which precedes /usr/bin on
+    this session's PATH, so the .desktop entries' bare "baobab %U" and
+    "lact gui" resolve to the copy) and the colour bytes are rewritten in the
+    copy. Reversible by deleting the two files; no root anywhere.
+
+    Rewriting is byte-exact with an expected occurrence count per signature, so
+    an upstream change that moves or renames a constant makes this FAIL loudly
+    instead of silently writing a wrong colour. Re-run it after a package
+    upgrade: it always re-copies the current system binary first, so a stale
+    copy cannot linger.
+
+    The palette is gtk-4.0/gtk.css's: accent #cbc4cb on #141313. Baobab's six
+    ring steps are a muted ramp of that accent (hierarchy, not status -- six
+    saturated hues in one circle is the "different program" look the GTK4 sheet
+    exists to remove). LACT's series take the accent plus the status pastels
+    with two lighter and two darker steps, because those lines do mean
+    different things side by side and have to stay tellable apart.
+
+USAGE
+    app-chart-palette            # rebuild both copies from the system binaries
+    app-chart-palette --revert   # delete the copies, back to stock apps
+"""
+
+import os
+import shutil
+import struct
+import sys
+
+DEST = os.path.join(os.environ.get("XDG_BIN_HOME") or os.path.expanduser("~/.local/bin"))
+
+# Baobab's six chart hues and its two centre-ring greys, as 7-byte ASCII hex
+# strings. Each is unique in the binary (checked below), so a plain replace is
+# unambiguous. Order is the source order in baobab-chart.vala.
+BAOBAB = {
+    "/usr/bin/baobab": [
+        (b"#e01b24", b"#d9d1d9"),   # chart_colors[0] -> accent, light end
+        (b"#ff7800", b"#c2b4b6"),   # chart_colors[1] -> warm grey
+        (b"#f6d32d", b"#a8a8b0"),   # chart_colors[2] -> cool grey
+        (b"#33d17a", b"#8d8a92"),   # chart_colors[3]
+        (b"#3584e4", b"#6e6a72"),   # chart_colors[4]
+        (b"#9141ac", b"#524e56"),   # chart_colors[5] -> dark end
+        (b"#d3d6d1", b"#cbc4cb"),   # centre ring
+        (b"#e0e2dd", b"#f2eef3"),   # centre ring, hovered
+    ],
+}
+
+
+def rgba(r, g, b, a=1.0):
+    """One RGBAColor: three u8s, five bytes of padding, then the f64 alpha.
+
+    That layout is what makes these findable at all -- PlotColorScheme::DARK's
+    values all carry alpha 1.0, so accent and background each have a 16-byte
+    signature that occurs a known number of times. The light scheme's values are
+    different bytes and are left alone; this desktop is dark-only.
+    """
+    return bytes((r, g, b)) + b"\x00" * 5 + struct.pack("<d", a)
+
+
+# The series colours of the history graphs. PlotColorScheme is NOT what draws a
+# series -- render_thread.rs colours each one with plotters' Palette99
+# (`Palette99::pick(idx).to_rgba()`), the 21 "99% accessibility" colours from
+# plotters/src/style/palette.rs, compiled in as a flat array of 21 RGB triples:
+# (230,25,75), (60,180,75), (255,225,25), ... (0,0,0). That blob occurs exactly
+# once in the binary, so it can be rewritten as a whole.
+#
+# The replacement is this desktop's palette: the accent plus the status pastels
+# and two lighter/darker steps of each, all muted so seven lines in one card do
+# not turn into a colour wash.
+#
+# NOTE THE CHANNEL ORDER. This build renders the palette R/B-swapped (measured:
+# the first series, stored as (230,25,75), appears on screen as #4B19E6, and the
+# yellow (255,225,25) appears as #19E1FF; no un-swapped copy of either exists in
+# a screenshot). So each colour is stored byte-reversed to DISPLAY as written
+# here. If a future LACT fixes that swap, these need reversing again -- which is
+# exactly what the occurrence check is for: re-check the rendering after an
+# upgrade rather than trusting this file blind.
+LACT_PALETTE_DISPLAYED = [
+    (0xCB, 0xC4, 0xCB),  # accent
+    (0xE5, 0xA1, 0xA6),  # rose
+    (0xE5, 0xC0, 0x7B),  # amber
+    (0x9E, 0xD6, 0xA8),  # sage
+    (0x9D, 0xB6, 0xCC),  # cool grey-blue
+    (0xC9, 0xA6, 0xCF),  # mauve
+    (0xB9, 0xB0, 0xA4),  # stone
+    (0xDE, 0xD7, 0xDE),
+    (0xF2, 0xC4, 0xC7),
+    (0xF1, 0xD9, 0xAB),
+    (0xC4, 0xE8, 0xCA),
+    (0xC2, 0xD4, 0xE0),
+    (0xE0, 0xC6, 0xE4),
+    (0xD3, 0xCC, 0xC2),
+    (0xA2, 0x9A, 0xA2),
+    (0xBD, 0x7C, 0x81),
+    (0xB8, 0x96, 0x5A),
+    (0x7B, 0xA8, 0x87),
+    (0x7C, 0x93, 0xA5),
+    (0xA3, 0x81, 0xA8),
+    (0x94, 0x8D, 0x83),
+]
+
+
+def swapped_palette_blob():
+    return b"".join(bytes((b, g, r)) for r, g, b in LACT_PALETTE_DISPLAYED)
+
+
+# plotters' Palette99, in its own order, so the replacement is byte-for-byte the
+# same length and replaces the whole table rather than a prefix of it.
+PLOTTERS_PALETTE99 = [
+    (230, 25, 75), (60, 180, 75), (255, 225, 25), (0, 130, 200), (245, 130, 48),
+    (145, 30, 180), (70, 240, 240), (240, 50, 230), (210, 245, 60), (250, 190, 190),
+    (0, 128, 128), (230, 190, 255), (170, 110, 40), (255, 250, 200), (128, 0, 0),
+    (170, 255, 195), (128, 128, 0), (255, 215, 180), (0, 0, 128), (128, 128, 128),
+    (0, 0, 0),
+]
+
+LACT = {
+    "/usr/bin/lact": [
+        # The series table itself.
+        (
+            b"".join(bytes(c) for c in PLOTTERS_PALETTE99),
+            swapped_palette_blob(),
+            1,
+        ),
+        # accent_bg: LIGHT and DARK both name Adwaita's 53,132,228 -> 2 hits.
+        # Near-neutral, so the channel swap above does not matter for it.
+        (rgba(53, 132, 228), rgba(0xCB, 0xC4, 0xCB), 2),   # -> #cbc4cb
+        (rgba(29, 29, 32), rgba(0x14, 0x13, 0x13), 1),     # plot bg -> #141313
+    ],
+}
+
+
+def patch(source, replacements, name):
+    target = os.path.join(DEST, name)
+    if not os.path.exists(source):
+        return f"{name}: {source} missing, skipped"
+
+    os.makedirs(DEST, exist_ok=True)
+    with open(source, "rb") as f:
+        data = f.read()
+
+    for entry in replacements:
+        old, new = entry[0], entry[1]
+        expected = entry[2] if len(entry) > 2 else 1
+        found = data.count(old)
+        if found != expected:
+            return (
+                f"{name}: expected {expected} occurrence(s) of {old.hex()} in "
+                f"{source}, found {found} -- the package changed, review this "
+                f"script before trusting it"
+            )
+        data = data.replace(old, new)
+
+    with open(target, "wb") as f:
+        f.write(data)
+    shutil.copymode(source, target)
+    return f"{name}: rebuilt {target} from {source} ({len(replacements)} colours)"
+
+
+def main():
+    if "--revert" in sys.argv:
+        for name in ("baobab", "lact"):
+            path = os.path.join(DEST, name)
+            if os.path.exists(path):
+                os.unlink(path)
+                print(f"{name}: removed {path}")
+            else:
+                print(f"{name}: no copy at {path}")
+        return 0
+
+    status = 0
+    for source, replacements in BAOBAB.items():
+        message = patch(source, replacements, os.path.basename(source))
+        print(message)
+        status |= 0 if message.startswith(os.path.basename(source) + ": rebuilt") else 1
+    for source, replacements in LACT.items():
+        message = patch(source, replacements, os.path.basename(source))
+        print(message)
+        status |= 0 if message.startswith(os.path.basename(source) + ": rebuilt") else 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

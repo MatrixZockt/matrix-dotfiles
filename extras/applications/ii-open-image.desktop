@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Images
+GenericName=Image Viewer
+Comment=View images, repairing ones that arrived cut short
+Exec=/home/matrix/.local/bin/ii-open-image %U
+Icon=org.gnome.Loupe
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/avif;image/heif;image/bmp;image/tiff;
+StartupNotify=true
+X-GNOME-UsesNotifications=false

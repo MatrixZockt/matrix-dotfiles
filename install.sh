@@ -235,6 +235,24 @@ else
     echo "  mime    (dry run) appimage-run would become the double-click handler for AppImages/executables"
 fi
 
+# Pictures open through ii-open-image, which is Loupe with one repair in front
+# of it: a file that arrived cut short (Slack hands over a PNG whose tail was
+# never received, and Loupe answers with "unexpected end of file") is rebuilt
+# from the rows that did arrive instead of being refused. Claimed for every
+# type the entry lists, because a truncated file is only discovered at open
+# time -- unlike the AppImage block above, which defers to an existing choice.
+# Every file that is already whole passes through untouched, so the only thing
+# a plain viewer would do differently is fail.
+if [[ $DRY_RUN -eq 0 ]]; then
+    for mime in image/png image/jpeg image/webp image/gif \
+                image/avif image/heif image/bmp image/tiff; do
+        xdg-mime default ii-open-image.desktop "$mime" && \
+            echo "  mime    $mime -> ii-open-image.desktop"
+    done
+else
+    echo "  mime    (dry run) ii-open-image would become the handler for image files"
+fi
+
 echo
 if [[ $DRY_RUN -eq 1 ]]; then
     echo "dry run: nothing was changed."

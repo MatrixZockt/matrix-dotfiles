@@ -1,0 +1,231 @@
+#!/bin/bash
+# ii-open-image -- the desktop's "open this picture" handler.
+#
+# WHY THIS EXISTS
+#
+# Clicking an image in Slack (or Discord, or a chat window) saves it and then
+# opens it in Loupe, and Loupe answers with a dialog full of Rust paths:
+#
+#   Remote error: org.gnome.glycin.Error.LoadingError:
+#   glycin-loaders/glycin-image-rs/src/lib.rs:207:33:
+#   glycin-utils/src/image_rs.rs:85:42: unexpected end of file
+#
+# "unexpected end of file" is not a viewer problem. It means the file really
+# does end early: the PNG (or JPEG) was never received in one piece. Measured
+# on this machine, 2026-12-01, the two images Slack handed over that produced
+# that dialog were both cut inside their LAST IDAT chunk -- 824 of 900 and 864
+# of 900 rows present, no IEND at all -- so the sender's copy, or the transfer,
+# lost the tail, and every decoder is right to refuse it.
+#
+# A truncated PNG is not worthless, though: the rows that DID arrive are intact
+# pixels. This handler rebuilds those rows into a valid PNG (the missing tail
+# is filled white and said out loud in a notification), appends the end marker
+# to a truncated JPEG, and only then opens the result. What you get is the part
+# of the picture that actually arrived, instead of a traceback.
+#
+# It also waits for a file that is still being written. An app that starts the
+# viewer a heartbeat after the first byte lands hands over a partial file that
+# is about to become complete; waiting for the size to stop moving is the
+# difference between "truncated" and "not finished yet".
+#
+# A file that is already whole is passed straight through -- the only cost is
+# one stat() and (when it looks final) no wait at all.
+#
+#   ii-open-image <file-or-uri> [more...]
+#
+# Repaired copies go to $XDG_CACHE_HOME/ii-open-image/, keyed by content hash,
+# so the original is never touched and a re-download with the same content is
+# repaired once.
+set -u
+
+[ "$#" -gt 0 ] || { echo "ii-open-image: nothing to open" >&2; exit 2; }
+
+viewer="${II_IMAGE_VIEWER:-loupe}"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/ii-open-image"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/ii"
+log="$state/image-open.log"
+mkdir -p "$cache" "$state" 2>/dev/null
+
+note() {
+    printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$log" 2>/dev/null
+}
+
+# A URI if the caller sent one (desktop entries pass %U), a path if not.
+to_path() {
+    case "$1" in
+    file://*) python3 - "$1" <<'PY'
+import sys, urllib.parse
+print(urllib.parse.unquote(urllib.parse.urlparse(sys.argv[1]).path))
+PY
+        ;;
+    *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# Wait for a file whose size is still moving. Only files written in the last
+# couple of seconds are suspect: anything older has had its chance.
+settle() {
+    local f="$1" prev cur i
+    [ -f "$f" ] || return 0
+    prev=$(stat -c%s -- "$f" 2>/dev/null) || return 0
+    [ -n "$prev" ] || return 0
+    # Older than 3s: the write is over, no reason to sleep.
+    local age=$(( $(date +%s) - $(stat -c%Y -- "$f" 2>/dev/null || echo 0) ))
+    [ "$age" -gt 3 ] && return 0
+    for i in $(seq 1 20); do
+        sleep 0.15
+        cur=$(stat -c%s -- "$f" 2>/dev/null) || return 0
+        [ "$cur" = "$prev" ] || { prev=$cur; continue; }
+        return 0
+    done
+}
+
+# Repair (if needed) and print the path to open. Prints nothing on failure, so
+# the caller falls back to the original file.
+repair() {
+    local f="$1"
+    python3 - "$f" "$cache" <<'PY'
+import hashlib, os, struct, sys, zlib
+
+src, cache = sys.argv[1], sys.argv[2]
+
+def data(p, n=None):
+    with open(p, "rb") as fh:
+        return fh.read() if n is None else fh.read(n)
+
+def chunk(typ, payload):
+    return (struct.pack(">I", len(payload)) + typ + payload +
+            struct.pack(">I", zlib.crc32(typ + payload) & 0xFFFFFFFF))
+
+def rebuild_png(raw):
+    """Rows that survived -> a valid PNG, missing rows filled white."""
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    off, idat, ihdr = 8, bytearray(), None
+    while off + 8 <= len(raw):
+        ln, = struct.unpack(">I", raw[off:off + 4])
+        typ = raw[off + 4:off + 8]
+        body = raw[off + 8:off + 8 + ln]
+        if typ == b"IHDR":
+            ihdr = body
+        elif typ == b"IDAT":
+            idat += body            # a cut chunk contributes what it has
+        if typ in (b"IEND",) or off + 12 + ln > len(raw):
+            break
+        off += 12 + ln
+    if ihdr is None or not idat:
+        return None
+    w, h, depth, ctype, comp, filt, inter = struct.unpack(">IIBBBBB", ihdr[:13])
+    # Only the two layouts screenshots and generated art actually use.
+    if depth != 8 or comp != 0 or filt != 0 or inter != 0 or ctype not in (2, 6):
+        return None
+    bpp = 3 if ctype == 2 else 4
+    stride = 1 + w * bpp
+    try:
+        plain = zlib.decompressobj().decompress(bytes(idat))
+    except zlib.error:
+        return None
+    whole = len(plain) // stride
+    if whole == 0:
+        return None
+    # Undo the per-row filters so the pixels can be re-encoded from scratch.
+    rows, prev = [], bytearray(w * bpp)
+    for r in range(whole):
+        base = r * stride
+        ft = plain[base]
+        line = bytearray(plain[base + 1:base + stride])
+        for i in range(len(line)):
+            a = line[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if ft == 1:
+                line[i] = (line[i] + a) & 0xFF
+            elif ft == 2:
+                line[i] = (line[i] + b) & 0xFF
+            elif ft == 3:
+                line[i] = (line[i] + ((a + b) >> 1)) & 0xFF
+            elif ft == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+        rows.append(bytes(line))
+        prev = line
+    missing = h - whole
+    if missing < 1:
+        return None                 # complete after all
+    white = b"\xff" * (w * bpp)
+    rows.extend([white] * missing)
+    body = b"".join(b"\x00" + r for r in rows)
+    out = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+           chunk(b"IDAT", zlib.compress(body, 6)) + chunk(b"IEND", b""))
+    return out, missing
+
+def finish(raw):
+    """(bytes or None, rows lost) -- None means nothing to repair."""
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        if b"IEND" in raw[-12:]:
+            return None
+        return rebuild_png(raw)
+    if raw[:2] == b"\xff\xd8":       # JPEG: the tail marker is enough
+        if raw.rstrip(b"\x00")[-2:] == b"\xff\xd9":
+            return None
+        return raw + b"\xff\xd9", 0
+    return None
+
+try:
+    raw = data(src)
+except OSError:
+    sys.exit(0)
+
+res = finish(raw)
+if not res:
+    sys.exit(0)
+out, lost = res
+
+key = hashlib.sha1(raw).hexdigest()[:16]
+stem = os.path.splitext(os.path.basename(src))[0] or "image"
+ext = ".jpg" if out[:2] == b"\xff\xd8" else ".png"
+path = os.path.join(cache, f"{stem}-{key}{ext}")
+try:
+    with open(path, "wb") as fh:
+        fh.write(out)
+except OSError:
+    sys.exit(0)
+print(f"{path}\t{lost}")
+PY
+}
+
+paths=()
+repaired=()
+for arg in "$@"; do
+    p="$(to_path "$arg")"
+    [ -f "$p" ] || continue
+    settle "$p"
+    res="$(repair "$p" 2>/dev/null)"
+    if [ -n "$res" ]; then
+        out="${res%%$'\t'*}"
+        lost="${res##*$'\t'}"
+        note "repaired $p -> $out (missing rows: $lost)"
+        repaired+=("$p:$lost")
+        paths+=("$out")
+    else
+        paths+=("$p")
+    fi
+done
+
+[ "${#paths[@]}" -gt 0 ] || { echo "ii-open-image: no files" >&2; exit 1; }
+
+# Say what happened, once, instead of leaving a silently cropped picture.
+if [ "${#repaired[@]}" -gt 0 ] && command -v notify-send >/dev/null 2>&1; then
+    name="$(basename "${repaired[0]%%:*}")"
+    lost="${repaired[0]##*:}"
+    if [ "$lost" != "0" ]; then
+        body="$name arrived cut short: the last $lost of its rows were never received. Showing the part that did."
+    else
+        body="$name arrived cut short: its end marker was missing. Showing the part that did."
+    fi
+    notify-send -a "Images" -i image-x-generic "Repaired a truncated image" "$body" >/dev/null 2>&1 || true
+fi
+
+exec "$viewer" "${paths[@]}"

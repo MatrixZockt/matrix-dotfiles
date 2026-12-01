@@ -1,0 +1,258 @@
+/*
+ * gtk.css — what GTK3 windows look like on this desktop.
+ *
+ * Why this file exists: the desktop's own surfaces (bar, menus, cards) are
+ * drawn by the shell and carry its look — near-black layers, 16-18px corners,
+ * a muted lavender accent, 10px controls. The windows GTK draws on top of it
+ * did not: a portal dialog, a file chooser or a "choose an application"
+ * prompt came up as stock Adwaita with its own blue accent and square
+ * controls, which read as an older, unrelated program floating over the
+ * desktop. There is no GTK theme package installed here and none is wanted,
+ * so the fix is this sheet: the same palette and geometry, applied to the
+ * widgets those windows are made of.
+ *
+ * What it touches: GTK3 only, and mostly the chrome — window background,
+ * header bar, buttons, rows and entries. It is deliberately not a per-app
+ * skin: the values are the shell's Appearance.qml palette, so a dialog
+ * belongs to this desktop instead of borrowing a theme's identity.
+ *
+ * Colours mirror .config/quickshell/ii/modules/common/Appearance.qml
+ * (m3background/m3surface/m3primary of the dark scheme). Keep them in step.
+ */
+
+@define-color desktop_bg      #141313;
+@define-color desktop_surface #1c1b1c;
+@define-color desktop_raised  #2b2a2a;
+@define-color desktop_hover   #363435;
+@define-color desktop_fg      #f2eef3;
+@define-color desktop_dim     #a9a3ab;
+@define-color desktop_accent  #cbc4cb;
+
+/* ── Windows and dialogs ───────────────────────────────────────────────────
+ * The corner radius is the shell's card radius, and the shadow is wide and
+ * soft so a dialog reads as a layer above the wallpaper rather than a plate
+ * laid on it. */
+window.background,
+window.background.csd,
+dialog.background {
+    background-color: @desktop_surface;
+    color: @desktop_fg;
+    border-radius: 18px;
+}
+
+window.background.csd,
+decoration {
+    border-radius: 18px;
+}
+
+decoration {
+    box-shadow: 0 18px 48px 4px alpha(#000000, 0.55),
+                0 0 0 1px alpha(#000000, 0.45);
+}
+
+/* ── Header bars ───────────────────────────────────────────────────────────
+ * Flat, and the same tone as the card it tops: no grey lid, no gradient, no
+ * drop shadow. It must still PAINT, though -- a transparent header bar on a
+ * dialog whose window background only covers the content area lets whatever
+ * is behind the window show through the title row. */
+headerbar,
+headerbar:backdrop {
+    min-height: 46px;
+    padding: 0 10px;
+    background-image: none;
+    background-color: @desktop_surface;
+    border: none;
+    box-shadow: none;
+    border-radius: 18px 18px 0 0;
+}
+
+headerbar .title,
+headerbar:backdrop .title {
+    font-weight: 600;
+    font-size: 1.02em;
+    color: @desktop_fg;
+}
+
+headerbar .subtitle {
+    color: @desktop_dim;
+    font-size: 0.86em;
+}
+
+/* ── Buttons ───────────────────────────────────────────────────────────────
+ * 10px corners and a hairline border instead of Adwaita's full bevel. The
+ * suggested action (the dialog's primary button) takes the shell accent with
+ * dark text on it — the same relationship the bar's selected item has. */
+button,
+button.text-button,
+button.image-button,
+button.flat {
+    min-height: 30px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid alpha(#ffffff, 0.08);
+    background-image: none;
+    background-color: @desktop_raised;
+    color: @desktop_fg;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+}
+
+button label {
+    color: inherit;
+}
+
+/* Header bar actions sit a step smaller than body buttons and keep the flat
+ * look: only the dialog's primary action (Open) is filled. */
+headerbar button,
+headerbar button.text-button {
+    min-height: 28px;
+    padding: 0 12px;
+    background-color: transparent;
+    border-color: transparent;
+}
+
+headerbar button:hover {
+    background-color: alpha(#ffffff, 0.08);
+}
+
+button:hover {
+    background-color: @desktop_hover;
+    border-color: alpha(#ffffff, 0.14);
+}
+
+button:active,
+button:checked {
+    background-color: alpha(#ffffff, 0.12);
+}
+
+button:disabled,
+button:disabled:hover {
+    background-color: alpha(#ffffff, 0.05);
+    border-color: transparent;
+    color: alpha(#ffffff, 0.30);
+}
+
+button.suggested-action {
+    background-color: @desktop_accent;
+    border-color: transparent;
+    color: @desktop_bg;
+    font-weight: 600;
+}
+
+button.suggested-action:hover {
+    background-color: #ded7de;
+}
+
+button.suggested-action:active {
+    background-color: #b8b1b8;
+}
+
+button.suggested-action:disabled {
+    background-color: alpha(#ffffff, 0.07);
+    color: alpha(#ffffff, 0.28);
+}
+
+button.destructive-action {
+    background-color: #4a2a2e;
+    border-color: transparent;
+    color: #ffd8dc;
+}
+
+button.circular,
+button.circular.flat {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    border-radius: 9999px;
+    border-color: transparent;
+    background-color: transparent;
+}
+
+button.circular:hover {
+    background-color: alpha(#ffffff, 0.10);
+}
+
+/* ── Lists and rows ────────────────────────────────────────────────────────
+ * The application list in a chooser is a selection surface, so the selected
+ * row is tinted with the accent and rounded like a card, not painted with a
+ * full-width blue band. */
+.view,
+list,
+treeview.view {
+    background-color: transparent;
+    color: @desktop_fg;
+}
+
+row,
+list row {
+    border-radius: 10px;
+}
+
+row:hover {
+    background-color: alpha(#ffffff, 0.05);
+}
+
+.view:selected,
+row:selected,
+treeview.view:selected {
+    background-color: alpha(@desktop_accent, 0.16);
+    color: @desktop_fg;
+}
+
+/* ── Entries, menus, tooltips ──────────────────────────────────────────── */
+entry,
+spinbutton {
+    border-radius: 10px;
+    border: 1px solid alpha(#ffffff, 0.08);
+    background-image: none;
+    background-color: @desktop_bg;
+    color: @desktop_fg;
+    box-shadow: none;
+}
+
+entry:focus,
+spinbutton:focus {
+    border-color: alpha(@desktop_accent, 0.55);
+}
+
+popover,
+popover.background,
+menu,
+.menu {
+    border-radius: 14px;
+    border: 1px solid alpha(#ffffff, 0.07);
+    background-color: @desktop_raised;
+    color: @desktop_fg;
+    box-shadow: 0 12px 32px 2px alpha(#000000, 0.50);
+}
+
+menuitem {
+    border-radius: 8px;
+}
+
+tooltip,
+tooltip.background {
+    border-radius: 10px;
+    border: 1px solid alpha(#ffffff, 0.07);
+    background-color: @desktop_raised;
+    color: @desktop_fg;
+}
+
+separator {
+    background-color: alpha(#ffffff, 0.07);
+    min-height: 1px;
+}
+
+/* ── Scrollbars: thin, fading into the surface ─────────────────────────── */
+scrollbar slider {
+    min-width: 6px;
+    min-height: 6px;
+    border-radius: 9999px;
+    background-color: alpha(#ffffff, 0.16);
+    border: none;
+}
+
+scrollbar slider:hover {
+    background-color: alpha(#ffffff, 0.26);
+}

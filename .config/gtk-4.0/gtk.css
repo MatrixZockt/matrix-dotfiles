@@ -1,0 +1,593 @@
+/*
+ * gtk.css — what GTK4 / libadwaita windows look like on this desktop.
+ *
+ * Why this file exists: gtk-3.0/gtk.css already dresses the GTK3 windows (the
+ * portal dialogs, the file chooser) in this desktop's palette, but GTK4 has
+ * its own stylesheet and no theme package here overrides it, so every
+ * libadwaita app came up as stock Adwaita: blue accent, flat blue "Save",
+ * square controls, a slightly purple-black that is not this desktop's black.
+ * Loupe is the one that gets looked at -- it is the image viewer for every
+ * screenshot on this machine -- and its edit pane (Aspect Ratio, Rotate, Flip)
+ * read as a different program floating over the desktop.
+ *
+ * What it touches: GTK4 only, and mostly through libadwaita's NAMED COLOURS.
+ * Those are the variables libadwaita's own stylesheet is written against, so
+ * overriding them recolours every libadwaita widget in one place instead of
+ * chasing each widget class; the rules below then only fix GEOMETRY (corner
+ * radius, control height, hover surfaces) which no named colour can express.
+ *
+ * Colours mirror .config/quickshell/ii/modules/common/Appearance.qml (the dark
+ * scheme: m3background / m3surfaceContainerLow / m3surfaceContainerHigh /
+ * m3surfaceContainerHighest / m3onSurface / m3primary) and stay in step with
+ * gtk-3.0/gtk.css, so a GTK3 dialog and a GTK4 window are the same material.
+ *
+ * Radii follow the desktop, not Adwaita: the compositor clips windows at 12px
+ * (hyprland/general.lua decoration.rounding), controls are 10px, cards 16px —
+ * the same numbers the shell draws its own surfaces with.
+ *
+ * This desktop is dark-only (gtk-application-prefer-dark-theme=1, and
+ * color-scheme=prefer-dark in gsettings), so these values are not wrapped in a
+ * prefers-color-scheme query; a light session would need its own block.
+ */
+
+@define-color desktop_bg      #141313;
+@define-color desktop_surface #1c1b1c;
+@define-color desktop_raised  #2b2a2a;
+@define-color desktop_hover   #363435;
+@define-color desktop_fg      #f2eef3;
+@define-color desktop_dim     #a9a3ab;
+@define-color desktop_accent  #cbc4cb;
+
+/* ── libadwaita's named colours ────────────────────────────────────────────
+ * window_* is the frame, view_* the content area (here: the canvas an image
+ * sits on, which is a step darker so the picture reads as lit), card_* the
+ * raised plates, sidebar_* the edit pane's column, and the popover and dialog
+ * pairs the floating layers. accent_* is the shell's muted lavender with its
+ * dark ink.
+ *
+ * (No glob with a star directly before a slash in these comments: that pair
+ * closes the comment early and the rest of the sentence is parsed as CSS.) */
+@define-color window_bg_color            @desktop_bg;
+@define-color window_fg_color            @desktop_fg;
+@define-color view_bg_color              #0f0e0e;
+@define-color view_fg_color              @desktop_fg;
+@define-color headerbar_bg_color         @desktop_bg;
+@define-color headerbar_fg_color         @desktop_fg;
+@define-color headerbar_border_color     alpha(#ffffff, 0.06);
+@define-color headerbar_backdrop_color   @desktop_bg;
+@define-color headerbar_shade_color      alpha(#000000, 0.35);
+@define-color card_bg_color              @desktop_surface;
+@define-color card_fg_color              @desktop_fg;
+@define-color card_shade_color           alpha(#000000, 0.30);
+@define-color dialog_bg_color            @desktop_surface;
+@define-color dialog_fg_color            @desktop_fg;
+@define-color popover_bg_color           #201f20;
+@define-color popover_fg_color           @desktop_fg;
+@define-color sidebar_bg_color           @desktop_surface;
+@define-color sidebar_fg_color           @desktop_fg;
+@define-color sidebar_backdrop_color     @desktop_surface;
+@define-color secondary_sidebar_bg_color #171617;
+@define-color secondary_sidebar_fg_color @desktop_fg;
+@define-color accent_color               @desktop_accent;
+@define-color accent_bg_color            @desktop_accent;
+@define-color accent_fg_color            #322f34;
+@define-color destructive_color          #e5a1a6;
+@define-color destructive_bg_color       #4a2a2e;
+@define-color destructive_fg_color       #ffd8dc;
+@define-color success_color              #9ed6a8;
+@define-color warning_color              #e5c07b;
+@define-color error_color                #e5a1a6;
+
+/* ── The GTK theme's own colours ───────────────────────────────────────────
+ * libadwaita reads the block above; plain GTK4 apps do not. GTK4's built-in
+ * Adwaita is written against @theme_* / @borders / @wm_* instead, so a GTK4
+ * app that does not link libadwaita (pavucontrol and envy24control here, both
+ * gtkmm4) would take our window and button rules and still paint its entries,
+ * selections and menu chrome in Adwaita's blue. Both vocabularies are defined
+ * so one sheet serves both stacks. */
+@define-color theme_bg_color              @desktop_bg;
+@define-color theme_fg_color              @desktop_fg;
+@define-color theme_base_color            @desktop_bg;
+@define-color theme_text_color            @desktop_fg;
+@define-color theme_selected_bg_color     @desktop_accent;
+@define-color theme_selected_fg_color     #322f34;
+@define-color theme_unfocused_bg_color    @desktop_bg;
+@define-color theme_unfocused_fg_color    @desktop_dim;
+@define-color theme_unfocused_base_color  @desktop_bg;
+@define-color theme_unfocused_text_color  @desktop_fg;
+@define-color theme_unfocused_selected_bg_color @desktop_accent;
+@define-color theme_unfocused_selected_fg_color #322f34;
+@define-color insensitive_bg_color        alpha(#ffffff, 0.04);
+@define-color insensitive_fg_color        alpha(#ffffff, 0.30);
+@define-color insensitive_base_color      @desktop_bg;
+@define-color unfocused_insensitive_color alpha(#ffffff, 0.20);
+@define-color borders                     alpha(#ffffff, 0.08);
+@define-color unfocused_borders           alpha(#ffffff, 0.05);
+@define-color content_view_bg             @desktop_surface;
+@define-color text_view_bg                @desktop_bg;
+@define-color wm_title                    @desktop_fg;
+@define-color wm_unfocused_title          @desktop_dim;
+@define-color wm_bg_a                     @desktop_bg;
+@define-color wm_bg_b                     @desktop_bg;
+@define-color wm_border                   alpha(#000000, 0.45);
+@define-color wm_borders_edge             alpha(#ffffff, 0.06);
+@define-color wm_highlight                alpha(#ffffff, 0.06);
+@define-color wm_shadow                   alpha(#000000, 0.55);
+
+/* ── Windows ───────────────────────────────────────────────────────────────
+ * 12px corners (the compositor's own clip radius) and a wide soft shadow, the
+ * same relationship gtk-3.0/gtk.css gives a dialog. */
+window,
+window.background {
+    background-color: @desktop_bg;
+    color: @desktop_fg;
+}
+
+window.csd,
+window.csd > .titlebar {
+    border-radius: 12px;
+}
+
+window.csd {
+    box-shadow: 0 18px 48px 4px alpha(#000000, 0.55),
+                0 0 0 1px alpha(#000000, 0.45);
+}
+
+/* ── Header bars ───────────────────────────────────────────────────────────
+ * Flat and the same tone as the frame it tops: no grey lid, no gradient, no
+ * line. The title keeps its weight so the window still has a name. */
+headerbar {
+    min-height: 46px;
+    padding: 0 10px;
+    background-color: @desktop_bg;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+headerbar .title {
+    font-weight: 600;
+    font-size: 1.02em;
+    color: @desktop_fg;
+}
+
+headerbar .subtitle {
+    color: @desktop_dim;
+    font-size: 0.86em;
+}
+
+/* Header actions are chrome, not objects: no plate until the pointer is on
+ * them, exactly as gtk-3.0/gtk.css draws the same buttons. The primary action
+ * keeps its accent so the window still has one obvious verb. */
+headerbar button:not(.suggested-action):not(.destructive-action) {
+    background-color: transparent;
+    border-color: transparent;
+}
+
+headerbar button:not(.suggested-action):not(.destructive-action):hover {
+    background-color: alpha(#ffffff, 0.08);
+}
+
+headerbar windowcontrols button {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    margin: 0 1px;
+    border-radius: 9999px;
+    background-color: alpha(#ffffff, 0.05);
+    border: none;
+    box-shadow: none;
+}
+
+headerbar windowcontrols button:hover {
+    background-color: alpha(#ffffff, 0.12);
+}
+
+/* ── Buttons ───────────────────────────────────────────────────────────────
+ * 10px corners, a hairline instead of Adwaita's bevel, and the raised surface.
+ * The primary action takes the accent with dark text on it — the same
+ * relationship the bar's selected item has. */
+button {
+    min-height: 30px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid alpha(#ffffff, 0.08);
+    background-color: @desktop_raised;
+    color: @desktop_fg;
+    box-shadow: none;
+    text-shadow: none;
+}
+
+button:hover {
+    background-color: @desktop_hover;
+    border-color: alpha(#ffffff, 0.14);
+}
+
+button:active,
+button:checked {
+    background-color: alpha(#ffffff, 0.12);
+}
+
+button:disabled {
+    background-color: alpha(#ffffff, 0.04);
+    border-color: transparent;
+    color: alpha(#ffffff, 0.30);
+}
+
+button.suggested-action {
+    background-color: @desktop_accent;
+    border-color: transparent;
+    color: #322f34;
+    font-weight: 600;
+}
+
+button.suggested-action:hover {
+    background-color: #ded7de;
+}
+
+button.suggested-action:active {
+    background-color: #b8b1b8;
+}
+
+button.suggested-action:disabled {
+    background-color: alpha(#ffffff, 0.07);
+    color: alpha(#ffffff, 0.28);
+}
+
+button.destructive-action {
+    background-color: @destructive_bg_color;
+    border-color: transparent;
+    color: @destructive_fg_color;
+}
+
+button.destructive-action:hover {
+    background-color: #5a3237;
+}
+
+/* Flat actions (Cancel, the header's icons) carry no chrome until hovered. */
+button.flat {
+    background-color: transparent;
+    border-color: transparent;
+}
+
+button.flat:hover {
+    background-color: alpha(#ffffff, 0.07);
+}
+
+button.flat:active {
+    background-color: alpha(#ffffff, 0.12);
+}
+
+button.circular,
+button.circular.flat {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    border-radius: 9999px;
+    border-color: transparent;
+    background-color: transparent;
+}
+
+button.circular:hover {
+    background-color: alpha(#ffffff, 0.10);
+}
+
+/* Split buttons (Loupe's "Save ⌄") share the button surface on both halves and
+ * only the seam between them is drawn. */
+splitbutton > button:first-child {
+    border-radius: 10px 0 0 10px;
+}
+
+splitbutton > button:last-child {
+    border-radius: 0 10px 10px 0;
+    min-width: 30px;
+    padding: 0 8px;
+}
+
+/* ── Toggle chips ──────────────────────────────────────────────────────────
+ * A selected option (an aspect ratio, a flip direction) is a tinted plate with
+ * an accent hairline, not a filled accent block: with nine of them on screen a
+ * filled block turns the sidebar into a colour wash. */
+togglebutton,
+button.toggle {
+    min-height: 46px;
+    border-radius: 12px;
+    background-color: alpha(#ffffff, 0.05);
+    border: 1px solid transparent;
+    color: @desktop_fg;
+}
+
+togglebutton:hover,
+button.toggle:hover {
+    background-color: alpha(#ffffff, 0.09);
+}
+
+togglebutton:checked,
+button.toggle:checked {
+    background-color: alpha(@desktop_accent, 0.16);
+    border-color: alpha(@desktop_accent, 0.55);
+    color: #e7e0e7;
+}
+
+/* ── Cards, lists and preferences rows ───────────────────────────────────── */
+.card {
+    border-radius: 16px;
+    background-color: @desktop_surface;
+    box-shadow: inset 0 0 0 1px alpha(#ffffff, 0.05);
+}
+
+.boxed-list,
+.boxed-list > row {
+    border-radius: 16px;
+}
+
+.boxed-list > row {
+    background-color: @desktop_surface;
+    box-shadow: inset 0 0 0 1px alpha(#ffffff, 0.05);
+}
+
+row {
+    border-radius: 10px;
+}
+
+row:hover {
+    background-color: alpha(#ffffff, 0.05);
+}
+
+row:selected,
+row:selected:hover {
+    background-color: alpha(@desktop_accent, 0.16);
+    color: @desktop_fg;
+}
+
+preferencesgroup > box > label.heading,
+label.heading {
+    color: @desktop_dim;
+    font-weight: 600;
+}
+
+/* ── Entries, spinners, dropdowns ────────────────────────────────────────── */
+entry,
+spinbutton {
+    min-height: 32px;
+    border-radius: 10px;
+    border: 1px solid alpha(#ffffff, 0.08);
+    background-color: @desktop_bg;
+    color: @desktop_fg;
+    box-shadow: none;
+}
+
+entry:focus,
+entry:focus-within,
+spinbutton:focus-within {
+    border-color: alpha(@desktop_accent, 0.55);
+}
+
+dropdown > button,
+menubutton > button {
+    border-radius: 10px;
+}
+
+dropdown popover > contents,
+menubutton popover > contents {
+    border-radius: 14px;
+    padding: 6px;
+}
+
+/* ── Sliders (Rotate) ──────────────────────────────────────────────────────
+ * A 6px trough in the raised tone with an accent fill and a small light knob —
+ * the shell's own slider proportions, not Adwaita's wide grey bar. */
+scale > trough {
+    min-height: 6px;
+    min-width: 6px;
+    border-radius: 9999px;
+    background-color: @desktop_hover;
+    border: none;
+}
+
+scale > trough > highlight {
+    border-radius: 9999px;
+    background-color: @desktop_accent;
+}
+
+/* Size stays Adwaita's: it derives the slider box from the trough with
+ * negative margins, and pinning min-width here is what makes GTK warn about a
+ * negative minimum. Only the surface is ours. */
+scale > trough > slider {
+    border-radius: 100%;
+    background-color: @desktop_fg;
+    border: none;
+    box-shadow: 0 1px 3px alpha(#000000, 0.55);
+}
+
+scale:disabled > trough > highlight {
+    background-color: alpha(@desktop_accent, 0.35);
+}
+
+scale:disabled > trough > slider {
+    background-color: alpha(@desktop_fg, 0.35);
+}
+
+/* ── Switches and checks ─────────────────────────────────────────────────── */
+switch {
+    border-radius: 9999px;
+    background-color: @desktop_hover;
+    border: none;
+}
+
+switch:checked {
+    background-color: @desktop_accent;
+}
+
+switch > slider {
+    border-radius: 9999px;
+    background-color: @desktop_fg;
+    box-shadow: 0 1px 2px alpha(#000000, 0.45);
+}
+
+switch:checked > slider {
+    background-color: #2b2a2a;
+}
+
+check,
+radio {
+    border-radius: 5px;
+}
+
+check:checked,
+radio:checked {
+    background-color: @desktop_accent;
+    color: #322f34;
+}
+
+/* ── Floating layers ───────────────────────────────────────────────────────
+ * popover/contents rather than the popover node: libadwaita paints the rounded
+ * card on the inner node, so styling the outer one leaves a square shadow. */
+popover > contents,
+popover.menu > contents {
+    border-radius: 14px;
+    padding: 6px;
+    background-color: @popover_bg_color;
+    color: @desktop_fg;
+    box-shadow: 0 12px 32px 2px alpha(#000000, 0.50),
+                0 0 0 1px alpha(#ffffff, 0.06);
+}
+
+popover modelbutton,
+popover button.flat {
+    border-radius: 8px;
+    min-height: 30px;
+    padding: 0 10px;
+}
+
+tooltip {
+    border-radius: 10px;
+    background-color: @desktop_raised;
+    color: @desktop_fg;
+    box-shadow: 0 0 0 1px alpha(#ffffff, 0.07);
+}
+
+separator {
+    background-color: alpha(#ffffff, 0.07);
+    min-width: 1px;
+    min-height: 1px;
+}
+
+/* ── Scrollbars ────────────────────────────────────────────────────────────
+ * Only the track is cleared. The slider is left to libadwaita on purpose: it
+ * is a GtkGizmo whose minimum size is derived from its own stylesheet, and
+ * painting a radius/background onto it from here makes GTK emit
+ * "slider reported min width -8, but sizes must be >= 0" for every scrollbar
+ * the window creates (measured: 6 of them in Loupe). Adwaita's dark slider is
+ * already a thin translucent pill in this palette's tone. */
+scrollbar > range > trough {
+    background-color: transparent;
+    border: none;
+}
+
+/* ── Widgets the non-libadwaita GTK4 apps are built from ───────────────────
+ * pavucontrol and envy24control (gtkmm4) are notebooks, frames, tree views
+ * and progress bars; none of those exist in a libadwaita app, so the rules
+ * above never reach them. Styled here rather than left at Adwaita's defaults so
+ * a tab or a frame edge does not arrive in a different grey and with square
+ * corners. */
+notebook > header {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+notebook > header tab {
+    min-height: 30px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background-color: transparent;
+    border: none;
+    color: @desktop_dim;
+}
+
+notebook > header tab:hover {
+    background-color: alpha(#ffffff, 0.06);
+    color: @desktop_fg;
+}
+
+notebook > header tab:checked {
+    background-color: alpha(#ffffff, 0.09);
+    color: @desktop_fg;
+}
+
+frame,
+.frame {
+    border-radius: 12px;
+    border: 1px solid alpha(#ffffff, 0.07);
+    background-color: transparent;
+}
+
+progressbar > trough {
+    min-height: 6px;
+    border-radius: 9999px;
+    background-color: @desktop_hover;
+    border: none;
+}
+
+progressbar > trough > progress {
+    min-height: 6px;
+    border-radius: 9999px;
+    background-color: @desktop_accent;
+}
+
+levelbar > trough {
+    border-radius: 9999px;
+    background-color: @desktop_hover;
+    border: none;
+}
+
+levelbar > trough > block.filled {
+    border-radius: 9999px;
+    background-color: @desktop_accent;
+    border: none;
+}
+
+columnview,
+treeview,
+listview {
+    background-color: transparent;
+    color: @desktop_fg;
+}
+
+columnview > header > button {
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+    color: @desktop_dim;
+}
+
+label.dim-label,
+.dim-label {
+    color: @desktop_dim;
+}
+
+/* libadwaita preference rows (Papers, LACT) that are not in a boxed list still
+ * get the same plate and radius as one. */
+actionrow,
+expanderrow,
+row.action-row {
+    border-radius: 14px;
+}
+
+actionrow:hover,
+expanderrow:hover {
+    background-color: alpha(#ffffff, 0.04);
+}
+
+/* ── Sidebars (the edit pane's column) ──────────────────────────────────── */
+.navigation-sidebar,
+.sidebar-pane,
+.sidebar {
+    background-color: @desktop_surface;
+}
+
+.navigation-sidebar > row:selected {
+    background-color: alpha(@desktop_accent, 0.16);
+    color: @desktop_fg;
+}

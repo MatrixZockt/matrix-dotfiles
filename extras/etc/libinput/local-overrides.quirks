@@ -1,0 +1,29 @@
+# libinput local overrides -- machine-specific device quirks.
+#
+# Deployed from extras/etc/libinput/local-overrides.quirks by install.sh.
+# libinput reads this file once, when it initialises a device, so a change here
+# needs a reboot (or at least a full re-login) before it takes effect.
+
+# ── 1A58300A:00 06CB:CF0F Touchpad (Synaptics, i2c-hid) ──────────────────────
+#
+# This pad registers clicks with nothing on it. The click is NOT a tap: the
+# kernel hands userspace a real BTN_LEFT press/release pair from the pad's own
+# button, so tap_to_click has nothing to suppress and turning it off does not
+# stop them (tried 2026-12-09, reverted the same day).
+#
+# ModelTouchpadPhantomClicks is libinput's quirk for exactly this case: "some
+# laptops are prone to registering touchpad clicks when the case is bent --
+# clicks should be ignored if no fingers are on the touchpad."
+#
+# Nothing pressure- or size-based is set here, and that is deliberate. The
+# pad's HID report descriptor -- read straight out of
+# /sys/bus/hid/devices/0018:06CB:CF0F.0005/report_descriptor -- gives each
+# finger only Confidence, Tip Switch, Contact ID, X and Y. There is no Tip
+# Pressure usage and no Width/Height usage anywhere in those 680 bytes, so the
+# kernel exposes no ABS_PRESSURE, no ABS_MT_PRESSURE and no ABS_MT_TOUCH_MAJOR.
+# AttrPressureRange and AttrPalmPressureThreshold -- the usual Synaptics
+# ghost-touch recipe -- would therefore be inert on this device.
+[1A58300A:00 06CB:CF0F phantom clicks]
+MatchName=1A58300A:00 06CB:CF0F Touchpad
+MatchUdevType=touchpad
+ModelTouchpadPhantomClicks=1

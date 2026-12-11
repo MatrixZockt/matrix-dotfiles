@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Make a newly connected Bluetooth headset the default output.
+# Make a newly connected Bluetooth headset or USB audio device the default
+# output AND the default input.
 #
 # The problem this solves is not "PipeWire does not notice the device". It is
 # that WirePlumber remembers the sink you last picked as an EXPLICIT default:
@@ -11,101 +12,565 @@
 # a headset that connects afterwards is present in `wpctl status`, is loud, and
 # still receives nothing: it is simply not the default, and nothing moves the
 # running streams. Selecting it by hand is what the user was doing on every
-# connection, which is the thing worth automating.
+# connection, which is the thing worth automating. The microphone has exactly
+# the same problem one device class over -- `default.configured.audio.source`
+# is written the same way -- so the microphone is switched by the same rule.
 #
 # Why not `module-switch-on-connect` (the pulse layer's own module, which is
 # what most desktops use)? It was tried here and it did not move the default
 # for a newly created sink on this PipeWire build (1.6.x / pulse 17.0), with
-# `ignore_virtual=false` and no blocklist match. It also cannot be told "only
-# Bluetooth": its only filter is a blocklist of names, so a dock or USB DAC
-# would take over as well. A watcher that reads the device's own properties is
-# both provable and narrow, and it is four dozen lines.
+# `ignore_virtual=false` and no blocklist match. Its only filter is also a
+# blocklist of names, so the same switch cannot be held to "a device somebody
+# plugged in" -- it fires for virtual sinks and a dock's HDMI output just as
+# readily. A watcher that reads the device's own properties is both provable
+# and narrow.
 #
-# What counts as the device you just connected is `device.api = "bluez5"` --
-# the property bluez5 itself sets on the node -- rather than the sink's name,
-# which is a vendor string that changes per headset.
+# WHAT COUNTS AS A DEVICE YOU JUST CONNECTED is the node's own properties, not
+# its name (a name is a vendor string that changes per device):
 #
-# AUDIO_AUTOSWITCH_PATTERN exists so the switching path can be tested without
-# Bluetooth hardware: point it at any other sink property, create that sink,
-# and watch the default move.
+#   device.api = "bluez5"  what bluez5 stamps on a Bluetooth sink or source
+#   device.bus = "usb"     what ALSA stamps on a USB audio class sink or source
+#
+# ONE PATTERN PER LINE, and a node counts when ANY of them matches. Both are
+# enough on their own -- a USB headset is not Bluetooth and never will be --
+# and neither can fire for the machine's own codec, which is `device.bus =
+# "pci"` (so are its HDMI outputs). Nothing here matches a virtual node, which
+# is the property that keeps this from dragging the default around on its own.
+#
+# ── A MONITOR IS NOT A MICROPHONE ────────────────────────────────────────
+#
+# Every sink has a monitor source, and that monitor carries the PARENT
+# device's properties -- a USB speaker's monitor is `device.bus = "usb"` with
+# `device.class = "monitor"`. Matched naively, plugging in a USB speaker would
+# make the machine's own playback the default MICROPHONE, and every app that
+# records would capture what it is playing. Sources therefore have one extra
+# test: `device.class = "monitor"` and a name ending in `.monitor` are skipped.
+# That exclusion is why the input half is switched by property rather than by
+# "a new source appeared".
+#
+# AUDIO_AUTOSWITCH_PATTERNS exists so the switching path can be tested without
+# the hardware: point it at any other node property, create that node, and
+# watch the default move. The old singular AUDIO_AUTOSWITCH_PATTERN still works
+# as one of those overrides.
 
 set -uo pipefail
 
-PATTERN="${AUDIO_AUTOSWITCH_PATTERN:-device.api = \"bluez5\"}"
+DEFAULT_PATTERNS='device.api = "bluez5"
+device.bus = "usb"'
+PATTERNS="${AUDIO_AUTOSWITCH_PATTERNS:-${AUDIO_AUTOSWITCH_PATTERN:-$DEFAULT_PATTERNS}}"
 SETTLE_TRIES="${AUDIO_AUTOSWITCH_TRIES:-6}"
 SETTLE_DELAY="${AUDIO_AUTOSWITCH_DELAY:-1}"
 
 log() { printf '%s\n' "$*"; }
 
-# Every sink whose section of `pactl list sinks` contains the pattern, as
-# "<index>\t<name>" lines, oldest first.
+# Every sink (or source) whose section of `pactl list sinks|sources` contains
+# one of the patterns, as "<index>\t<name>" lines, oldest first.
 #
-# `pactl list sinks` separates devices with a blank line, so awk reads it in
-# paragraph mode; parsing the human-readable listing rather than `list short`
-# is deliberate, because the properties -- the only place `device.api` lives --
-# are not in the short form.
-matching_sinks() {
-    pactl list sinks 2>/dev/null | AUDIO_AUTOSWITCH_PATTERN="$PATTERN" awk '
-        BEGIN { RS = ""; FS = "\n" }
+# `pactl list` separates nodes with a blank line, so awk reads it in paragraph
+# mode; parsing the human-readable listing rather than `list short` is
+# deliberate, because the properties -- the only place `device.api` lives -- are
+# not in the short form.
+matching_devices() {
+    local kind="$1"
+    pactl list "${kind}s" 2>/dev/null | AUDIO_AUTOSWITCH_PATTERNS="$PATTERNS" awk -v kind="$kind" '
+        BEGIN {
+            RS = ""
+            FS = "\n"
+            # One pattern per line; the split happens once, not per node.
+            n = split(ENVIRON["AUDIO_AUTOSWITCH_PATTERNS"], pat, "\n")
+            header = (kind == "sink") ? "^Sink #" : "^Source #"
+        }
         {
-            if (index($0, ENVIRON["AUDIO_AUTOSWITCH_PATTERN"]) == 0) next
+            hit = 0
+            for (p = 1; p <= n; p++)
+                if (pat[p] != "" && index($0, pat[p]) > 0) {
+                    hit = 1
+                    break
+                }
+            if (!hit) next
+
+            # The monitor exclusion, stated once here rather than in the
+            # patterns: a monitor is the playback of the parent sink looped
+            # back, not a microphone, and it inherits device.bus/device.api
+            # from that parent (see the header).
+            if (kind == "source" && $0 ~ /device.class = "monitor"/) next
+
             idx = ""; name = ""
             for (i = 1; i <= NF; i++) {
-                if ($i ~ /^Sink #/) idx = substr($i, 7)
+                if ($i ~ header) idx = substr($i, index($i, "#") + 1)
                 else if ($i ~ /^[ \t]*Name: /) {
                     name = $i
                     sub(/^[ \t]*Name: /, "", name)
                 }
             }
+            # Belt and braces: the class property is the test above, the name
+            # is what a monitor always carries. Either one is enough to skip.
+            if (kind == "source" && name ~ /\.monitor$/) next
             if (idx != "" && name != "") printf "%s\t%s\n", idx, name
         }'
 }
 
-# Move what is currently playing onto the new device.
+# Move what is already running onto the new device.
 #
 # Setting the default only affects streams that START afterwards; everything
 # already running stays where it was, which is the half of "it did not switch"
 # that looks like the setting was ignored. A headset that becomes the default
-# but plays nothing is not a switch.
+# but plays nothing -- or records nothing -- is not a switch.
+#
+# Sinks take sink-INPUTS (apps playing), sources take source-OUTPUTS (apps
+# capturing). They are different object types with different verbs; using one
+# for the other is silently a no-op.
 move_streams() {
-    local sink="$1" id
-    pactl list short sink-inputs 2>/dev/null | cut -f1 | while read -r id; do
-        [[ -n "$id" ]] && pactl move-sink-input "$id" "$sink" 2>/dev/null
-    done
+    local kind="$1" device="$2" id
+    case "$kind" in
+    sink)
+        pactl list short sink-inputs 2>/dev/null | cut -f1 | while read -r id; do
+            [[ -n "$id" ]] && pactl move-sink-input "$id" "$device" 2>/dev/null
+        done
+        ;;
+    source)
+        pactl list short source-outputs 2>/dev/null | cut -f1 | while read -r id; do
+            [[ -n "$id" ]] && pactl move-source-output "$id" "$device" 2>/dev/null
+        done
+        ;;
+    esac
 }
 
-# The newest matching sink, made the default. Returns non-zero when there is
-# nothing to switch to yet, which is the normal state for the first second or
-# two after a connection: bluez announces the device before the sink exists,
-# and WirePlumber may recreate the sink when it moves the device to the A2DP
+# ── A MICROPHONE THAT CANNOT HEAR IS NOT A MICROPHONE ───────────────────
+#
+# A wireless headset keeps its USB receiver enumerated when the headset itself
+# is switched off, so a SOURCE exists that captures pure digital silence. This
+# script used to make it the default input purely because it matched
+# `device.bus = "usb"`, and the result was "the mic does not work" with nothing
+# in the journal to explain it: the default was a live node producing zeros.
+#
+# Measured on this machine on 2026-11-29 -- the Corsair HS80 receiver's mic
+# returned 196608 frames of peak 0, while the built-in digital microphone on
+# the same buffer length returned peak 9044 of ordinary room noise. Silence is
+# therefore distinguishable from a quiet room without asking anyone to speak: a
+# working capsule always has a noise floor, and a muted or disconnected one is
+# exactly zero.
+#
+# Only SOURCES are probed. A sink with nobody listening is not a fault, and
+# playing a test tone at a freshly connected output would be a much louder
+# kind of wrong.
+#
+# source_peak prints the loudest sample the node produced in a short capture,
+# or `unknown` when it could not be measured at all.
+# One bounded capture, no background process and nothing to wait on: this used
+# to start parec in the background and then SIGINT+wait it, which could wedge
+# (a client that would not exit leaves the watcher stuck mid-probe, holding the
+# microphone). `timeout` owns the lifetime here, so a probe can never outlive
+# its second.
+source_peak() {
+    local name="$1" tmp peak
+    tmp="$(mktemp "${TMPDIR:-/tmp}/audio-autoswitch-probe-XXXXXX.wav")" || {
+        printf 'unknown\n'
+        return 0
+    }
+    timeout 1 pw-record --target "$name" --rate 48000 --channels 1 \
+        --format s16 "$tmp" >/dev/null 2>&1
+    peak="$(python3 - "$tmp" 2>/dev/null <<'PY'
+import struct, sys, wave
+try:
+    w = wave.open(sys.argv[1], "rb")
+    d = w.readframes(w.getnframes())
+    if len(d) < 4800:
+        print("unknown")
+    else:
+        s = struct.unpack("<%dh" % (len(d) // 2), d)
+        print(max(abs(x) for x in s))
+except Exception:
+    print("unknown")
+PY
+)"
+    rm -f "$tmp"
+    case "$peak" in
+        unknown|"") printf 'unknown\n' ;;
+        *) printf '%s\n' "$peak" ;;
+    esac
+}
+
+# Returns 0 when the node was heard OR could not be measured at all (a probe
+# that fails must never block a legitimate switch), 1 when it captured real
+# samples and every one of them was silence.
+source_is_live() {
+    local peak
+    peak="$(source_peak "$1")"
+    case "$peak" in
+        unknown|"") return 0 ;;
+    esac
+    [ "$peak" -gt 32 ] && return 0
+    log "skipping silent input $1 (peak $peak over 1s: enumerated, but not capturing)"
+    return 1
+}
+
+# The newest matching node of one kind, made the default. Returns non-zero when
+# there is nothing to switch to yet, which is the normal state for the first
+# second or two after a connection: bluez announces the device before the node
+# exists, WirePlumber may recreate the sink when it moves the device to the
+# A2DP profile, and a headset's microphone only appears with the HFP/HSP
 # profile. The caller retries, so a transient gap is not a failure.
 switch_to_match() {
-    local last idx name current
-    last="$(matching_sinks | tail -n1)"
+    local kind="$1" last idx name current what
+    last="$(matching_devices "$kind" | tail -n1)"
     [[ -z "$last" ]] && return 1
 
     idx="${last%%$'\t'*}"
     name="${last#*$'\t'}"
 
-    current="$(pactl get-default-sink 2>/dev/null)"
+    what="output"
+    [[ "$kind" == "source" ]] && what="input"
+
+    current="$(pactl "get-default-$kind" 2>/dev/null)"
     if [[ "$current" == "$name" ]]; then
         # Already correct -- for example a re-connect that reused the node.
-        # Streams are still moved, since they may be sitting on the old sink.
-        move_streams "$name"
+        # Streams are still moved, since they may be sitting on the old device.
+        move_streams "$kind" "$name"
         return 0
     fi
 
-    if pactl set-default-sink "$name" 2>/dev/null; then
-        log "default output -> $name (sink $idx)"
-        move_streams "$name"
+    # Refuse to hand the microphone to a node that cannot hear (see
+    # source_is_live). 2, not 1: the caller stops retrying instead of asking
+    # six times about a device that will not start working on its own.
+    if [[ "$kind" == "source" ]] && ! source_is_live "$name"; then
+        return 2
+    fi
+
+    if pactl "set-default-$kind" "$name" 2>/dev/null; then
+        log "default $what -> $name ($kind $idx)"
+        move_streams "$kind" "$name"
+        # This device's own level comes with it: the new node was created at
+        # whatever the default is for its route, which is how a headset ends up
+        # louder or quieter than it was left.
+        [[ "$kind" == "sink" ]] && restore_sink "$name"
         return 0
     fi
 
-    log "could not set default -> $name (sink $idx)"
+    log "could not set default $what -> $name ($kind $idx)"
     return 1
 }
 
-log "watching for new sinks matching: $PATTERN"
+# ── THE DEFAULT IS CHECKED, NOT ONLY THE ARRIVALS ───────────────────────
+#
+# Everything above reacts to a device APPEARING. That is half the failure. The
+# other half is the default that is already set and has quietly stopped
+# working, and it is the one that actually strands the machine:
+#
+#   · a wireless receiver stays enumerated after its headset is switched off or
+#     carried out of range, so the default input is a live node capturing
+#     digital silence -- "the microphone does not work" with the device list
+#     looking perfectly normal;
+#   · a USB output unplugged while it is the default can leave the default name
+#     pointing at a node that is no longer in the graph, so nothing plays and
+#     the settings app has no device selected by that name.
+#
+# Both are repairable from evidence that is already available: the node list
+# (`pactl list short`) says whether the default still exists, and a short
+# capture says whether the default input still hears anything. "The default
+# device is present" is NOT the same as "the default device works", and
+# treating the two as the same is what left the mic silent.
+#
+# Real (non-monitor) node names of one kind, in pactl's order.
+node_names() {
+    local kind="$1" name
+    pactl list short "${kind}s" 2>/dev/null | cut -f2 | while IFS= read -r name; do
+        [[ -z "$name" ]] && continue
+        [[ "$kind" == "source" && "$name" == *.monitor ]] && continue
+        printf '%s\n' "$name"
+    done
+}
+
+name_listed() {
+    node_names "$1" | grep -Fxq -- "$2"
+}
+
+# The node to fall back to when the default has gone away: for output the
+# built-in analog speaker, because an HDMI output is silent unless the screen
+# it belongs to is on and is a terrible automatic choice; for input the first
+# source that actually hears.
+fallback_node() {
+    local kind="$1" name
+    if [[ "$kind" == "sink" ]]; then
+        while IFS= read -r name; do
+            case "$name" in
+                *analog-stereo|*Speaker*) printf '%s\n' "$name"; return 0 ;;
+            esac
+        done < <(node_names sink)
+        node_names sink | head -n1
+        return 0
+    fi
+    while IFS= read -r name; do
+        if source_is_live "$name"; then printf '%s\n' "$name"; return 0; fi
+    done < <(node_names source)
+    return 1
+}
+
+# Pick the default back up when it is missing, or when it is an input that
+# captures only zeros while another input demonstrably hears. A QUIET room is
+# not silence: a working capsule always carries a noise floor, which is why the
+# thresholds are a comparison against the other candidates rather than a fixed
+# "loud enough" number the user would have to talk to satisfy.
+heal_default() {
+    local kind="$1" current what target peak best best_peak threshold
+    what="output"; [[ "$kind" == "source" ]] && what="input"
+    current="$(pactl "get-default-$kind" 2>/dev/null)"
+    [[ -z "$current" ]] && return 0   # no pulse server: nothing to reason about
+
+    if ! name_listed "$kind" "$current"; then
+        target="$(fallback_node "$kind")" || return 0
+        [[ -z "$target" ]] && return 0
+        if pactl "set-default-$kind" "$target" 2>/dev/null; then
+            log "default $what was $current, which is gone; -> $target"
+            move_streams "$kind" "$target"
+            [[ "$kind" == "sink" ]] && restore_sink "$target"
+        fi
+        return 0
+    fi
+
+    [[ "$kind" == "sink" ]] && return 0   # an output with nobody listening is not a fault
+
+    peak="$(source_peak "$current")"
+    case "$peak" in unknown|"") return 0 ;; esac
+    (( peak > 200 )) && return 0   # it hears its own noise floor: fine
+
+    # The default answers with near-zero samples. Look for one that does not.
+    threshold=$(( peak * 4 )); (( threshold < 1000 )) && threshold=1000
+    best=""; best_peak=0
+    while IFS= read -r target; do
+        [[ "$target" == "$current" ]] && continue
+        local p
+        p="$(source_peak "$target")"
+        case "$p" in unknown|"") continue ;; esac
+        if (( p > best_peak )); then best="$target"; best_peak=$p; fi
+    done < <(node_names source)
+
+    if [[ -z "$best" ]] || (( best_peak < threshold )); then
+        return 0   # nothing better exists; do not shuffle the user's choice
+    fi
+    if pactl set-default-source "$best" 2>/dev/null; then
+        log "default input $current captures silence (peak $peak); -> $best (peak $best_peak)"
+        move_streams source "$best"
+    fi
+}
+
+# ── ONE VOLUME PER OUTPUT, REMEMBERED ─────────────────────────────────
+#
+# Every output keeps its own level, and connecting a device brings its level
+# back with it. The reason this exists rather than being left to WirePlumber,
+# which does store volumes: WirePlumber keys that state to a CARD ROUTE
+# (`~/.local/state/wireplumber/default-routes`, `alsa_card.<name>:output:<route>`),
+# so the value is restored only when that exact route is activated again. A
+# headset that comes back on a different profile -- A2DP after HFP, an analog
+# route after the digital one, the same headset on cable instead of its
+# receiver -- is a different route with no state of its own, and it comes up at
+# whatever the new node defaults to. That is the "headphones are suddenly very
+# loud" half of the report, and it is not something a route-keyed store can
+# answer.
+#
+# Keyed on the SINK instead, because a sink is what the user is choosing between
+# in the mixer and what the volume belongs to. `bluez_output.<MAC>.<n>` has a
+# profile index on the end that changes with the codec, so it is stripped: one
+# headset keeps one volume whichever profile it negotiates.
+#
+# The level is stored as the PERCENTAGE the mixer shows, not as a linear gain.
+# Pulse maps its own cubic scale onto those percent steps, so percent in and
+# percent out is the one round trip that cannot drift -- storing a linear
+# number and dividing it back is how a slider ends up one step off every time
+# it is restored. The dB figures on the same line carry a translated decimal
+# comma on this machine; the percentage is an integer and does not.
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ii-audio"
+VOLUME_STORE="$STATE_DIR/sink-volumes"
+mkdir -p "$STATE_DIR" 2>/dev/null
+
+# Sinks whose remembered level has already been dealt with. A level is only
+# saved for a sink in here, because the moment a node is created is exactly the
+# moment its level must NOT be read as the user's: WirePlumber creates a fresh
+# headset sink at the route's default (usually 100%) and then emits `change`
+# events for that setup. Saving those would overwrite the remembered level with
+# the factory one before restore_sink ever got to apply it -- the memory would
+# be write-only. restore_sink marks a sink once it has either applied a level or
+# found nothing to apply, and only from then on are changes recorded.
+declare -A VOL_READY=()
+
+sink_key() {
+    case "$1" in
+    # bluez_output.7C_7B_BF_BB_A8_F1.1 -> bluez_output.7C_7B_BF_BB_A8_F1
+    bluez_output.*.*) printf '%s\n' "${1%.*}" ;;
+    *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# What one sink is set to right now: "<percent> <0|1>", or nothing when the
+# node has already gone (a device unplugged between the event and this read is
+# normal, not an error).
+sink_state() {
+    local name="$1" pct muted
+    pct="$(pactl get-sink-volume "$name" 2>/dev/null \
+        | sed -n 's|.*/[[:space:]]*\([0-9][0-9]*\)%.*|\1|p' | head -n1)"
+    [[ -z "$pct" ]] && return 1
+    muted=0
+    case "$(pactl get-sink-mute "$name" 2>/dev/null)" in
+    *yes*) muted=1 ;;
+    esac
+    printf '%s %s\n' "$pct" "$muted"
+}
+
+# Rewrite the one line for this sink, leaving every other device's line alone.
+# A rewrite rather than an append so the file cannot grow a second, older entry
+# for a device and resurrect it later.
+remember_sink() {
+    local name="$1" state level muted key tmp
+    key="$(sink_key "$name")"
+    # Not yet restored: whatever this level is, it is the device talking, not the
+    # user. See VOL_READY above.
+    [[ -n "${VOL_READY[$key]:-}" ]] || return 0
+    state="$(sink_state "$name")" || return 0
+    # Level and mute are written as their own tab-separated fields, not as the
+    # "<pct> <0|1>" string sink_state prints: restore_sink reads $2/$3, and a
+    # record whose second field was "30 0" made it apply the literal volume
+    # "30 0%" -- a write that fails silently, which is why a remembered level
+    # never actually came back.
+    read -r level muted <<< "$state"
+    [[ -z "$level" ]] && return 0
+    tmp="$VOLUME_STORE.tmp.$$"
+    {
+        awk -F'\t' -v k="$key" '$1 != k' "$VOLUME_STORE" 2>/dev/null
+        printf '%s\t%s\t%s\n' "$key" "$level" "${muted:-0}"
+    } > "$tmp" 2>/dev/null && mv -f "$tmp" "$VOLUME_STORE"
+}
+
+# Put a sink back on its remembered level. Only a level that is actually
+# different is written: `wpctl set-volume` on every event would be a stream of
+# no-op writes, and the point of the store is to be the authority, not a
+# feedback loop. A device with no remembered entry is left exactly as it came
+# up -- inventing a level for it would be worse than leaving the default.
+restore_sink() {
+    local name="$1" key record saved_level saved_muted level muted
+    key="$(sink_key "$name")"
+    record="$(awk -F'\t' -v k="$key" '$1 == k { print; exit }' "$VOLUME_STORE" 2>/dev/null)"
+    # From here on this sink's level is the user's to change (or there is
+    # nothing saved and its current level becomes the baseline).
+    VOL_READY["$key"]=1
+    [[ -z "$record" ]] && return 0
+    # The whole record is split on whitespace after the key, so both the
+    # current "key<TAB>30<TAB>0" form and an older "key<TAB>30 0" line (written
+    # before the fields were separated) restore correctly -- and an existing
+    # store is migrated by the next remember_all_sinks rather than ignored.
+    read -r _ saved_level saved_muted <<< "${record//$'\t'/ }"
+    [[ -z "$saved_level" ]] && return 0
+
+    read -r level muted <<< "$(sink_state "$name")"
+    [[ -z "$level" ]] && return 0
+
+    # Only a value that actually differs is written: re-applying the level the
+    # node already has would be a no-op write on every reconnect, and the point
+    # of the store is to be the authority, not a feedback loop.
+    if [[ "$level" != "$saved_level" ]]; then
+        if pactl set-sink-volume "$name" "${saved_level}%" 2>/dev/null; then
+            log "volume $name -> ${saved_level}% (remembered)"
+        fi
+    fi
+    if [[ "$saved_muted" == "1" && "$muted" != "1" ]]; then
+        pactl set-sink-mute "$name" 1 2>/dev/null
+    elif [[ "$saved_muted" == "0" && "$muted" == "1" ]]; then
+        pactl set-sink-mute "$name" 0 2>/dev/null
+    fi
+}
+
+# The sink name the volume store is keyed on is also what the mixer shows, so a
+# device that is the default is the one whose level the shell's slider moves --
+# and moving it has to be remembered, not just applied.
+remember_all_sinks() {
+    local name
+    while IFS= read -r name; do
+        [[ -n "$name" ]] && remember_sink "$name"
+    done < <(pactl list short sinks 2>/dev/null | cut -f2)
+}
+
+# Every sink that has not been dealt with yet: restore its remembered level (if
+# it has one) and only then start recording changes for it. This is what makes
+# a device adopted rather than overwritten -- on startup, on every heal tick, and
+# for a sink that appeared without being the one the existing device took over.
+adopt_unmarked_sinks() {
+    local name
+    while IFS= read -r name; do
+        [[ -z "$name" ]] && continue
+        [[ -n "${VOL_READY[$(sink_key "$name")]:-}" ]] && continue
+        restore_sink "$name"
+        remember_sink "$name"
+    done < <(node_names sink)
+}
+
+log "watching for new sinks and sources matching: $(printf '%s' "$PATTERNS" | tr '\n' ' ')"
+
+# What was remembered is put back BEFORE the watcher starts, so a login on a
+# headset that was already plugged in comes up at its own level rather than at
+# whatever the freshly created node defaulted to.
+# Restore BEFORE anything is recorded. The old order (remember, then restore)
+# made the startup pass save every sink's current level over its memory -- a
+# headset that came back up at 100% had its 60% replaced by 100% a moment
+# before the restore read it.
+adopt_unmarked_sinks
+
+# Repair the defaults that already exist before watching for new devices: a
+# login can inherit a phantom default from the previous session's state file.
+heal_default sink
+heal_default source
+
+# A slow, capture-free timer. It notices only a default that has VANISHED (no
+# recording, so no microphone is ever woken by it), because that is the one
+# failure the events can miss: a node removed while the subscription was being
+# re-established, or a default restored after the event that caused it.
+(
+    while :; do
+        sleep 30
+        adopt_unmarked_sinks
+        for k in sink source; do
+            cur="$(pactl "get-default-$k" 2>/dev/null)"
+            [[ -z "$cur" ]] && continue
+            name_listed "$k" "$cur" || heal_default "$k"
+        done
+    done
+) &
+HEAL_TIMER_PID=$!
+# The TERM handler must EXIT. A trap without one only runs its commands and
+# then hands control back, so `systemctl --user stop` sent TERM, the timer was
+# killed, and the script went straight back to reading the subscription -- a
+# service that could be stopped but never actually ended.
+# `:-` on the second pid because this trap is installed before the default
+# watcher is started, and `set -u` would otherwise make a fast TERM at startup
+# an error instead of a clean exit.
+trap 'kill "$HEAL_TIMER_PID" 2>/dev/null; kill "${DEFAULT_WATCH_PID:-}" 2>/dev/null; exit 0' TERM INT
+trap 'kill "$HEAL_TIMER_PID" 2>/dev/null; kill "${DEFAULT_WATCH_PID:-}" 2>/dev/null' EXIT
+
+# ── THE DEFAULT IS POLLED, BECAUSE NOTHING ANNOUNCES IT ────────────────
+#
+# Changing the default sink with `pactl set-default-sink` -- which is what the
+# mixer, a settings app and WirePlumber's own state file all end up doing --
+# emits NO event on the subscription. Measured 2026-12-05: switching the
+# default back and forth produced only the `new`/`change`/`remove on client`
+# traffic of the `pactl` processes themselves, and nothing naming a sink or
+# server. So a level that is supposed to arrive with the device has nothing to
+# arrive on, and the restore silently never runs.
+#
+# Hence a poll, and only one: `pactl get-default-sink` once every two seconds.
+# It spawns a process per tick, which is the cost this file otherwise avoids,
+# but the alternative is a feature that works only when something else happens
+# to fire an event. Two seconds bounds how long a manually chosen output can
+# play at the wrong level, and only the ACT of switching costs anything -- the
+# same answer every tick is a string comparison.
+(
+    watched_default="$(pactl get-default-sink 2>/dev/null)"
+    while :; do
+        sleep 2
+        cur="$(pactl get-default-sink 2>/dev/null)"
+        [[ -z "$cur" || "$cur" == "$watched_default" ]] && continue
+        watched_default="$cur"
+        restore_sink "$cur"
+    done
+) &
+DEFAULT_WATCH_PID=$!
 
 # The subscription is re-established rather than trusted: pipewire-pulse can be
 # restarted (an update, `systemctl --user restart pipewire-pulse`, a crash)
@@ -116,15 +581,54 @@ while :; do
         # Only `new`. A `change` event fires for every volume step, profile
         # change and port switch; acting on those would drag the default back
         # to the headset the moment you deliberately chose the speakers.
+        # The trailing `#` matters: pactl also reports `new on source-output`
+        # when an APP starts capturing, and that substring matched here before,
+        # so every recording app re-ran the switch and woke the microphone for
+        # a probe it had no reason to do.
         case "$event" in
-            *"Event 'new' on sink"*) ;;
+            *"Event 'new' on sink #"*) kind=sink ;;
+            *"Event 'new' on source #"*) kind=source ;;
+            # A removal is what strands a default: the node it names is gone,
+            # and nothing about a `new` event ever looks at that again.
+            *"Event 'remove' on sink #"*) heal_default sink; continue ;;
+            *"Event 'remove' on source #"*) heal_default source; continue ;;
+            # A level CHANGE is the user moving a slider (or an app writing one),
+            # and it is the only moment that level exists to be saved: the node
+            # for a headset is destroyed on disconnect, and with it everything
+            # PipeWire held. Saved here rather than on a timer so the last step
+            # of a drag is not the one that gets lost.
+            *"Event 'change' on sink #"*)
+                idx="${event##*#}"
+                changed="$(pactl list short sinks 2>/dev/null | awk -F'\t' -v i="$idx" '$1 == i { print $2; exit }')"
+                [[ -n "$changed" ]] && remember_sink "$changed"
+                continue ;;
             *) continue ;;
         esac
 
+        switched=0
+        rejected=0
         for ((try = 1; try <= SETTLE_TRIES; try++)); do
             sleep "$SETTLE_DELAY"
-            switch_to_match && break
+            switch_to_match "$kind"
+            rc=$?
+            if (( rc == 0 )); then switched=1; break; fi
+            # A device that answered the probe with silence is not going to
+            # start answering on the next try; stop asking.
+            if (( rc == 2 )); then rejected=1; break; fi
         done
+        # A node that appeared and was deliberately NOT taken says so, so
+        # "why did my speakers/mic stay put?" is a journal line rather than a
+        # guess: a null sink, its monitor, a loopback or a dock's HDMI output
+        # reaches this branch, and that is the intended answer for all of them.
+        if (( switched == 0 )); then
+            if (( rejected == 1 )); then
+                log "new source appeared but captures silence (headset off?); keeping the current input"
+            elif [[ "$kind" == "sink" ]]; then
+                log "new sink appeared; no Bluetooth/USB output to switch to"
+            else
+                log "new source appeared; no Bluetooth/USB input to switch to"
+            fi
+        fi
     done
 
     log "pulse subscription ended; reconnecting in 2s"

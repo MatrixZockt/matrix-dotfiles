@@ -305,6 +305,16 @@ tray behaviour for Thunderbird.
   silent. (`custom/scripts/lid-guard.sh`, watchdog service)
 - **Sleep/resume** hooks run before sleep and after resume
   (`before-sleep.sh`, `after-resume.sh`).
+- **Dead-codec guard**: an HDA codec that comes back from a suspend *silent* rather
+  than broken is reset while a reset can still reach it. If it is left alone,
+  `pipewire` blocks inside the kernel on `snd_hdac_bus_get_response` and can then
+  be neither killed nor restarted — every reading still says the sink is fine and
+  only a reboot brings sound back. So the resume hook asks the codec a question
+  and, when it does not answer, resets the controller's PCI function
+  (`extras/sbin/hda-codec-guard`, run by the root
+  `extras/lib/systemd/system-sleep/50-hda-codec-guard` hook, verdict recorded by
+  step 1b of `after-resume.sh`). Root-owned, no daemon or unit to keep running,
+  and installed only on the machine whose codec this is.
 - **Recovery**: `shell-watchdog.service` restarts a dead shell, `ii-recover` restores a
   usable session, and `session-doctor` / `session-env` explain the current session.
 - **Filesystem access**: a polkit rule lets the session user mount removable media

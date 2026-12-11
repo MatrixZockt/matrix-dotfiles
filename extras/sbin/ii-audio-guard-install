@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# ii-audio-guard-install -- install/refresh the HDA codec guard, with root.
+#
+# WHY THIS EXISTS SEPARATELY FROM install.sh. The guard's three files are
+# root-owned on purpose: the helper writes /sys/bus/pci and the codec's hwdep
+# node, neither of which the session can reach. install.sh only performs its
+# elevated steps when sudo is already cached (`sudo -n true`), and otherwise
+# prints "run 'sudo bash install.sh'" -- which is not the same thing at all:
+# under sudo, HOME is root's, so DEST becomes /root/.config and the whole
+# dotfile tree gets linked into the wrong home. That is very likely why the
+# guard was written on 2026-12-10, was never actually installed, and the codec
+# was unguarded on the boot of 2026-12-11.
+#
+# So the audio guard gets its own installer: one file, no dotfiles, safe to
+# run as root from the repo, and the only thing it touches is the guard.
+#
+#   sudo ./extras/sbin/ii-audio-guard-install        install + enable
+#   sudo ./extras/sbin/ii-audio-guard-install --dry-run
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+
+HELPER="$REPO/extras/sbin/hda-codec-guard"
+SLEEP_HOOK="$REPO/extras/lib/systemd/system-sleep/50-hda-codec-guard"
+BOOT_UNIT="$REPO/extras/lib/systemd/system/hda-codec-boot-guard.service"
+REPAIR="$REPO/extras/bin/ii-audio-repair"
+MODPROBE="$REPO/extras/etc/modprobe.d/99-hda-no-runtime-suspend.conf"
+
+DRY_RUN=0
+[[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
+
+run() {
+    if [[ $DRY_RUN -eq 1 ]]; then
+        printf '  would: %s\n' "$*"
+    else
+        "$@"
+    fi
+}
+
+echo "repo: $REPO"
+
+[[ -f "$HELPER"    ]] || { echo "error: missing $HELPER" >&2; exit 1; }
+[[ -f "$SLEEP_HOOK" ]] || { echo "error: missing $SLEEP_HOOK" >&2; exit 1; }
+[[ -f "$BOOT_UNIT" ]] || { echo "error: missing $BOOT_UNIT" >&2; exit 1; }
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "error: run this with sudo (it installs root-owned files)" >&2
+    exit 1
+fi
+
+echo "  helper     /usr/local/sbin/hda-codec-guard"
+run install -Dm 0755 "$HELPER" /usr/local/sbin/hda-codec-guard
+
+echo "  hook       /usr/lib/systemd/system-sleep/50-hda-codec-guard (resume)"
+run install -Dm 0755 "$SLEEP_HOOK" /usr/lib/systemd/system-sleep/50-hda-codec-guard
+
+echo "  unit       /etc/systemd/system/hda-codec-boot-guard.service (boot)"
+run install -Dm 0644 "$BOOT_UNIT" /etc/systemd/system/hda-codec-boot-guard.service
+
+if [[ -f "$MODPROBE" ]]; then
+    echo "  modprobe   /etc/modprobe.d/99-hda-no-runtime-suspend.conf (takes effect next boot)"
+    run install -Dm 0644 "$MODPROBE" /etc/modprobe.d/99-hda-no-runtime-suspend.conf
+fi
+
+run systemctl daemon-reload
+run systemctl enable hda-codec-boot-guard.service
+
+# The repair command is the session's tool, so it goes into the user's own
+# bin -- not root's. Left to install.sh when that is run unprivileged; copied
+# here because whoever is installing the guard is the person who will need it.
+if [[ -n "${SUDO_USER:-}" && -f "$REPAIR" ]]; then
+    user_home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+    if [[ -n "$user_home" ]]; then
+        echo "  repair     $user_home/.local/bin/ii-audio-repair"
+        run install -Dm 0755 -o "$SUDO_USER" "$REPAIR" "$user_home/.local/bin/ii-audio-repair"
+    fi
+fi
+
+echo
+if [[ $DRY_RUN -eq 1 ]]; then
+    echo "dry run: nothing was changed."
+    exit 0
+fi
+
+# Prove it, now, instead of at the next boot: the helper is idempotent and
+# exits 0 in milliseconds when the codec answers.
+echo "checking the codec:"
+/usr/local/sbin/hda-codec-guard && rc=0 || rc=$?
+case "$rc" in
+    0) echo "  guard armed (codec healthy, or repaired)" ;;
+    3) echo "  guard armed, but hda-verb is missing -- install alsa-tools" ;;
+    4) echo "  guard armed; the audio stack would not stop just now" ;;
+    5) echo "  guard armed, but the codec did not come back -- see 'dmesg | grep -i -e sof -e snd'" ;;
+esac
+echo
+echo "done. The guard now runs at boot and at every resume; a missing or silent"
+echo "codec is reset instead of needing a reboot. To repair right now:"
+echo "  ii-audio-repair"

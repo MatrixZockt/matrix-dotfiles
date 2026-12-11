@@ -1,0 +1,42 @@
+[Unit]
+Description=HDA codec guard - reset the controller if the ALC298 did not enumerate
+Documentation=https://bugzilla.kernel.org/show_bug.cgi?id=207423
+# WHY A BOOT UNIT EXISTS AT ALL. The sleep hook covers resume; this covers the
+# other way the codec goes missing, measured on 2026-12-11: a cold boot where
+# the ALC298 never enumerated. The kernel logged "hda codecs found, mask 4"
+# (bit 2 only -- the Intel HDMI codec), /proc/asound/card2 exposed pcm1..3 and
+# no analog device, `aplay -l` had nothing to play to, and PipeWire came up with
+# `auto_null` alone, so the desktop showed "Dummy Output" while every service
+# reported active.
+#
+# Nothing downstream could recover it: razer-speakers.service waits 30 s for
+# /dev/snd/hwC1D0, finds no codec, and its amp helper writes nothing; WirePlumber
+# has no card to route. A reboot was the only cure -- and it is not a cure at
+# all, since the next boot can fail the same way. Removing and rescanning the
+# PCI function makes the codec enumerate, and at boot nothing has blocked on the
+# bus yet, so the reset always lands cleanly.
+#
+# WHY THIS IS A UNIT AND NOT A SLEEP HOOK. system-sleep only runs around
+# suspend; there is no other root path that runs once after the sound cards
+# exist. Ordered after sound.target for the same reason razer-speakers.service
+# is: on SOF the codec is only created once the DSP is up.
+After=sound.target
+Wants=sound.target
+# The amp registers are written by the helper this unit may have just made
+# possible, so the reset must land first. Harmless when that unit is absent.
+Before=razer-speakers.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Exit 3 is "hda-verb is missing", which is a missing package, not a fault in
+# this unit's work -- a machine without alsa-tools should not show a failed
+# unit on every boot. Everything else keeps its own code (4 = the stack could
+# not be stopped, 5 = reset did not bring the codec back) so that a real failure
+# is visible in `systemctl --failed`, which is how the reason gets found later.
+SuccessExitStatus=3
+TimeoutStartSec=90
+ExecStart=/usr/local/sbin/hda-codec-guard
+
+[Install]
+WantedBy=multi-user.target

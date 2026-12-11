@@ -1,0 +1,323 @@
+#!/bin/bash
+# hda-codec-guard -- notice a DEAD HDA codec and reset the controller, instead
+# of letting the whole audio stack deadlock behind it.
+#
+# THE FAILURE THIS EXISTS FOR. 2026-12-10: the machine slept at 21:28 and woke
+# at 22:38, and the ALC298 stopped answering on the HDA bus. From that moment
+# every verb returned 0x0 -- visible in this machine's own log, where the
+# speaker-amp helper wrote "value = 0x0" for every register at 22:39:35 -- and
+# every mixer write came back "spa.alsa: Failed to set volume of 'Headphone':
+# Input/output error". Twelve minutes later `pipewire` blocked INSIDE THE
+# KERNEL on snd_hdac_bus_get_response, uninterruptible, and from then on:
+#
+#   * SIGKILL did nothing, so `systemctl stop` reported success while the
+#     process stayed in D state ("Processes still around after SIGKILL");
+#   * `pactl info`, `wpctl status` and even `aplay -l` hung, because the card
+#     itself could not be reached;
+#   * shell-watchdog restarted the audio stack five times over four minutes,
+#     and every restart came back "STILL not answering", because restarting
+#     userspace cannot fix a codec that is not talking.
+#
+# The only cure was a reboot, and the only reason a reboot was needed is that
+# nothing reset the CONTROLLER while the codec was still merely silent. That is
+# the window this closes: detect it at resume, reset the PCI function, and the
+# deadlock never forms.
+#
+# WHY THE PROBE IS NON-BLOCKING. `hda-verb` on a dead codec is not guaranteed to
+# return -- it can be the very call that wedges. `timeout -s KILL` is not enough
+# either: timeout waits for the child, and a child in D state never exits, so a
+# hanging probe would hang this helper, the unit, and the resume path behind it.
+# So the probe is started in the background and given a deadline; if it is still
+# running at the deadline it is declared dead and LEFT THERE (harmless -- the
+# reset releases it, which is the point of doing the reset next).
+#
+# THE SECOND FAILURE, AND WHY IT IS THE SAME FIX. 2026-12-11, cold BOOT: the
+# codec never enumerated at all. The kernel logged "hda codecs found, mask 4"
+# -- bit 2 only, the Intel HDMI codec -- so /proc/asound/card2 had pcm1..3 and
+# nothing else, `aplay -l` listed no analog device, and PipeWire came up with
+# only `auto_null`: the desktop showed "Dummy Output" while every service
+# reported healthy. The ALC298 was simply not on the bus, so
+# razer-speakers.service waited 30 s for /dev/snd/hwC1D0, the amp helper found
+# no codec to program, and the silence looked like a hardware fault.
+#
+# A missing codec is NOT a case where a reset cannot help -- it is the case
+# where a reset is the only cure, and the PCI function is untouched and
+# unwedged, so the reset lands cleanly. This helper therefore treats "no ALC298
+# node" as a reset trigger too, instead of skipping. That is what makes the
+# boot-time unit (hda-codec-boot-guard.service) able to repair this without a
+# reboot.
+#
+# Exit codes, so the caller can say what happened without parsing prose:
+#   0  codec answered, nothing to do -- or: it was dead/absent, reset, and
+#      answers now
+#   3  hda-verb is missing, so nothing can be asked (alsa-tools not installed)
+#   4  the audio stack could not be stopped (already wedged in the kernel):
+#      a reboot is genuinely required, and resetting now would only race it
+#   5  reset was attempted and the codec still does not answer
+#
+# Root only: /dev/snd/hw*D* is not reachable from the session, and the reset is
+# a write to /sys/bus/pci.
+
+set -o pipefail
+
+STATUS_FILE="/run/hda-codec-guard.status"
+CODEC_ID="ALC298"
+PCI_ADDR="0000:00:1f.3"       # 700-series chipset HD Audio function (lspci 00:1f.3)
+PROBE_DEADLINE_S=4            # how long a single verb may take before it is "dead"
+NODE_WAIT_S=15                # how long the codec may take to reappear after a rescan
+
+say() {
+    printf '%s\n' "$*"
+    # Grouped so the SHELL's own redirection error is suppressed too: with
+    # `>file 2>/dev/null` the failure to open the file is reported before the
+    # 2>/dev/null takes effect, so a non-root run would print "Permission
+    # denied" to the journal on every healthy probe.
+    { printf '%s\n' "$*" >"$STATUS_FILE"; } 2>/dev/null || true
+}
+
+# ── Find the codec ───────────────────────────────────────────────────────────
+# By chip_name, not by card number. This boot the codec is hwC2D0 while the
+# speaker-amp unit still waits for hwC1D0, and the number moves between boots
+# whenever the NVIDIA HDMI audio function enumerates first -- so a hardcoded
+# node is a helper that silently does nothing on some boots.
+find_codec_node() {
+    local f
+    for f in /sys/class/sound/hw*D*/chip_name; do
+        [ -e "$f" ] || continue
+        [ "$(cat "$f" 2>/dev/null)" = "$CODEC_ID" ] || continue
+        basename "$(dirname "$f")"
+        return 0
+    done
+    return 1
+}
+
+# ── Probe ────────────────────────────────────────────────────────────────────
+# GET PARAMETER / VENDOR_ID (verb 0xf00, param 0x00). A live ALC298 answers
+# 0x10ec0298; a silent one answers 0x0. Any nonzero answer counts as alive --
+# the point is "is the bus replying", not which revision this codec is.
+#
+# Prints "0x<value>" on a real answer and nothing at all on a hang, so the
+# caller can tell "said zero" from "never said anything".
+#
+# Completion is read from a marker file the child writes AFTER hda-verb returns,
+# never from `kill -0`: a background job that has exited but not yet been waited
+# on can still answer `kill -0`, which would report every healthy probe as a
+# hang. The marker cannot be ambiguous -- it exists only if the command returned.
+probe_codec() {
+    local node="$1" out marker pid i rc
+    out="$(mktemp)"
+    marker="$out.done"
+
+    # The subshell's own stdio goes to /dev/null, and hda-verb's output to
+    # "$out" by its own redirect. This matters when the probe is ABANDONED: a
+    # child left in D state must not keep the caller's stdout open, or the unit
+    # it was started under stays "activating" until its timeout and the resume
+    # hook looks hung for a reason that has nothing to do with audio.
+    ( hda-verb "/dev/snd/$node" 0x20 0xf00 0x00 >"$out" 2>&1
+      echo $? >"$marker" ) </dev/null >/dev/null 2>&1 &
+    pid=$!
+
+    for ((i = 0; i < PROBE_DEADLINE_S * 5; i++)); do
+        [ -e "$marker" ] && break
+        sleep 0.2
+    done
+
+    if [ ! -e "$marker" ]; then
+        # Still on the bus at the deadline. Leave the child alone: the reset
+        # below is what releases it, and waiting here would block the resume.
+        rm -f "$out"
+        return 2
+    fi
+
+    wait "$pid" 2>/dev/null || true
+    rc="$(cat "$marker" 2>/dev/null || echo 1)"
+    rm -f "$marker"
+
+    if [ "$rc" -ne 0 ]; then
+        rm -f "$out"
+        return 2
+    fi
+
+    grep -oE 'value = 0x[0-9a-fA-F]+' "$out" | head -1 | sed 's/.*= //'
+    rm -f "$out"
+    return 0
+}
+
+# ── Reset ────────────────────────────────────────────────────────────────────
+# remove + rescan, not a module reload: a wedged function is exactly what the
+# driver's remove path is for, and it does not depend on the SOF modules being
+# unloadable while a client still holds their nodes. Named driver-agnostically
+# on purpose -- the bound driver is sof-audio-pci-intel-tgl here, but the reset
+# is a PCI operation and does not care.
+reset_controller() {
+    [ -w "/sys/bus/pci/devices/$PCI_ADDR/remove" ] || return 1
+    echo 1 >"/sys/bus/pci/devices/$PCI_ADDR/remove" 2>/dev/null || return 1
+    sleep 1
+    echo 1 >/sys/bus/pci/rescan 2>/dev/null || return 1
+    return 0
+}
+
+# Is any of the audio daemons stuck UNINTERRUPTIBLE? That, and only that, is
+# the case where a reset would race a buffer already blocked in the kernel.
+# A process that is merely running is a process the reset can refuse safely:
+# it loses its streams and reconnects to whatever card appears.
+stuck_in_d_state() {
+    local p
+    for p in wireplumber pipewire-pulse pipewire; do
+        ps -o stat= -C "$p" 2>/dev/null | grep -q '^D' && return 0
+    done
+    return 1
+}
+
+# Stopping the stack has to reach the SESSION's manager, not the system one.
+# This helper runs as root -- from the boot unit and from the resume hook -- and
+# `systemctl stop pipewire` as root talks to PID 1, where no such unit exists,
+# so it silently does nothing and the `pgrep` below then reported "will not
+# stop", aborting with "reboot required" even though nothing was wedged. That
+# made the boot guard useless in exactly the case it was written for: a user
+# session already up when the codec turned out to be missing. So each logged-in
+# user's own manager is asked, through its runtime dir.
+stop_audio_stack() {
+    local u uid
+
+    # The plain form first: correct when this runs INSIDE a user manager.
+    timeout -s KILL 8 systemctl stop pipewire.socket pipewire-pulse.socket >/dev/null 2>&1
+    timeout -s KILL 8 systemctl stop wireplumber pipewire-pulse pipewire >/dev/null 2>&1
+
+    if command -v loginctl >/dev/null 2>&1; then
+        for u in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $2}'); do
+            uid="$(id -u "$u" 2>/dev/null)" || continue
+            [ -d "/run/user/$uid" ] || continue
+            timeout -s KILL 10 runuser -u "$u" -- \
+                env XDG_RUNTIME_DIR="/run/user/$uid" \
+                systemctl --user stop pipewire.socket pipewire-pulse.socket \
+                    wireplumber pipewire-pulse pipewire >/dev/null 2>&1
+        done
+    fi
+
+    # Whatever is still alive decides the answer. Gone: stopped. Alive but
+    # wedged in the kernel: a reset would race it, so say reboot. Alive and
+    # running: the reset is safe -- it will take the streams down with it.
+    local p alive=0
+    for p in wireplumber pipewire-pulse pipewire; do
+        pgrep -x "$p" >/dev/null 2>&1 && alive=1
+    done
+    [ "$alive" -eq 0 ] && return 0
+
+    if stuck_in_d_state; then
+        return 1
+    fi
+    return 0
+}
+
+# The mirror of stop_audio_stack: anything stopped through a user's manager has
+# to be started through that same manager. Starting only the SYSTEM units (the
+# line below, which is the no-op at boot) would leave a repaired session with a
+# working card and no daemon serving it -- silent, and looking like the reset
+# had failed.
+start_audio_stack() {
+    timeout -s KILL 10 systemctl start pipewire pipewire-pulse wireplumber >/dev/null 2>&1
+
+    command -v loginctl >/dev/null 2>&1 || return 0
+    local u uid
+    for u in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $2}'); do
+        uid="$(id -u "$u" 2>/dev/null)" || continue
+        [ -d "/run/user/$uid" ] || continue
+        timeout -s KILL 12 runuser -u "$u" -- \
+            env XDG_RUNTIME_DIR="/run/user/$uid" \
+            systemctl --user start pipewire pipewire-pulse wireplumber >/dev/null 2>&1
+    done
+    return 0
+}
+
+wait_for_node() {
+    local i
+    for ((i = 0; i < NODE_WAIT_S * 5; i++)); do
+        find_codec_node >/dev/null && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+# The probe needs hda-verb; the RESET does not. So a missing hda-verb only
+# blocks the part that asks questions, and an absent codec is handled below
+# without asking anything at all.
+have_hda_verb=0
+command -v hda-verb >/dev/null 2>&1 && have_hda_verb=1
+
+node="$(find_codec_node)" || node=""
+
+if [ -z "$node" ]; then
+    # Never enumerated: the failure of 2026-12-11. Nothing to probe -- the
+    # question "does it answer" has no codec to be asked of -- so go straight
+    # to the reset that makes it appear.
+    reason="is not on the HDA bus at all"
+    probe_rc=3
+    value=""
+else
+    if [ "$have_hda_verb" -eq 0 ]; then
+        say "skip: hda-verb missing (alsa-tools not installed)"
+        exit 3
+    fi
+
+    value="$(probe_codec "$node")"
+    probe_rc=$?
+
+    if [ "$probe_rc" -eq 0 ] && [ -n "$value" ] && [ "$value" != "0x0" ]; then
+        say "ok: $CODEC_ID answers on $node (vendor $value)"
+        exit 0
+    fi
+
+    # From here on the codec is not answering: 0x0, or no answer at all.
+    reason="said $value"
+    [ "$probe_rc" -ne 0 ] && reason="did not answer within ${PROBE_DEADLINE_S}s"
+fi
+
+# The stack has to let go of the function before it can be removed. If it will
+# not -- the D-state case that needs a reboot -- say so instead of resetting
+# into a race.
+if ! stop_audio_stack; then
+    say "wedged: $CODEC_ID $reason and the audio stack will not stop -- reboot required"
+    exit 4
+fi
+
+if ! reset_controller; then
+    start_audio_stack
+    say "failed: $CODEC_ID $reason; controller reset refused"
+    exit 5
+fi
+
+if ! wait_for_node; then
+    start_audio_stack
+    say "failed: $CODEC_ID $reason; reset but the codec did not come back"
+    exit 5
+fi
+
+# At boot there is no session yet to restart, and start_audio_stack is a
+# no-op then -- the stack has not been started once. Both callers are served by
+# the same sequence: stop what exists, reset, wait, start what was stopped.
+node="$(find_codec_node)" || node=""
+value=""
+
+# No hda-verb means the codec cannot be ASKED, but it is back on the bus, which
+# is the thing the reset was for. Report success with code 3 ("cannot ask") so
+# a machine without alsa-tools does not show a failed unit after every boot
+# that the guard just repaired.
+if [ -n "$node" ] && [ "$have_hda_verb" -eq 0 ]; then
+    start_audio_stack
+    say "reset: $CODEC_ID $reason -> back on $node (hda-verb missing, cannot probe)"
+    exit 3
+fi
+
+[ -n "$node" ] && value="$(probe_codec "$node")"
+
+if [ -n "$value" ] && [ "$value" != "0x0" ]; then
+    start_audio_stack
+    say "reset: $CODEC_ID $reason -> reset the controller, answers again (vendor $value)"
+    exit 0
+fi
+
+start_audio_stack
+say "failed: $CODEC_ID $reason; reset the controller and it still gives '${value:-no answer}'"
+exit 5

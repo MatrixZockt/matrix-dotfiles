@@ -1,0 +1,42 @@
+#!/bin/sh
+# Ask the ALC298 whether it is still alive on every resume, and reset the HDA
+# controller if it is not.
+#
+# WHY THIS EXISTS. On 2026-12-10 the machine slept at 21:28 and woke at 22:38,
+# and the codec came back SILENT rather than dead: every HDA verb answered 0x0
+# (this machine's own log shows the speaker-amp helper writing "value = 0x0" for
+# every register at 22:39:35) while WirePlumber reported "Failed to set volume of
+# 'Headphone': Input/output error" for twelve minutes. Nothing noticed, because
+# nothing asks the codec a question. Then `pipewire` blocked INSIDE THE KERNEL on
+# snd_hdac_bus_get_response, and from that point:
+#
+#   * SIGKILL could not reach it, so systemd logged "Processes still around after
+#     SIGKILL" and the stack could never be restarted;
+#   * `pactl info`, `wpctl status` and even `aplay -l` hung, because the card
+#     itself was unreachable;
+#   * shell-watchdog restarted audio five times in four minutes and every try
+#     came back "STILL not answering" -- userspace restarts cannot fix a codec
+#     that is not talking.
+#
+# Sound stayed dead until a reboot. The whole cost was the missing reset, and a
+# reset only works in that first window, before anything blocks on the bus.
+#
+# WHY A SLEEP HOOK and not the session's after-resume script: /dev/snd/hwC*D* is
+# not reachable by the logged-in user, and resetting the controller is a write to
+# /sys/bus/pci -- so this can only run as root. A sleep hook runs as root on
+# every resume whether or not a graphical session is up, needs no polkit rule and
+# asks for no password in the middle of a wake. Same reasoning as the speaker-amp
+# hook beside it.
+#
+# ORDER MATTERS, and it is lexical: this file sorts before 50-razer-speakers, so a
+# reset happens BEFORE the amplifier registers are re-written -- which is the only
+# order that works, since a controller reset throws those registers away again.
+#
+# The guard reports what it decided to /run/hda-codec-guard.status and to the
+# journal; after-resume.sh copies that line into the session's resume record.
+# Nothing here blocks a wake: the guard bounds its own probe and gives up with a
+# "reboot required" verdict rather than waiting on a wedged bus.
+[ "$1" = "post" ] || exit 0
+[ -x /usr/local/sbin/hda-codec-guard ] || exit 0
+timeout -s KILL 60 /usr/local/sbin/hda-codec-guard >/dev/null 2>&1 || true
+exit 0

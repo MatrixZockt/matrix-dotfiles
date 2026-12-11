@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# ii-audio-repair -- get the internal speakers back WITHOUT a reboot.
+#
+# THE SYMPTOM THIS EXISTS FOR. The desktop offers only "Dummy Output", or the
+# speakers are silent while every mixer reads unmuted. Two different faults
+# produce that, and both are cured by the same operation:
+#
+#   1. the ALC298 never enumerated (cold boot, 2026-12-11): the kernel says
+#      "hda codecs found, mask 4" -- bit 2 only, the Intel HDMI codec -- so
+#      `aplay -l` has no analog device and PipeWire has no card to build a sink
+#      from. This is why the sink is literally called auto_null.
+#   2. the codec is on the bus but silent (resume, 2026-12-10): every verb
+#      answers 0x0 and mixer writes fail with EIO.
+#
+# No userspace action can fix either one: a sink cannot be created for a card
+# the kernel does not have, and a silent codec needs its PCI function removed
+# and rescanned so it re-enumerates. That is a write to /sys/bus/pci, so it
+# needs root.
+#
+# WHAT THIS SCRIPT DOES ABOUT THE ORDERING. The reset only lands cleanly while
+# nothing is blocked on the HDA bus -- a pipewire already waiting inside the
+# kernel cannot be stopped, and `systemctl stop` then reports success while the
+# process stays in D state. So the session stops the audio stack first, the
+# elevated step only touches the PCI function, and the stack comes back after.
+#
+# NO APP IS CLOSED. Anything playing loses its stream for the few seconds the
+# stack is down; PulseAudio clients reconnect to whatever sink appears and
+# PipeWire re-links them. Nothing is killed, nothing is restarted but the three
+# audio units.
+#
+#   ii-audio-repair           repair now
+#   ii-audio-repair --status  say what is wrong, change nothing
+set -uo pipefail
+
+CODEC_ID="ALC298"
+PCI_ADDR="0000:00:1f.3"
+NODE_WAIT_S=15
+AMP_HELPER="/usr/local/sbin/razer-blade-speakers"
+
+say() { printf '%s\n' "$*"; }
+
+find_codec_node() {
+    local f
+    for f in /sys/class/sound/hw*D*/chip_name; do
+        [ -e "$f" ] || continue
+        [ "$(cat "$f" 2>/dev/null)" = "$CODEC_ID" ] || continue
+        basename "$(dirname "$f")"
+        return 0
+    done
+    return 1
+}
+
+# 0 = alive, 1 = silent (answers 0x0 or not at all), 2 = cannot ask (no hda-verb)
+probe_codec() {
+    local node="$1" out
+    command -v hda-verb >/dev/null 2>&1 || return 2
+    out="$(timeout -s KILL 4 hda-verb "/dev/snd/$node" 0x20 0xf00 0x00 2>&1)" || return 1
+    case "$(grep -oE 'value = 0x[0-9a-fA-F]+' <<<"$out" | head -1)" in
+        ""|"value = 0x0") return 1 ;;
+        *)                return 0 ;;
+    esac
+}
+
+audio_stack_present() {
+    pgrep -x pipewire >/dev/null 2>&1 || pgrep -x pipewire-pulse >/dev/null 2>&1
+}
+
+stop_audio_stack() {
+    timeout -s KILL 8 systemctl --user stop pipewire.socket pipewire-pulse.socket >/dev/null 2>&1
+    timeout -s KILL 8 systemctl --user stop wireplumber pipewire-pulse pipewire >/dev/null 2>&1
+    local p
+    for p in wireplumber pipewire-pulse pipewire; do
+        pgrep -x "$p" >/dev/null 2>&1 && return 1
+    done
+    return 0
+}
+
+start_audio_stack() {
+    timeout -s KILL 10 systemctl --user start pipewire pipewire-pulse wireplumber >/dev/null 2>&1
+    local i
+    for ((i = 0; i < 40; i++)); do
+        timeout -s KILL 3 pactl info >/dev/null 2>&1 && return 0
+        sleep 0.25
+    done
+    return 1
+}
+
+wait_for_node() {
+    local i
+    for ((i = 0; i < NODE_WAIT_S * 5; i++)); do
+        find_codec_node >/dev/null && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+# The second, weaker lever. A PCI remove/rescan re-runs the link reset but
+# leaves the driver's own state alone; reloading the SOF module re-runs the
+# whole init path -- DSP boot, HD-A link reset, codec probe -- and is the last
+# thing that can be tried before the codec has to be power-cycled in hardware.
+reload_driver() {
+    local mod="snd_sof_pci_intel_tgl"
+    local drv="/sys/bus/pci/drivers/sof-audio-pci-intel-tgl"
+    say "reloading $mod (full HD-A link + codec re-probe)"
+    if sudo modprobe -r "$mod" >/dev/null 2>&1; then
+        sleep 1
+        sudo modprobe "$mod" >/dev/null 2>&1
+        return $?
+    fi
+    # The module is held by the machine driver. Unbind/rebind re-runs its probe
+    # without unloading anything, which is the closest thing to a reload that is
+    # available while the rest of the stack stays loaded.
+    say "  module is in use; unbinding and rebinding the PCI function instead"
+    sudo bash -c "echo $PCI_ADDR > '$drv/unbind'" >/dev/null 2>&1 || return 1
+    sleep 1
+    sudo bash -c "echo $PCI_ADDR > '$drv/bind'" >/dev/null 2>&1 || return 1
+    return 0
+}
+
+real_sink() {
+    timeout -s KILL 3 pactl list short sinks 2>/dev/null \
+        | awk -v n="auto_null" '$2 != n { print $2; exit }'
+}
+
+status_report() {
+    local node value rc
+    if node="$(find_codec_node)"; then
+        probe_codec "$node"
+        rc=$?
+        case "$rc" in
+            0) say "ok: $CODEC_ID present on $node and answering" ;;
+            1) say "silent: $CODEC_ID on $node but not answering (reset needed)" ;;
+            2) say "unknown: $CODEC_ID on $node, hda-verb missing (install alsa-tools)" ;;
+        esac
+    else
+        say "absent: no $CODEC_ID on the HDA bus (reset needed)"
+    fi
+    say "sinks: $(timeout -s KILL 3 pactl list short sinks 2>/dev/null | awk '{print $2}' | paste -sd' ' -)"
+}
+
+if [ "${1:-}" = "--status" ]; then
+    status_report
+    exit 0
+fi
+
+say "── audio repair ──────────────────────────────────────────"
+status_report
+
+node="$(find_codec_node)" || node=""
+need_reset=1
+if [ -n "$node" ]; then
+    probe_codec "$node"
+    [ $? -eq 0 ] && need_reset=0
+fi
+
+if [ "$need_reset" -eq 0 ]; then
+    say "codec is healthy: re-writing the amplifier registers only"
+else
+    say "resetting the HDA controller ($PCI_ADDR) -- this asks for your password"
+    # Password FIRST, audio second. Asking after the stack is down means a
+    # cancelled prompt leaves the machine silent for no reason, and the point of
+    # every step above is that the reset is the only thing that has to succeed.
+    sudo -v || { say "FAILED: no root, so nothing was changed and audio was left alone"; exit 1; }
+
+    if ! stop_audio_stack; then
+        say "FAILED: the audio stack will not stop; it is wedged in the kernel."
+        say "        Only a reboot clears that. Nothing was changed."
+        exit 4
+    fi
+
+    if ! sudo bash -s <<'EOS'
+set -e
+dev="/sys/bus/pci/devices/0000:00:1f.3"
+[ -w "$dev/remove" ] || { echo "no writable $dev/remove" >&2; exit 1; }
+echo 1 > "$dev/remove"
+sleep 1
+echo 1 > /sys/bus/pci/rescan
+EOS
+    then
+        start_audio_stack
+        say "FAILED: the controller reset was refused"
+        exit 5
+    fi
+
+    if ! wait_for_node; then
+        say "controller reset did not bring it back; trying the driver reload"
+        reload_driver || say "  (module reload was refused -- still in use)"
+        if ! wait_for_node; then
+            start_audio_stack
+            say "FAILED: $CODEC_ID does not answer on the HDA bus at all."
+            say ""
+            say "  A controller reset and a driver reload both left codec address 0"
+            say "  silent, so the codec is stuck in a power state that software cannot"
+            say "  clear. This needs a POWER CYCLE, and a warm reboot is not one:"
+            say ""
+            say "    shut down completely, unplug the charger for ~10 s,"
+            say "    then power on.  (On this laptop the codec has stayed dead"
+            say "    across warm reboots and come back on the first cold one.)"
+            say ""
+            say "  After that boot, 'ii-audio-repair --status' should say"
+            say "  \"present and answering\". If it does not, the codec is not"
+            say "  enumerating for the driver at all -- check"
+            say "  'dmesg | grep -i -e sof -e snd' for the mask line."
+            exit 5
+        fi
+    fi
+
+    node="$(find_codec_node)"
+    probe_codec "$node"
+    if [ $? -ne 0 ]; then
+        start_audio_stack
+        say "FAILED: $CODEC_ID is back on $node but still not answering"
+        exit 5
+    fi
+    say "codec back on $node"
+
+    start_audio_stack || say "warning: the audio stack did not come up cleanly"
+fi
+
+# The amplifier is runtime state: programming it is what makes the internal
+# speakers audible at all, and a controller reset throws the registers away.
+if [ -x "$AMP_HELPER" ]; then
+    sudo -n "$AMP_HELPER" >/dev/null 2>&1 \
+        || sudo "$AMP_HELPER" >/dev/null 2>&1 \
+        || say "warning: could not program the amplifier ($AMP_HELPER)"
+    say "amplifier registers written"
+else
+    say "note: $AMP_HELPER is not installed; skipped the amplifier step"
+fi
+
+# Give WirePlumber a moment to build the sink for the card that just appeared.
+for ((i = 0; i < 40; i++)); do
+    sink="$(real_sink)"
+    [ -n "$sink" ] && break
+    sleep 0.25
+done
+
+echo
+sink="$(real_sink)"
+if [ -n "$sink" ]; then
+    timeout -s KILL 3 pactl set-default-sink "$sink" >/dev/null 2>&1 || true
+    say "✔ output: $sink"
+    say "  (set as default; play something to check)"
+    exit 0
+fi
+
+say "✘ still only auto_null -- no card produced a sink"
+say "  next: sudo dmesg | grep -i -e sof -e snd | tail -30"
+exit 1

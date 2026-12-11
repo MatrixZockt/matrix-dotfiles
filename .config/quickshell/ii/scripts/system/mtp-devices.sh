@@ -18,7 +18,12 @@
 # OUTPUT (one record per line, pipe separated):
 #
 #   dev|<usb name>|<vendor id>|<product id>|<manufacturer>|<product>
-#   mounts|<mount point>|<entries>   one line per mounted af-mtp-mount
+#   mounts|<mount point>|<entries>|<fstype>   one line per mounted mounter
+#
+# EITHER MOUNTER COUNTS, and both exist for a reason: a phone is read through
+# libmtp (aft-mtp-mount) and a camera through libgphoto2 (gphotofs), because
+# libmtp's device table has no cameras in it. See scripts/system/mtp-mount.sh --
+# that script chooses, this one only reports what is mounted.
 #
 # ENTRIES IS THE POINT, and it is not decoration: "mounted" and "readable" are
 # two different questions for MTP, and an AFT session that was refused storages
@@ -45,7 +50,7 @@ found=0
 
 # The mounts first: a caller learns which of the devices below is already open
 # before it decides anything about them.
-while read -r mtp_mnt; do
+while read -r mtp_mnt mtp_fs; do
     [ -n "$mtp_mnt" ] || continue
     # A DEAD session first, because listing cannot tell it apart from a live
     # one. Measured on this machine with the phone long unplugged: the mount
@@ -59,7 +64,7 @@ while read -r mtp_mnt; do
     # The mount point's own root is the cheapest question a live session must
     # answer and a dead one cannot.
     if ! timeout 5 stat -L "$mtp_mnt" >/dev/null 2>&1; then
-        printf 'mounts|%s|-1\n' "$mtp_mnt"
+        printf 'mounts|%s|-1|%s\n' "$mtp_mnt" "$mtp_fs"
         continue
     fi
     # ...and for a session that is still alive: `ls -A` distinguishes a live
@@ -71,8 +76,15 @@ while read -r mtp_mnt; do
     else
         mtp_n=-1
     fi
-    printf 'mounts|%s|%s\n' "$mtp_mnt" "$mtp_n"
-done < <(awk '$3 == "fuse.aft-mtp-mount" { print $2 }' /proc/self/mounts 2>/dev/null)
+    # THE FSTYPE IS CARRIED because the two mounters differ in what they can
+    # do, not only in which device they read: libgphoto2's gphotofs serves a
+    # camera as a READ-ONLY library of files (verified on a Nikon D7000: `touch`
+    # inside the mount answers ENOENT and `cp` "cannot create regular file"),
+    # while android-file-transfer's aft-mtp-mount can upload. The caller uses
+    # this to say "a camera takes no files" instead of letting a copy fail on a
+    # temp file it could never create.
+    printf 'mounts|%s|%s|%s\n' "$mtp_mnt" "$mtp_n" "$mtp_fs"
+done < <(awk '$3 == "fuse.aft-mtp-mount" || $3 == "fuse.gphotofs" { print $2, $3 }' /proc/self/mounts 2>/dev/null)
 
 for dir in /sys/bus/usb/devices/*; do
     [ -r "$dir/idVendor" ] || continue

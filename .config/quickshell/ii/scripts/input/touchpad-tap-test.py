@@ -322,6 +322,58 @@ def main():
             v is not None and v["phase"] == "end",
             f"got {v and v['phase']} moved={v and v['moved']}")
 
+    # ── 6b. four fingers that push SIDEWAYS: never a tap ────────────────
+    #
+    # The reported bug: "swiping left and right the desktop sometimes acts as
+    # if I 4 finger tapped by mistake", and the desktops "make a hole and
+    # squirm". A soft sideways push is SHORT (under TAP_MAX_MS returns) and its
+    # path is inside the 4% travel budget, so the old gate let it through. The
+    # signed sum was supposed to catch it -- and cannot, because a soft push
+    # wanders out and back and nets ~0. This is the exact shape the bug takes.
+    pad.reset()
+    for slot in (0, 1, 2, 3):
+        pad.land(slot)
+    step = int(pad.tracker.x_span * 0.007)     # 0.7% of the pad per frame
+    for _ in range(2):
+        pad.slide(step, 0, (0, 1, 2, 3))        # out
+    for _ in range(2):
+        pad.slide(-step, 0, (0, 1, 2, 3))      # ...and back: signed sum ~0
+    for slot in (0, 1, 2, 3):                  # lift out of order, like a hand
+        pad.lift(slot)
+    v = pad.verdict()
+    show()
+    r.check("a soft sideways push that wanders back is NOT a 4-finger tap",
+            v is not None and v["phase"] != "tap",
+            f"got {v and v['phase']} htotal={v and v.get('htotal')} hmoved={v and v.get('hmoved')}")
+
+    # 6c. the same push in ONE direction, at the 1.4% that was reproduced.
+    pad.reset()
+    for slot in (0, 1, 2, 3):
+        pad.land(slot)
+    for _ in range(2):
+        pad.slide(step, 0, (0, 1, 2, 3))
+    for slot in (0, 1, 2, 3):
+        pad.lift(slot)
+    v = pad.verdict()
+    show()
+    r.check("a short one-way sideways push is NOT a 4-finger tap",
+            v is not None and v["phase"] != "tap",
+            f"got {v and v['phase']} htotal={v and v.get('htotal')}")
+
+    # 6d. and the gate still lets a HAND TAP through: a hand is not a laser,
+    #     a few tenths of a percent of drift is normal and must not reject it.
+    pad.reset()
+    for slot in (0, 1, 2, 3):
+        pad.land(slot)
+    pad.slide(int(pad.tracker.x_span * 0.002), 0, (0, 1, 2, 3))
+    for slot in (0, 1, 2, 3):
+        pad.lift(slot)
+    v = pad.verdict()
+    show()
+    r.check("a 4-finger tap with a little hand drift is still a tap",
+            v is not None and v["phase"] == "tap",
+            f"got {v and v['phase']} hmoved={v and v.get('hmoved')}")
+
     # ── 7. after a rejected tap, a clean tap still works ────────────────
     pad.reset()
     pad.land(0)

@@ -7,6 +7,10 @@
 #     dies. The bar, panels, OSDs and every shell-integrated keybind depend
 #     on it. Uses the same single-instance launch script as login, so a
 #     reload/reboot/watchdog race can never stack two bars.
+#  3. AUDIO GUARD  -- detects a DEADLOCKED (not dead) PipeWire and restarts
+#     the audio stack. systemd reports a wedged pipewire as `active`, so the
+#     unit state cannot be trusted; the probe is whether it ANSWERS. See the
+#     guard itself for the 2026-11-29 incident that put it here.
 #
 set -u
 
@@ -277,6 +281,93 @@ sweepStrayUdevMonitors() {
     done
 ) &
 
+# ── Guard 3: the audio stack ─────────────────────────────────────────────
+#
+# PipeWire can DEADLOCK, and it does it silently. Measured on this machine on
+# 2026-11-29: the three units had been up 8.4 days, systemd reported every one
+# of them `active`, and yet `wpctl status` and `pactl info` never returned --
+# both had to be SIGKILLed. Every symptom pointed somewhere else:
+#
+#   * the volume keys changed nothing and the output switcher did nothing,
+#     because the client blocks forever instead of returning an error;
+#   * a headset that had been UNPLUGGED was still listed, because WirePlumber
+#     was still holding its ALSA node;
+#   * YouTube and local music would not start, because a new stream blocks on
+#     the same frozen server.
+#
+# The trigger is visible in the journal once you know to look: an endless
+#   spa.alsa: snd_pcm_status error: No such device
+# loop on the PCM of a USB device that vanished while it was open. Restarting
+# the stack clears it in about two seconds, and nothing else does.
+#
+# So the test is not "is the unit active" (it lies) and not "is a client
+# connected" (they stay connected across the deadlock). It is the one thing a
+# working stack always does: ANSWER. Two misses in a row are required, because
+# a probe that is merely slow (first call after login, a machine under load)
+# must not restart audio out from under a call.
+#
+# WHY THE PROBE MOVED INTO ITS OWN SCRIPT. It wedged AGAIN on 2026-11-30 and
+# this guard did not fire: no "audio:" line was written all day, while
+# `pactl info`, `pactl list` and `wpctl status` were blocking forever from any
+# ordinary shell -- Discord showed no input devices at all. The old probe was a
+# single inline `wpctl status`, so it could never be run against a KNOWN-bad
+# stack to prove it fails. scripts/system/audio-health.sh is now that probe, it
+# tests BOTH halves (wpctl = core, pactl = the pulse socket apps enumerate
+# through; they wedge independently) plus a default source, and it can be
+# tested by putting a hanging `pactl` on PATH. See that file.
+AUDIO_EVERY=20          # seconds between probes (ticks are 5s)
+AUDIO_HEALTH="$HOME/.config/quickshell/ii/scripts/system/audio-health.sh"
+AUDIO_FAILS=0
+AUDIO_LAST=0
+
+audio_restart() {
+    log "audio: restarting wireplumber/pipewire-pulse/pipewire"
+    # Bounded, because a wedged daemon ignores SIGTERM -- that is how the
+    # deadlock was confirmed in the first place.
+    timeout -s KILL 8 systemctl --user stop wireplumber pipewire-pulse pipewire >/dev/null 2>&1 || true
+    for p in wireplumber pipewire-pulse pipewire; do
+        pgrep -x "$p" >/dev/null 2>&1 && pkill -9 -x "$p" 2>/dev/null
+    done
+    sleep 1
+    systemctl --user reset-failed pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
+    systemctl --user start pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
+    AUDIO_FAILS=0
+    AUDIO_LAST=$(date +%s)
+}
+
+audio_guard() {
+    local now
+    now=$(date +%s)
+    [ $(( now - AUDIO_LAST )) -lt "$AUDIO_EVERY" ] && return
+    AUDIO_LAST=$now
+
+    if ! pgrep -x pipewire >/dev/null 2>&1; then
+        log "audio: pipewire is not running at all -> restarting the stack"
+        audio_restart
+        return
+    fi
+
+    if answer="$(timeout -s KILL 15 bash "$AUDIO_HEALTH" 2>/dev/null)"; then
+        AUDIO_FAILS=0
+        return
+    fi
+
+    AUDIO_FAILS=$(( AUDIO_FAILS + 1 ))
+    log "audio: probe failed (${AUDIO_FAILS} in a row): ${answer:-no answer}"
+    if [ "$AUDIO_FAILS" -ge 2 ]; then
+        audio_restart
+        # Restarting frees the server but does not by itself give a client back
+        # the devices it failed to enumerate while the server was wedged, so
+        # say whether the new stack answers -- the next probe would otherwise
+        # be the only evidence, twenty seconds later.
+        if answer="$(timeout -s KILL 15 bash "$AUDIO_HEALTH" 2>/dev/null)"; then
+            log "audio: stack answers again after restart: $answer"
+        else
+            log "audio: STILL not answering after restart: ${answer:-no answer}"
+        fi
+    fi
+}
+
 while true; do
     # Reset to the ordinary cadence each pass; the relaunch branch below
     # lengthens it only when the shell is failing to come up.
@@ -412,6 +503,11 @@ while true; do
         :
     fi
 
+
+    # Every branch above falls through to here, so the audio probe runs on
+    # each tick whatever the shell is doing -- the two are independent, and
+    # audio must not be triaged only while the shell is healthy.
+    audio_guard
 
     sleep "$SLEEP"
 done

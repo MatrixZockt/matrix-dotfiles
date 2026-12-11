@@ -156,7 +156,51 @@ start_program() {
     # The variable is set INLINE rather than through `env`: an assignment before
     # a background command is exported to it anyway, and the `env` process was
     # one more exec on the critical path (measured ~5ms) for nothing.
-    II_OPENED_BY_II=1 bash -c "$command" 2>>"$errlog" &
+    # ── ITS OWN CGROUP, SO A PARKED APP CAN ACTUALLY GO TO SLEEP ─────────────
+    #
+    # Until now every app launched from the shell was forked into the logind
+    # SESSION scope -- the cgroup Hyprland itself belongs to, 94 processes and
+    # ~11.7 GB on this machine, owned root:root. Two things follow from that and
+    # both were measured on 2026-12-11:
+    #
+    #   * nothing can cap one app in there without capping the whole desktop,
+    #     so extras/bin/ii-parked-mem (which lowers memory.high on a parked app's
+    #     OWN cgroup) could not touch WhatsApp, Discord, Slack or Thunderbird at
+    #     all -- it reported "skip session-5.scope: not writable by this user"
+    #     and did nothing;
+    #   * uid 1000 cannot move a pid OUT of it either: writing to that scope's
+    #     cgroup.procs returns EACCES, because logind creates it as root.
+    #
+    # A scope of its own fixes both. `systemd-run --user --scope --slice=app.slice`
+    # puts the app in app.slice/app-<name>-<pid>.scope: owned by the user, its
+    # memory.high writable, containing one app and nothing else. Verified before
+    # this was added: the child is in that scope, memory.high is writable, and the
+    # wrapper costs 5-15 ms (measured over three runs) against a launch that
+    # takes hundreds.
+    #
+    # --quiet, because the default "Running scope as unit" line would land in
+    # the per-launch error log the card quotes as the app's reason for failing.
+    # The exit status still propagates (`systemd-run --scope` exits with the
+    # command's own status, signals included), so the update-retry loop below and
+    # the failure card keep working unchanged.
+    #
+    # The fallback is real, not decoration, and it is checked BEFORE the fork.
+    # `systemd-run --user` reaches the user manager over
+    # $XDG_RUNTIME_DIR/systemd/private, so a `-S` on that socket is the honest
+    # test and costs nothing on the launch path (no process, no fork). Waiting
+    # for systemd-run itself to fail would be too late: the app never started,
+    # and a launch that has already failed is not one that can fall back.
+    # Without the socket the app starts unscoped, exactly as this file did before.
+    if command -v systemd-run >/dev/null 2>&1 &&
+       [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private" ]; then
+        _ii_slug="$(printf '%s' "${label:-app}" | tr -cs '[:alnum:]' '-' \
+            | sed -e 's/^-*//' -e 's/-*$//' | cut -c1-24)"
+        II_OPENED_BY_II=1 systemd-run --user --scope --quiet \
+            --slice=app.slice --unit="app-${_ii_slug:-app}-$$" \
+            -- bash -c "$command" 2>>"$errlog" &
+    else
+        II_OPENED_BY_II=1 bash -c "$command" 2>>"$errlog" &
+    fi
     child=$!
     start_renewer
     announce_child

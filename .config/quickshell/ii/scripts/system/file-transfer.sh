@@ -299,7 +299,19 @@ for src in "$@"; do
         # The move half of a cross-filesystem move: the source only goes once
         # the copy has landed, so an interrupted transfer never loses the file.
         if [ "$mode" = "move" ]; then
-            rm -rf -- "$src" || say "FAIL $name copied but the original could not be removed"
+            # A source that will not let go of its own copy is a real failure
+            # and has to be counted as one. The camera is exactly this case:
+            # gphotofs mounts it read-only (measured -- `rm` there answers
+            # "No such file or directory" for a file that is plainly in the
+            # listing), so a CUT of a photo copied the bytes and then left the
+            # photo where it was, with nothing said and exit code 0. Copying
+            # off the camera is the right thing to do anyway; being told so is
+            # the difference between that and a move that silently did not
+            # happen.
+            if ! rm -rf -- "$src" 2>/dev/null; then
+                say "FAIL $name copied but the original could not be removed"
+                failures=$((failures + 1))
+            fi
         fi
         say "PROGRESS $((done_bytes + size)) $total"
         say "OK $target"

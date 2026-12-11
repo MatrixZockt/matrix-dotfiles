@@ -163,7 +163,17 @@ cmd_start() {
     case "$mode" in
         region)
             [[ -n "$geometry" ]] || { echo "region needs WxH+X+Y" >&2; return 2; }
-            args+=(-w region -region "$geometry")
+            # THE RECTANGLE *IS* THE WINDOW ARGUMENT in gsr 6: `-w 400x300+10+10`.
+            #
+            # This used to say `-w region -region 400x300+10+10`, which gsr 6.1.4
+            # still accepts but warns about on every start ("option -region is
+            # deprecated, use -w with region directly"). The spelling is not
+            # cosmetic: `region` on its own is a capture source meaning "the
+            # monitor that contains the region", so a gsr that drops `-region`
+            # would keep recording happily -- and hand back the WHOLE SCREEN
+            # instead of the selected box, with no error anywhere. Passing the
+            # rectangle as the window id is the form the man page documents.
+            args+=(-w "$geometry")
             # gsr speaks "WxH+X+Y"; everything in the shell thinks "x,y,w,h".
             region=$(printf '%s' "$geometry" \
                 | sed -E 's/^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$/\3,\4,\1,\2/')

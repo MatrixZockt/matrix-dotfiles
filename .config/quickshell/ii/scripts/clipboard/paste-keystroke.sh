@@ -58,6 +58,10 @@ LAYER_GONE_DEADLINE_MS=2000
 # hold the keyboard again. One frame is enough when nothing is busy; the ceiling
 # is what a person would not notice on a loaded machine.
 FOCUS_DEADLINE_MS=600
+# How long to wait for the target window to report itself input-capable. This
+# is a condition, not a delay: it returns the moment Hyprland agrees, and the
+# ceiling is only the worst case on a loaded machine.
+READY_DEADLINE_MS=1200
 
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 now() { date +%s%3N; }
@@ -73,12 +77,58 @@ now() { date +%s%3N; }
 # this config itself uses (see cover.lua focusAddr), then the stock command, and
 # let the caller decide whether it worked by asking Hyprland who is focused.
 focus_address() {
-    local target="$1"
-    hyprctl dispatch "hl.dsp.focus({ window = hl.get_window(\"address:$target\") })" >/dev/null 2>&1
-    sleep 0.05
-    [ "$(active_window | cut -d' ' -f1)" = "$target" ] && return 0
+    local target="$1" try=0
+    # Three attempts, not one: a single dispatch can be undone by the very
+    # next pointer motion on a desktop where focus follows the mouse, and the
+    # first one lands while the compositor is still releasing the popup.
+    while [ "$try" -lt 3 ]; do
+        hyprctl dispatch "hl.dsp.focus({ window = hl.get_window(\"address:$target\") })" >/dev/null 2>&1
+        sleep 0.04
+        [ "$(active_window | cut -d' ' -f1)" = "$target" ] && return 0
+        try=$((try + 1))
+    done
     hyprctl dispatch focuswindow "address:$target" >/dev/null 2>&1
     return 0
+}
+
+# "active visible acceptsInput" for one window address, from Hyprland's model.
+#
+# The old version slept a fixed 120 ms and hoped the app was ready. What it was
+# hoping for is knowable: Hyprland marks a window `visible` and `acceptsInput`
+# only when it is on the active workspace, uncovered, and on top -- exactly the
+# state in which a synthesized chord reaches the application. A paste sent
+# before that is real goes to a surface that is still going away and is
+# discarded, which is what "it needed a few tries" looks like from the outside.
+window_state() {
+    local target="$1"
+    hyprctl clients -j 2>/dev/null | python3 -c '
+import json, sys
+target = (sys.argv[1] or "").lower()
+try:
+    clients = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for c in clients:
+    if (c.get("address") or "").lower() != target:
+        continue
+    # Older Hyprland builds do not report acceptsInput at all; absent means
+    # "the compositor has no objection", which is the same answer for us.
+    print(1 if c.get("focusHistoryID") == 0 else 0,
+          int(bool(c.get("visible"))),
+          int(bool(c.get("acceptsInput", True))))
+    break
+' "$target" 2>/dev/null
+}
+
+# Wait until the window really can take keys.
+wait_for_input() {
+    local target="$1" deadline=$(( $(now) + READY_DEADLINE_MS )) state
+    while :; do
+        state="$(window_state "$target")"
+        [ "$state" = "1 1 1" ] && return 0
+        [ "$(now)" -ge "$deadline" ] && return 1
+        sleep 0.02
+    done
 }
 
 # "0x55d3… com.example.App" for whatever window Hyprland considers active.
@@ -204,28 +254,38 @@ if [ -r "$FOCUS_HELPER" ]; then
     [ "$caret" = "focused" ] && sleep 0.15   # let the toolkit move the caret
 fi
 
-# Let the client notice it has been refocused. A window that has just been handed
-# the keyboard processes the focus event before it accepts input, and a paste
-# sent into that gap is dropped. This is about one frame plus the client's own
-# event handling, and is far below the delay a person would notice.
-sleep 0.12
-
-# Last check before the key: is the remembered window still the focused one?
-# With follow_mouse held off it should be; if something else managed to take it
-# anyway (a window opening, a workspace switch), take it back now.
+# ── 5. keys go out only into a window that can take them ────────────────────
+# Take the keyboard back, then WAIT FOR THE CONDITION instead of sleeping a
+# guessed interval: the owner must be the focused window on the active
+# workspace and not covered. Sending before that is what a dropped first
+# paste is made of.
 if [ -n "$owner_addr" ]; then
     focus_address "$owner_addr"
-    sleep 0.05
 fi
+ready="no"
+if [ -n "$owner_addr" ]; then
+    wait_for_input "$owner_addr" && ready="yes"
+else
+    deadline=$(( $(now) + READY_DEADLINE_MS ))
+    while :; do
+        case "$(active_window | cut -d' ' -f2-)" in
+            ""|quickshell*|qs-*) ;;
+            *) ready="any"; break ;;
+        esac
+        [ "$(now)" -ge "$deadline" ] && break
+        sleep 0.02
+    done
+fi
+active_at_key="$(active_window)"
 
 # One line per paste, for the next time this misbehaves: which window the popup
 # came from, whether the keyboard had to be taken back, both handover timings,
 # what the caret helper answered, and whether the pointer was free to steal the
 # focus at that moment. The pasted text is never logged.
 follow_now="$(hyprctl getoption input:follow_mouse 2>/dev/null | sed -n 's/^int: *//p' | head -1)"
-printf '%s owner=%s class=%s restored=%s layer=%sms owner_wait=%sms focus=%sms caret=%s follow=%s\n' \
+printf '%s owner=%s class=%s restored=%s layer=%sms owner_wait=%sms focus=%sms caret=%s ready=%s active_at_key=%s follow=%s\n' \
     "$(date +%H:%M:%S)" "${owner_addr:-none}" "${focus_class:-none}" "$restored" \
-    "$layer_ms" "$owner_ms" "$focus_ms" "$caret" "${follow_now:-?}" \
+    "$layer_ms" "$owner_ms" "$focus_ms" "$caret" "$ready" "${active_at_key%% *}" "${follow_now:-?}" \
     >>"$PASTE_LOG" 2>/dev/null || true
 
 # PASTE_DRY_RUN=1 stops before the keystroke: the targeting, the handover and
@@ -234,7 +294,16 @@ if [ "${PASTE_DRY_RUN:-0}" = "1" ]; then
     exit 0
 fi
 
-ydotool key -d 1 29:1 47:1 47:0 29:0
+# The chord is written as three commands, not one batch at 1 ms spacing.
+# Chromium's Wayland backend takes the modifier state from the keyboard's own
+# event stream; a control-down and a v-down that arrive inside the same frame
+# can be folded together there, and the paste then types nothing at all. A
+# hand never presses both keys in the same millisecond, so this does not.
+ydotool key -d 1 29:1
+sleep 0.03
+ydotool key -d 1 47:1 47:0
+sleep 0.03
+ydotool key -d 1 29:0
 status=$?
 # The key is delivered by the compositor to whoever holds the keyboard at that
 # instant, which just happened; a moment is enough for the app to take the

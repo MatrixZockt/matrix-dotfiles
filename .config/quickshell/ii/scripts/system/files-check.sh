@@ -2552,11 +2552,20 @@ else
     has "and it is drawn as a phone" "$(cw probeNav)" '"kind":"mtp"'
     # Nothing about mounting one needs root: the mounter is a FUSE one, run as
     # this user, in this user's runtime directory.
-    if command -v aft-mtp-mount >/dev/null 2>&1; then
+    #
+    # TWO mounters exist and they are not interchangeable -- libmtp for phones,
+    # libgphoto2 for cameras -- and the choice is made per device by one script
+    # (scripts/system/mtp-mount.sh). So what is asserted is that SOME mounter is
+    # installed, by name, and that the script is the thing that would be run.
+    if command -v aft-mtp-mount >/dev/null 2>&1 || command -v gphotofs >/dev/null 2>&1; then
         boo "and something that can read it is installed" \
-            "$(printf '%s' "$MTP" | sed -n 's/.*"mounter":"\([^"]*\)".*/\1/p')" "aft-mtp-mount"
+            "$(printf '%s' "$MTP" | sed -n 's/.*"mounter":"\([^"]*\)".*/\1/p')" \
+            "$(command -v aft-mtp-mount >/dev/null 2>&1 && echo aft-mtp-mount || echo gphotofs)"
+        has "and one script picks the mounter per device" "$MTP" '"mountScript":"/'
+        boo "and that script is really there" \
+            "$([ -x .config/quickshell/ii/scripts/system/mtp-mount.sh ] && echo yes)" "yes"
     else
-        echo "  ..    no MTP mounter installed (pacman -S android-file-transfer)"
+        echo "  ..    no mounter installed (pacman -S android-file-transfer gphotofs)"
     fi
     has "and the unlock hint is there for a phone that handed over no storages" \
         "$MTP" 'Allow file access'

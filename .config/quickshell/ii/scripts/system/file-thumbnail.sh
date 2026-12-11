@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # First-page thumbnail for the file kinds the shared thumbnailer cannot decode.
 #
-#   file-thumbnail.sh <pdf|document> <source> <out.png> <maxEdge>
+#   file-thumbnail.sh <pdf|document|gdoc> <source> <out.png> <maxEdge>
+#
+# `gdoc` is a Google Doc: the source is its (empty) mounted path, and the page
+# is drawn from the export rclone fetches for it -- see gdoc-export.sh.
 #
 # The thumbnail cache (modules/common/widgets/ThumbnailImage.qml) turns an image
 # or a video frame into a PNG with magick/ffmpeg. A PDF and a .docx have no such
@@ -34,6 +37,25 @@ trap 'rm -rf "$tmp"' EXIT
 
 paper='#fbfbf6'   # the shell's document card, not a photograph
 ink='#1f1f1c'
+
+# ── A Google Doc: fetch it first, then it is just a document ─────────────
+# The mounted path of a Google Doc is an empty file (rclone cannot know the
+# size of an object it has not converted yet), so there is nothing here to
+# read. `gdoc` means "ask rclone for the export, then treat the result as an
+# ordinary document" -- the same text page, from the same extractor. The
+# export is slow (a server-side conversion, seconds to tens of seconds), which
+# is why the caller only asks for it once the person picked that one file.
+if [ "$kind" = "gdoc" ]; then
+    # The export keeps the document's OWN suffix: gdoc-export.sh asks rclone for
+    # the matching format, and the extractor below reads it by that name.
+    ext=$(printf '%s' "${src##*.}" | tr '[:upper:]' '[:lower:]')
+    case "$ext" in
+        docx|docm|odt|ott|rtf|epub) ;;
+        *) ext=docx ;;
+    esac
+    bash "$(dirname "$0")/gdoc-export.sh" "$src" "$tmp/doc.$ext" >/dev/null 2>&1 || exit 8
+    src="$tmp/doc.$ext"
+fi
 suffix=$(printf '%s' "${src##*.}" | tr '[:upper:]' '[:lower:]')
 
 if [ "$kind" = "pdf" ]; then

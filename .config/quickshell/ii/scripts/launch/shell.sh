@@ -313,6 +313,41 @@ case ":$PATH:" in
     *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac
 
+# PIN XDG_DATA_DIRS, for the same reason and in the same place as PATH above.
+#
+# The SAME two launchers that disagree about PATH disagree about this, and the
+# systemd side is worse: env.lua gives the Hyprland-spawned path the flatpak
+# export dirs, while the watchdog's user manager has no XDG_DATA_DIRS AT ALL --
+# and GLib's fallback for an unset one is /usr/local/share:/usr/share. So an app
+# launched from a watchdog-restarted shell sees no flatpak export directories:
+# flatpak-installed data, icons and .desktop files stop resolving, for the whole
+# session, depending on which launcher won the last restart.
+#
+# Built by hand rather than appended to whatever arrived, because the arriving
+# value cannot be trusted either: measured on 2026-11-27, the process that had
+# been launched from the compositor carried 241 entries / 6420 characters in
+# this variable (env.lua used to re-prepend on every reload), and an app walks
+# the whole list for every icon, mime type and .desktop lookup it does. Entries
+# are added only when absent, in first-occurrence order, so the flatpak exports
+# stay ahead of /usr/share (env.lua's order) and a duplicated input collapses.
+_ii_data_dirs=""
+for _ii_d in "$HOME/.local/share/flatpak/exports/share" \
+             /var/lib/flatpak/exports/share /usr/local/share /usr/share; do
+    case ":$_ii_data_dirs:" in
+        *":$_ii_d:"*) ;;
+        *) _ii_data_dirs="${_ii_data_dirs:+$_ii_data_dirs:}$_ii_d" ;;
+    esac
+done
+while IFS= read -r _ii_d; do
+    [ -n "$_ii_d" ] || continue          # a trailing ':' leaves an empty element
+    case ":$_ii_data_dirs:" in
+        *":$_ii_d:"*) ;;
+        *) _ii_data_dirs="$_ii_data_dirs:$_ii_d" ;;
+    esac
+done <<< "$(printf '%s' "${XDG_DATA_DIRS:-}" | tr ':' '\n')"
+export XDG_DATA_DIRS="$_ii_data_dirs"
+unset _ii_data_dirs _ii_d
+
 cd "$HOME/.config/quickshell/ii"
 
 # RELEASE THE LOCK BEFORE EXEC. This is the second half of the deadlock fix.
@@ -360,5 +395,24 @@ exec 9>&-
 # in the fish profile is the per-program opt-in for anything that wants the
 # discrete card on purpose.
 unset __NV_PRIME_RENDER_OFFLOAD __GLX_VENDOR_LIBRARY_NAME __VK_LAYER_NV_optimus
+
+# ── GLIBC'S PER-THREAD ARENAS (2026-12-11) ────────────────────────────
+#
+# Measured on this desktop: `qs -c ii` reached ~1.0 GB RSS / 655 MB of
+# anonymous memory with 95 threads, spread over 258 separate heap mappings
+# totalling 1,850 MB of address space for those 655 MB resident. That shape --
+# thousands of small-to-medium anonymous regions with a large gap between the
+# mapped and the resident total -- is what glibc's malloc does by default: it
+# gives threads their own arenas (up to 8 x CPU count, so 256 here) and memory
+# freed in one arena cannot be reused by another, so a long-lived multithreaded
+# process accumulates holes instead of reusing them.
+#
+# MALLOC_ARENA_MAX caps how many arenas exist, so freed blocks get reused across
+# threads instead of each one growing its own heap. 2 is the usual setting for
+# long-lived Qt/QML processes; the cost is malloc lock contention between
+# threads, which for a desktop shell drawing at 60 Hz is nothing next to the
+# memory it gives back. If it measurably slows the shell down, raise it to 4 --
+# the variable only has to be set before exec, never in the config.
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 
 exec qs -c ii >> /tmp/ii_shell.log 2>&1

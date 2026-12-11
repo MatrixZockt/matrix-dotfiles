@@ -58,11 +58,13 @@ EVENT = struct.Struct("llHHi")
 EVENT_SIZE = EVENT.size
 
 # Tap thresholds, shared by the shell (TouchpadSwipe.qml documents the same
-# numbers). A TAP has three parts, all of them required: a rest shorter than
-# 350ms, movement under 4% of the pad's travel (in BOTH axes), and contacts
-# that LANDED TOGETHER (TAP_COINCIDENCE_MS below -- a finger that was already
-# resting on the pad is not part of the tap made beside it). The shell reads
-# HOW MANY fingers made the tap and acts accordingly:
+# numbers). A TAP has four parts, all of them required: a rest shorter than
+# 350ms, movement under 4% of the pad's travel (in BOTH axes), no real
+# sideways travel at all (TAP_MAX_H_TRAVEL below -- a swipe is a gesture that
+# went somewhere sideways), and contacts that LANDED TOGETHER
+# (TAP_COINCIDENCE_MS -- a finger that was already resting on the pad is not
+# part of the tap made beside it). The shell reads HOW MANY fingers made the
+# tap and acts accordingly:
 #
 #   3 fingers -> play/pause of the active MPRIS player, falling back to
 #                the wallpaper carousel when no player exists
@@ -75,6 +77,26 @@ EVENT_SIZE = EVENT.size
 # workspace swipe and making the horizontal desktop switch feel possessed.
 TAP_MAX_MS = 350.0
 TAP_MAX_TRAVEL = 0.04
+# How much LATERAL travel still lets a gesture be a tap.
+#
+# Measured on `hmoved`, the sum of |dx| -- ABSOLUTE, not signed. It used to be
+# measured on `htotal`, the signed sum, and that is exactly what kept the bug
+# alive: a soft swipe is a hand pushing out and drifting back, so its signed
+# sum lands near zero (measured 0.007 after a 0.014 push out and back) while
+# the hand plainly went somewhere sideways. The signed number cannot tell
+# that from the tiny both-ways jitter of a resting tap; the absolute path can,
+# because a tap's fingers do not travel a percent of the pad in 350ms.
+#
+# Reproduced on this machine with a virtual pad (the same uinput device the
+# gesture tests use): four fingers moving 20 units sideways -- 1.4% of the
+# pad, a soft swipe that switches no desktop -- for 170ms and then lifting out
+# of order was emitted as `tap` with `peak=4`. The shell routes that to the
+# four-finger action, showDesktop(), so a soft horizontal swipe jumped to an
+# empty desktop: "the desktops make a hole and squirm outside the screen".
+# `moved` was 0.0143, comfortably inside TAP_MAX_TRAVEL, so nothing stopped
+# it. 1% of the pad is above what a tap's own drift produces and below any
+# deliberate sideways push.
+TAP_MAX_H_TRAVEL = 0.01
 # How far apart the contacts of a tap may have LANDED and still be one tap.
 #
 # A tap is a hand gesture, so its fingers arrive together -- within a few
@@ -219,6 +241,13 @@ class Trackpad:
         self.last_x = 0.0
         self.total = 0.0
         self.htotal = 0.0         # signed horizontal travel, pad widths
+        # ABSOLUTE horizontal travel: sum of |dx|, never signed. This is what
+        # tells a sideways gesture apart from a still hand, and `htotal` alone
+        # cannot: a soft, curved swipe adds up out and then back, and its
+        # signed sum lands inside any small budget while the hand went
+        # somewhere. A gesture that has this > 0 has SWIPED sideways and can
+        # never be a tap (see end()).
+        self.hmoved = 0.0
         # Tap detection, for the multi-finger TAP gestures. A tap is the
         # whole gesture staying put: under ~4% of the pad's travel from
         # where the fingers landed -- measured as true 2D path length, both
@@ -323,6 +352,9 @@ class Trackpad:
             "total": round(self.total, 4),
             "dx": 0.0,
             "htotal": round(self.htotal, 4),
+            # Absolute sideways path: the shell's tap guard needs it because
+            # this gesture can be finished as a tap with `htotal` near zero.
+            "hmoved": round(self.hmoved, 4),
             "x": self.norm_x(),
             "y": self.norm_y(),
             # Why a gesture ended as "end" rather than "tap". The two tap
@@ -438,6 +470,7 @@ class Trackpad:
             return
         self.total = 0.0
         self.htotal = 0.0
+        self.hmoved = 0.0
         self.moved = 0.0
         self.prev_count = len(self.active_slots())
         self.begin_mono = time.monotonic()
@@ -470,11 +503,17 @@ class Trackpad:
         self.last_spread_ms = spread_ms
         # A tap is short, still, AND made of contacts that landed together:
         # under TAP_MAX_MS, having moved less than TAP_MAX_TRAVEL of the pad's
-        # travel, by fingers that all arrived within TAP_COINCIDENCE_MS of one
-        # another. The third gate is what keeps a finger RESTING on the pad out
-        # of the count -- see TAP_COINCIDENCE_MS for the reproduction.
+        # travel, having gone NOWHERE SIDEWAYS (TAP_MAX_H_TRAVEL of absolute
+        # lateral path), by fingers that all arrived within TAP_COINCIDENCE_MS
+        # of one another. The third gate is what keeps a finger RESTING on the
+        # pad out of the count -- see TAP_COINCIDENCE_MS for the reproduction
+        # -- and the sideways one is what keeps a horizontal swipe from being
+        # finished as a tap when its fingers lift out of order: a swipe is
+        # exactly a gesture that went somewhere sideways, even a soft one, so
+        # it can never be a tap.
         is_tap = (duration_ms <= TAP_MAX_MS
                   and self.moved <= TAP_MAX_TRAVEL
+                  and self.hmoved <= TAP_MAX_H_TRAVEL
                   and spread_ms <= TAP_COINCIDENCE_MS)
         # A tap is routed by how many fingers the user actually used, which
         # is the peak -- not the count that happened to land first.
@@ -581,6 +620,11 @@ class Trackpad:
         # counts, direction does not. Y-only was the bug that read fast
         # horizontal swipes as taps.
         self.moved += math.hypot(dx, dy)
+        # Lateral path, also unsigned, and the gate that matters for the
+        # "swipe softly and the desktop jumps" report: a hand push that wanders
+        # out and back nets ~0 in `htotal` but several percent here, so this is
+        # what makes a sideways gesture unable to pass for a tap.
+        self.hmoved += abs(dx)
         # A finger that arrives late still belongs to the gesture already
         # being tracked. See `peak_count` for why this is the peak and not a
         # "hand is still" window.

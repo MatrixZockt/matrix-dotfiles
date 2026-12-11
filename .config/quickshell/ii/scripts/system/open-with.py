@@ -197,10 +197,28 @@ def uri_for(path):
     return "file://" + urllib.parse.quote(os.path.abspath(path), safe="/")
 
 
+def is_empty(path):
+    """Zero bytes on disk: a file that was just created and not written yet.
+
+    Worth its own answer because `gio open` does NOT take the type by name the
+    way this script does -- it sniffs the bytes, and zero bytes sniff as
+    `application/x-zerosize` (or `inode/x-empty`). Nothing is registered for
+    that, so a brand-new `notes.txt` failed to open with
+    "Failed to find default application for content type 'application/x-zerosize'"
+    even though `text/plain` HAS a default. The caller launches the app this
+    script resolved instead of handing the file back to gio.
+    """
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) == 0
+    except OSError:
+        return False
+
+
 def cmd_check(path):
     """What a double-click needs, and the cheapest way to ask it."""
     mime = guess_mime(path) or "application/octet-stream"
-    print(json.dumps({"mime": mime, "default": default_for(mime)}))
+    print(json.dumps({"mime": mime, "default": default_for(mime),
+                      "empty": is_empty(path)}))
     return 0
 
 

@@ -365,6 +365,102 @@ else
     warn "could not read the shell's PATH"
 fi
 
+# What the first-token check above CANNOT see, and did not while three entries
+# on this machine were broken (2026-11-27):
+#
+#   * NoDisplay entries are SKIPPED by it, but a handler is exactly the kind of
+#     entry that hides -- and a dead handler is a double-click that opens
+#     nothing at all;
+#   * it only looks at the FIRST word of Exec, so an entry whose real command
+#     lives inside `bash -c '...'` passes however broken that line is;
+#   * it parses nothing, so a structurally invalid file still counts as fine --
+#     except that GLib and every strict launcher refuse it WHOLE, and the app
+#     cannot be opened from the menu while its file sits there looking normal.
+#
+# So validate the files themselves, and treat an AppImage mount path in an Exec
+# as broken on sight: /tmp/.mount_XXXXXX exists only while that AppImage runs,
+# so an entry naming one works until the app first exits and never again --
+# the "it worked yesterday" report.
+ENTRYFILE_OUT=$(python3 - <<'PX'
+import glob, os, re, shutil, subprocess
+bad = 0
+user_dir = os.path.expanduser("~/.local/share/applications")
+validators = shutil.which("desktop-file-validate") is not None
+for d in (user_dir, "/usr/share/applications"):
+    for f in sorted(glob.glob(os.path.join(d, "*.desktop"))):
+        try:
+            txt = open(f, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        name = os.path.basename(f)
+        # A forbidden local path, whatever else the file says -- and whatever
+        # its NoDisplay is: a handler is a DOUBLE-CLICK, and nobody sees why it
+        # stopped working.
+        hit = False
+        for m in re.finditer(r"^Exec=(.*)$", txt, re.M):
+            if "/tmp/.mount_" in m.group(1):
+                print(f"{name} -> runs from a dead AppImage mount ({m.group(1)[:60]})")
+                bad += 1
+                hit = True
+                break
+        if hit or d != user_dir or not validators:
+            continue
+        # Structural validity, for the entries THIS user owns. Package files are
+        # left out on purpose: Chrome and Brave ship the same class of error 
+        # upstream and launch perfectly, so failing on them would keep this check
+        # permanently red and therefore unread.
+        #
+        # NoDisplay is read from the [Desktop Entry] group only. Matching the
+        # key anywhere skips exactly the broken case this exists for -- a stray
+        # NoDisplay at the END of the file, which lands in the last
+        # [Desktop Action ...] group and makes the whole file invalid.
+        head = txt.split("[Desktop Action", 1)[0]
+        if re.search(r"^NoDisplay=true", head, re.M):
+            continue
+        # BOTH streams: desktop-file-validate writes its findings to STDOUT and
+        # leaves stderr empty (measured), so reading only stderr found nothing
+        # and this rule silently passed every broken file it was given.
+        vr = subprocess.run(["desktop-file-validate", f],
+                            capture_output=True, text=True)
+        errs = [l for l in (vr.stdout + vr.stderr).splitlines() if ": error:" in l]
+        # A bad Categories value is a menu-placement problem, not a launch one
+        # (the Tizen entries carry one and still open). Everything else is the
+        # file being refused or misread.
+        errs = [e for e in errs if "Categories" not in e]
+        if errs:
+            print(f"{name} -> invalid, launchers refuse the whole file: "
+                  f"{errs[0].split('error: ')[-1][:70]}")
+            bad += 1
+print(f"__COUNT__ {bad}")
+PX
+)
+ENTRYFILE_BAD=$(printf '%s\n' "$ENTRYFILE_OUT" | sed -n 's/^__COUNT__ //p')
+while IFS= read -r line; do
+    [ -n "$line" ] && fail "broken desktop entry: $line"
+done <<< "$(printf '%s\n' "$ENTRYFILE_OUT" | grep -v '^__COUNT__')"
+[ "${ENTRYFILE_BAD:-0}" -eq 0 ] && ok "every desktop entry file is valid and points at a live path"
+
+# Every app the shell launches INHERITS the shell's XDG_DATA_DIRS, and every
+# icon, mime type and .desktop lookup a startup does walks it. This variable
+# grew on every Hyprland reload until it was 241 entries / 6420 characters
+# (2026-11-27, the same four directories appended sixty times), which made every
+# cold start walk thousands of directories -- the slow launch behind "it didn't
+# open" -- and left a trailing EMPTY element, a relative path to GLib that let a
+# lookup resolve data out of whatever directory the app started in.
+SHELL_DATADIRS=$(tr '\0' '\n' < "/proc/${II_PIDS:-0}/environ" 2>/dev/null \
+                 | sed -n 's/^XDG_DATA_DIRS=//p')
+if [ -n "$SHELL_DATADIRS" ]; then
+    read -r DD_ENTRIES DD_DUPES <<<"$(printf '%s' "$SHELL_DATADIRS" | tr ':' '\n' \
+        | awk 'NF { n++; if (seen[$0]++) d++ } END { print n+0, d+0 }')"
+    if [ "${DD_DUPES:-0}" -eq 0 ] && [ "${DD_ENTRIES:-0}" -le 8 ]; then
+        ok "the shell's XDG_DATA_DIRS is clean ($DD_ENTRIES directories, no duplicates)"
+    else
+        fail "the shell's XDG_DATA_DIRS has ${DD_DUPES:-0} duplicate(s) in ${DD_ENTRIES:-0} entries -- every app inherits it and walks it; restart the shell and check env.lua grows it again"
+    fi
+else
+    warn "could not read the shell's XDG_DATA_DIRS"
+fi
+
 # ── STABILITY ──────────────────────────────────────────────────────────────
 head_ "stability (last $DAYS day(s))"
 

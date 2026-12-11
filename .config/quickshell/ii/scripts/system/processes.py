@@ -221,6 +221,98 @@ def describe(pid, previous, current, delta_total, boot):
     }
 
 
+# ── Who owns a helper ───────────────────────────────────────────────────────
+# The Apps page is only as good as this: a process has to be filed under the
+# program a person opened, or "what is eating the machine" comes back as a row
+# named after an implementation detail.
+
+# Electron's shared runtime processes are named after the RUNTIME ("electron",
+# "electron39"), not the app that embedded it.
+LAUNCHER_RUNTIMES = {"electron", "electron39", "electron38", "chromium",
+                     "chromium-browser", "chrome"}
+# Never the answer to "which app": walking up into one of these says nothing.
+NEVER_A_PARENT = {"systemd", "init", "python3", "python", "qs"}
+SHELLS = {"bash", "sh", "dash", "zsh", "fish"}
+
+
+def studio_name(processes):
+    """"Android Studio" while it is open, "" when it is not.
+
+    The label is fixed rather than taken from the process: its binary is
+    `studio`, and a row reading "studio" next to the emulator's is not the name
+    of the program a person would recognise.
+    """
+    for process in processes:
+        blob = f"{process.get('app', '')} {process.get('command', '')}".lower()
+        if "android-studio" in blob or "jetbrains-studio" in blob:
+            return "Android Studio"
+    return ""
+
+
+def launcher_script(command):
+    """The program a launcher shell was started FOR: `bash .../bitwarden.sh`.
+
+    Only a script argument counts -- never a `-c` payload, whose words are a
+    shell program rather than a program name, and never a bare binary (that is
+    what the ancestry walk already handles).
+    """
+    for word in command.split()[1:]:
+        if word.startswith("-") or "$" in word:
+            continue
+        if not word.lower().endswith((".sh", ".py")):
+            continue
+        name = os.path.basename(word.rstrip("/"))
+        name = name.rsplit(".", 1)[0]
+        if len(name) > 2:
+            return name
+    return ""
+
+
+def attribute_apps(processes):
+    """Re-file helpers under the application that owns them, in place."""
+    by_pid = {process["pid"]: process for process in processes}
+    studio = studio_name(processes)
+
+    for process in processes:
+        app = process["app"]
+        command = process["command"]
+
+        # The Android emulator is qemu wearing an AVD, and by the time it is
+        # RUNNING it is no longer Studio's child: the `emulator` launcher exits
+        # and qemu is reparented to systemd --user (observed: ppid 2153, while
+        # Studio was open). Ancestry therefore cannot file it, and the row read
+        # "qemu-system-x86_64-h..." instead of the program the person opened.
+        # The command line is the record that survives the reparenting:
+        # `-avd <name>` only ever appears on an emulator started for a project.
+        if "qemu-system" in app.lower() and "-avd" in command:
+            process["app"] = studio or "Android Emulator"
+            continue
+
+        # A shared Electron runtime's zygote/gpu-process/renderer: walk to the
+        # process that launched it, at most a few hops, and never into a shell
+        # or the session manager (which would file half the machine under
+        # "bash").
+        if "--type=" in command and app.lower() in LAUNCHER_RUNTIMES:
+            parent = by_pid.get(process.get("ppid"))
+            hops = 0
+            while parent is not None and hops < 4:
+                parent_app = parent["app"]
+                if parent_app != app:
+                    if parent_app.lower() in SHELLS:
+                        # Launched by a wrapper script (`bitwarden.sh` starts
+                        # electron39): the script is the app's name.
+                        name = launcher_script(parent["command"])
+                        if name:
+                            process["app"] = name
+                            break
+                    elif parent_app.lower() not in NEVER_A_PARENT:
+                        process["app"] = parent_app
+                        break
+                parent = by_pid.get(parent.get("ppid"))
+                hops += 1
+    return processes
+
+
 def alive(pid):
     """True if the pid still exists (signal 0 is a existence probe, not a kill)."""
     try:
@@ -317,6 +409,8 @@ def main():
         info = describe(pid, first, second, delta_total, boot)
         if info is not None:
             processes.append(info)
+
+    attribute_apps(processes)
 
     processes.sort(key=lambda p: (-p["cpu"], -p["memory"]))
     if TOP > 0:

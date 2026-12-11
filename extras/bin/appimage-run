@@ -14,9 +14,13 @@
 # missing, because browsers strip it on download and a downloaded app should
 # not require a chmod by hand.
 #
-# Called by gio with the file as $1. The Exec line in the desktop entry
-# resolves $HOME at launch time, so this works no matter where the repo is
-# cloned, as long as install.sh put the script on PATH.
+# Called by gio with the file as $1. The desktop entry's Exec names this
+# script WITHOUT a path (`appimage-run %f`), so it is found on PATH -- the same
+# condition install.sh has always relied on when it puts this file in
+# ~/.local/bin. The entry used to wrap the call in `bash -c` to resolve $HOME
+# there instead; that spelled an invalid Exec (single quotes are reserved in
+# that field, an unescaped $ is a validation error) and added a second shell
+# parse that a space in the filename could have broken on.
 set -u
 
 f="${1:-}"
@@ -39,4 +43,10 @@ case "$f" in /*) ;; *) f="$PWD/$f" ;; esac
 
 # exec: the AppImage replaces this process, so nothing lingers behind the app
 # and it inherits the file manager's session environment untouched.
+#
+# The pointer pair is the one thing deliberately NOT left to inheritance: an
+# AppImage can be any toolkit at all, and one that misses the theme draws the
+# stock arrow -- a different cursor at the window edge.
+export XCURSOR_THEME=Bibata-Modern-Ice
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 exec "$f"

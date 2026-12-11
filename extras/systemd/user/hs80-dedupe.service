@@ -1,0 +1,18 @@
+[Unit]
+Description=Keep one CORSAIR HS80 in the audio list (cable vs wireless receiver)
+# The two HS80 cards are two USB sound cards; the script switches the unused
+# one's profile off while both are plugged in, and back on when it is alone.
+After=pipewire.service pipewire-pulse.service wireplumber.service
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/hs80-dedupe
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hs80-dedupe
+
+[Install]
+WantedBy=default.target

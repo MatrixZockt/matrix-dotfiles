@@ -1,0 +1,96 @@
+#!/bin/bash
+# Turn the desktop-switch settle animation on or off, live.
+#
+# The artefact this exists for: swiping desktops, sometimes a desktop shows up
+# clipped at the screen edge -- "like a copied desktop that is cut off", even
+# when the desktop numbers are right. It is the compositor still compositing
+# the desktop you left, at a partial offset frozen mid-settle. `hyprctl
+# clients`, `hyprctl workspaces` and `hyprctl layers` all read correctly while
+# it is on screen; nothing is duplicated, misplaced or misnumbered. The
+# animation (`hl.animation{ leaf = "workspaces" }`, custom/general.lua) is the
+# only thing that writes a per-workspace offset after the fingers are up, so it
+# is the only thing that can freeze one: a switch that lands while it is still
+# travelling stops it half-way and nothing resets it.
+#
+# ON stays the shipped default -- the ~120 ms glide is the motion that was
+# asked for, and nothing here changes it unless this script is run. This is the
+# escape hatch, nothing more: `off` drops the settle (with no partial offset
+# there is nothing to freeze) while you check whether the artefact stops, and
+# `on` puts the shipped motion straight back.
+#
+#   desktop-swipe-glide on        the shipped ~120 ms `desksettle` glide
+#   desktop-swipe-glide off       no settle (escape hatch; the artefact cannot happen)
+#   desktop-swipe-glide status    what is applied now, and what the file says
+#
+# Runtime only: the change goes through `hyprctl eval` (this fork's config is
+# Lua, so `hyprctl keyword` refuses) and takes effect on the next switch, with no
+# reload, no shell restart and no logout. custom/general.lua stays the source of
+# truth -- re-running or reloading the config returns to whatever it says, so
+# the file is the thing to edit to make a choice permanent. Nothing else in the
+# config is touched: this leaf is desktop switching and nothing else uses it.
+set -u
+
+stateFile="${XDG_RUNTIME_DIR:-/tmp}/ii-desktop-swipe-glide"
+configFile="$HOME/.config/hypr/custom/general.lua"
+notify=0
+
+usage() {
+    awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "$0"
+}
+
+configDefault() {
+    # The `workspaces` leaf's enabled flag, from the file -- the value the
+    # compositor will return to on the next reload, whatever was applied here.
+    [ -r "$configFile" ] || { echo unknown; return; }
+    awk '
+        /leaf *= *"workspaces"/ { inblock = 1 }
+        inblock && /enabled *= *true/  { print "on";  exit }
+        inblock && /enabled *= *false/ { print "off"; exit }
+        inblock && /^}/ { print "unknown"; exit }
+    ' "$configFile" | head -1
+}
+
+setState() {
+    local want="$1" enabled out
+    # This fork's config is Lua, so `hyprctl keyword animation ...` refuses
+    # ("keyword can't work with non-legacy parsers. Use eval."): the runtime
+    # change goes through the same hl.animation call the config makes.
+    if [ "$want" = on ]; then enabled=true; else enabled=false; fi
+    out="$(hyprctl eval "return hl.animation({ leaf = \"workspaces\", enabled = $enabled, speed = 9, bezier = \"desksettle\" })" 2>&1)"
+    if ! printf '%s' "$out" | grep -qi '^ok'; then
+        printf 'desktop-swipe-glide: the compositor refused enabled=%s: %s\n' "$enabled" "$out" >&2
+        return 1
+    fi
+    printf '%s\n' "$want" > "$stateFile" 2>/dev/null
+    if [ "$notify" = 1 ] && command -v notify-send >/dev/null 2>&1; then
+        if [ "$want" = on ]; then
+            notify-send -a "Desktop swipe" "Settle glide ON" "Desktops glide the last stretch after the fingers lift."
+        else
+            notify-send -a "Desktop swipe" "Settle glide OFF" "Desktops commit in one step -- no frozen slice at the edge."
+        fi
+    fi
+    printf 'settle glide: %s\n' "$want"
+}
+
+action="${1:-}"
+case "$action" in
+    on|off)
+        notify=1
+        setState "$action" || exit 1
+        ;;
+    status)
+        applied="(not changed this session)"
+        [ -r "$stateFile" ] && applied="$(cat "$stateFile")"
+        printf 'applied now:   %s\n' "$applied"
+        printf 'config says:   %s%s\n' "$(configDefault)" \
+            "$([ "$(configDefault)" = off ] && echo '  (default: no frozen slice possible)')"
+        ;;
+    ""|-h|--help|help)
+        usage
+        ;;
+    *)
+        printf 'desktop-swipe-glide: unknown action "%s"\n\n' "$action" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

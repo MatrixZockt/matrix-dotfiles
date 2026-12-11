@@ -1,0 +1,35 @@
+[Desktop Entry]
+Type=Application
+# Why a separate entry instead of "fixing" the package's own file:
+#
+# nordvpn-bin ships /usr/share/applications/nordvpn.desktop with
+# NoDisplay=true. It is a scheme handler (`nordvpn click %u`), not something
+# you open, and the launcher honours NoDisplay by design
+# (AppSearch.isListed). So the app was never going to appear in the SUPER menu
+# no matter how many times it was installed -- the entry that exists is the one
+# the menu is told to skip.
+#
+# The id is deliberately NOT `nordvpn.desktop`. The launcher keeps only the
+# FIRST entry it sees per id (the dedup that stops double icons), so an
+# override under the package's own name would win or lose depending on which
+# XDG directory the scan reached first. A distinct filename has no contest to
+# lose.
+#
+# No MimeType line: file/URL handling stays with the package's entry, which
+# already claims x-scheme-handler/nordvpn.
+Name=NordVPN
+GenericName=VPN
+Comment=Connect to NordVPN (the command-line client, in a terminal window)
+Keywords=nord;nordvpn;vpn;privacy;tunnel;network;
+# The helper opens its own terminal, so Terminal=false: a desktop-level
+# Terminal=true would need the launcher to pick a terminal for us, which is the
+# one thing we can do reliably ourselves.
+Exec=nordvpn-launch
+Icon=nordvpn
+Terminal=false
+NoDisplay=false
+# One main category only. `Network;Utility;` makes desktop-file-validate warn
+# that the app may be listed twice, and the All Apps grid would then have to
+# choose -- a VPN belongs under Network, so that is the only claim made.
+Categories=Network;
+StartupNotify=false

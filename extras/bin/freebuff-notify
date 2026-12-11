@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""One desktop notification per finished Freebuff CLI turn, with the prompt.
+
+The CLI has no notification setting and never calls notify-send, so kitty shows
+nothing no matter how Hyprland is configured. Two facts shape this:
+
+  * the log's "Main prompt finished" line is the turn-end marker, but it fires
+    several times for one turn (12 markers for 3 turns in one chat), so a
+    notification per marker repeats the same turn;
+  * chat-messages.json keeps the turn's prompt, so it identifies the turn: all
+    markers of one turn resolve to the same last user message.
+
+So a marker only notifies when the chat's last user message has changed since
+the last notification. One turn, one popup, and the body is that prompt.
+
+History is skipped: a log seen for the first time starts at its end, with its
+current turn already recorded, so starting this never replays old turns.
+
+DESKTOP IS NOT A CLI TURN. Freebuff Desktop keeps its chats in this same
+~/.config/manicode tree and raises its own notification for a finished turn --
+with the Freebuff icon and app. Watching the files cannot tell those turns
+apart from a kitty session's, so every desktop turn produced two popups: the
+app's, and a kitty one from here. The log line carries the writing process's
+`pid`, so it can: the desktop app spawns that runtime from its own Electron
+process tree (the mounted Freebuff-*.AppImage / .mount_Freebu* directory), and
+a kitty session's runtime sits under a shell instead. Walking that pid's
+ancestors is therefore the test, and a desktop turn is recorded as announced
+without notifying.
+
+Safe to start on every Hyprland config reload: it holds an exclusive lock and
+exits when another copy is already watching.
+"""
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+
+ROOT = os.path.expanduser(
+    os.environ.get("FREEBUFF_NOTIFY_ROOT", "~/.config/manicode/projects")
+)
+MARK = b"Main prompt finished"
+POLL_SECONDS = 1.5
+RECAP_CHARS = 70
+
+
+def recap(text: str, limit: int = RECAP_CHARS) -> str:
+    text = re.sub(r"<[^>]+>", " ", text or "")       # slash-command wrappers
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0] or text[:limit]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+ICON_FALLBACK = "utilities-terminal"
+
+
+def icon() -> str:
+    """The kitty logo, so the popup reads as a terminal notification."""
+    for pattern in (
+        "/usr/share/icons/hicolor/*/apps/kitty.png",
+        "/usr/share/pixmaps/kitty.png",
+        "/usr/lib/kitty/kitty/logo/kitty.png",
+        os.path.expanduser("~/.local/share/icons/*/*/apps/kitty.png"),
+    ):
+        hits = sorted(glob.glob(pattern))
+        if hits:
+            return hits[-1]
+    return ICON_FALLBACK
+
+
+def notify(title: str, body: str) -> None:
+    try:
+        subprocess.run(
+            ["notify-send", "-a", "Freebuff", "-i", icon(),
+             "-h", "string:desktop-entry:kitty", "-t", "6000", title, body],
+            check=False,
+            timeout=5,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def _parent_of(pid: int):
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _argv0_of(pid: int) -> str:
+    """The program a process runs, from argv[0] -- not its arguments.
+
+    Only the executable is inspected on purpose: a shell whose command text
+    merely mentions the AppImage (a grep, a launcher edit) must not look like
+    the app itself.
+    """
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            return fh.read().split(b"\0", 1)[0].decode("utf-8", "ignore")
+    except OSError:
+        return ""
+
+
+def _is_desktop_process(pid: int) -> bool:
+    """Is this pid a process of the Freebuff Desktop app?"""
+    exe = _argv0_of(pid)
+    if not exe:
+        return False
+    if "/.mount_Freebu" in exe:          # the running AppImage's mount point
+        return True
+    base = os.path.basename(exe)
+    return base.startswith("Freebuff-") and base.endswith(".AppImage")
+
+
+def desktop_owned(pid: int) -> bool:
+    """True when `pid` runs inside the desktop app's process tree.
+
+    Desktop-spawned runtimes are children of the Electron main process (or of
+    its helper servers), so the app appears a few hops up; a CLI runtime is a
+    child of the user's shell, where no such ancestor exists.
+    """
+    seen = 0
+    while pid and pid > 1 and seen < 16:
+        if _is_desktop_process(pid):
+            return True
+        pid = _parent_of(pid)
+        seen += 1
+    return False
+
+
+
+def logs():
+    return glob.glob(os.path.join(ROOT, "*", "chats", "*", "log.jsonl"))
+
+
+def chat_dir(path: str) -> str:
+    return os.path.dirname(path)
+
+
+def project_of(path: str) -> str:
+    # .../<project>/chats/<chat>/log.jsonl
+    return path.split(os.sep)[-4]
+
+
+def marker_pids(chunk: bytes):
+    """The pids that wrote this chunk's turn-end markers."""
+    pids = set()
+    for line in chunk.splitlines():
+        if MARK not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except Exception:
+            continue
+        pid = record.get("pid")
+        if isinstance(pid, int) and pid > 1:
+            pids.add(pid)
+    return pids
+
+
+def current_turn(directory: str):
+    """The chat's last user message, as (index, text), or None."""
+    try:
+        with open(os.path.join(directory, "chat-messages.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return None
+    if not isinstance(data, list):
+        return None
+    for index in range(len(data) - 1, -1, -1):
+        item = data[index]
+        if isinstance(item, dict) and item.get("variant") == "user":
+            return index, str(item.get("content") or "")
+    return None
+
+
+class Follower:
+    def __init__(self) -> None:
+        self.offset = {}    # log path -> bytes already read
+        self.sent = {}      # chat dir -> turn key already announced
+        self.desktop = {}   # pid -> True when the pid belongs to the desktop app
+
+    def desktop_pid(self, pid: int) -> bool:
+        if pid not in self.desktop:
+            self.desktop[pid] = desktop_owned(pid)
+        return self.desktop[pid]
+
+    def announce(self, path: str, pids=None) -> None:
+        directory = chat_dir(path)
+        turn = current_turn(directory)
+        if turn is None:
+            return
+        index, prompt = turn
+        key = (index, prompt[:60])
+        if self.sent.get(directory) == key:
+            return                     # same turn: the burst's other markers
+        self.sent[directory] = key
+
+        # A turn the desktop app ran is announced by the app itself; recording
+        # it here is what keeps the duplicate popup from appearing.
+        if any(self.desktop_pid(pid) for pid in (pids or ())):
+            return
+
+        project = project_of(path)
+        notify(f"Freebuff · {project}", recap(prompt) or "turn finished")
+
+    def poll(self) -> None:
+        for path in logs():
+            if path not in self.offset:
+                # First sight: start at the end and record the turn in flight,
+                # so history never replays.
+                try:
+                    self.offset[path] = os.path.getsize(path)
+                except OSError:
+                    self.offset[path] = 0
+                # Baseline on the PREVIOUS turn, so a watcher started while a
+                # turn is already running still announces that turn's end.
+                turn = current_turn(chat_dir(path))
+                if turn is not None:
+                    self.sent[chat_dir(path)] = (turn[0] - 1, turn[1][:60])
+                continue
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            if size < self.offset[path]:          # truncated or rewritten
+                self.offset[path] = 0
+            if size == self.offset[path]:
+                continue
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(self.offset[path])
+                    chunk = fh.read(size - self.offset[path])
+            except OSError:
+                continue
+            self.offset[path] = size
+            if MARK in chunk:
+                self.announce(path, marker_pids(chunk))
+
+        live = set(logs())
+        for gone in [p for p in self.offset if p not in live]:
+            self.offset.pop(gone, None)
+            self.sent.pop(chat_dir(gone), None)
+
+    def run(self) -> None:
+        while True:
+            try:
+                self.poll()
+            except Exception:
+                pass
+            time.sleep(POLL_SECONDS)
+
+
+def main() -> int:
+    # One lock per watched root: the live watcher and a test fixture must not
+    # block each other, while two copies on the same root still collapse to one.
+    tag = hashlib.sha1(ROOT.encode("utf-8")).hexdigest()[:8]
+    lock_path = os.path.join(
+        os.environ.get("XDG_RUNTIME_DIR", tempfile.gettempdir()),
+        f"freebuff-notify-{tag}.lock",
+    )
+    handle = open(lock_path, "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0              # another copy is already watching
+    Follower().run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

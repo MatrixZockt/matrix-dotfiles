@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# WanGP (Wan2GP), from the SUPER menu.
+#
+# This is not a desktop window: wgp.py starts a local Gradio server, prints the
+# address and opens the browser. So a menu entry has to give it a terminal to
+# live in -- launched bare, a traceback would happen in a process nobody can
+# see and the click would read as "nothing happened", which is the worst
+# failure a launcher can have.
+#
+# HF_HUB_DISABLE_XET=1 is not optional on this machine. The Xet transfer
+# backend stalls the Hugging Face downloads here (the client waits on a
+# chunked connection that never completes), so without it every model fetch
+# sits at 0% forever.
+#
+# wgp.py is run with the checkout's own venv directly, as asked, rather than
+# through scripts/run.sh: that script re-resolves the "active environment" from
+# envs.json on every start and refuses to run when none has been recorded.
+set -u
+
+APP="$HOME/Applications/Wan2GP"
+PY="$APP/venv/bin/python"
+
+if [[ ! -x "$PY" ]]; then
+    notify-send -a WanGP "WanGP cannot start" \
+        "No venv at $APP/venv -- reinstall the checkout, or point this launcher at the new one." 2>/dev/null
+    exit 1
+fi
+
+# The window stays open on a non-zero exit so the reason is readable; on a
+# clean exit (Ctrl-C in the studio) it closes like any other terminal app.
+exec kitty --class wan2gp --title WanGP --directory "$APP" \
+    -o confirm_os_window_close=0 \
+    sh -c 'HF_HUB_DISABLE_XET=1 ./venv/bin/python wgp.py "$@"
+status=$?
+if [ "$status" -ne 0 ]; then
+    printf "\nWanGP exited with status %s. Press Enter to close.\n" "$status"
+    read -r _
+fi' sh "$@"

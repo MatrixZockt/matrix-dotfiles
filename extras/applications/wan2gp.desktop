@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=WanGP
+GenericName=Image and video generation
+Comment=Local generation studio for Wan, Flux and Qwen image/video models
+Exec=wan2gp
+TryExec=wan2gp
+Icon=wan2gp
+Terminal=false
+Categories=Graphics;
+Keywords=wangp;wan2gp;wan;image;images;picture;video;generation;generate;diffusion;flux;qwen;txt2img;ai;local;
+StartupNotify=false

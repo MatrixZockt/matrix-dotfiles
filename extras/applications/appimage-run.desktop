@@ -5,9 +5,23 @@ Type=Application
 # whose mime type it claims (see the MimeType line).
 Name=Run AppImage / executable
 Comment=Launches an AppImage or native executable when double-clicked in a file manager
-# $HOME is resolved at launch time by the caller's environment, so the entry
-# survives the repo being cloned to a different path on a fresh machine.
-Exec=bash -c 'exec "$HOME/.local/bin/appimage-run" "$@"' _ %f
+# No $HOME and no shell: the helper is found on PATH, which is where install.sh
+# puts it (~/.local/bin, and the integrity check verifies the session's PATH
+# still contains that directory). The old value wrapped it in `bash -c` to
+# resolve $HOME at launch time, and that wrapper was the bug: an Exec value is
+# not a shell command, so the single quotes in it were a RESERVED character and
+# its `$` was unescaped -- four errors from desktop-file-validate, which a
+# strict launcher or a menu editor treats as an entry not to run at all.
+# Spelling the wrapper "legally" does not rescue it either: with the spec's
+# doubled escapes the backslashes reach bash and it looks for a file named
+# literally backslash-quote-$HOME -- measured, not assumed.
+#
+# A bare handler plus %f is both legal and the shortest path to the file:
+# measured on this machine with a name containing a space, the helper receives
+# exactly one argument, `/tmp/dt/My App.AppImage`, whole. The extra `bash -c`
+# layer was also the second shell parse in which a space in a filename could
+# have split.
+Exec=appimage-run %f
 Terminal=false
 NoDisplay=true
 Icon=application-x-executable

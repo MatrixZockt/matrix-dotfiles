@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# appimage-latest — print the newest AppImage for an app.
+#
+#   appimage-latest Freebuff              # ~/Applications is the default dir
+#   appimage-latest Signal- "$HOME/Apps"
+#
+# WHY THIS EXISTS
+# ---------------
+# An AppImage that self-updates does not overwrite itself. It downloads a NEW
+# filename with the version in it (Foo-1.2.3-linux-x86_64.AppImage) and deletes
+# the old one. Any launcher with a version baked into a path therefore works
+# exactly until the first update and then dies -- and because a desktop menu
+# swallows output, the symptom is an icon that does nothing at all.
+#
+# That is precisely what broke Freebuff on 2026-12-09: ~/.local/bin/
+# freebuff-desktop named Freebuff-0.0.209-linux-x86_64.AppImage, the app had
+# already updated itself to 0.0.211, and "Freebuff cannot be opened" was one
+# missing file with no other fault behind it.
+#
+# ORDERING
+# --------
+# Versions are compared component by component, numerically, with sort -V, so
+# 0.0.211 sorts above 0.0.192 and 0.10.0 above 0.9.0. Plain `ls -t` would rank
+# by modification time (wrong right after a copy) and plain `sort` would rank
+# "0.0.9" above "0.0.211" (wrong by string order).
+#
+# A file with NO version in its name (a "Foo.AppImage" alias left by a manual
+# download) is ranked below every versioned one rather than by whatever letter
+# happens to follow the dash, which is what a naive sort would do.
+set -uo pipefail
+
+if [ $# -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    sed -n '2,30p' "$0"
+    exit 0
+fi
+
+PREFIX="$1"
+DIR="${2:-$HOME/Applications}"
+
+if [ ! -d "$DIR" ]; then
+    echo "appimage-latest: no such directory: $DIR" >&2
+    exit 1
+fi
+
+TMP="$(mktemp)" || exit 1
+trap 'rm -f "$TMP"' EXIT
+
+for f in "$DIR/$PREFIX"*.AppImage; do
+    [ -e "$f" ] || continue
+    # Pull "1.2.3" out of "...-1.2.3-linux-x86_64.AppImage"; no match -> 0.
+    v="$(basename -- "$f" | sed -nE 's/^.*-([0-9]+(\.[0-9]+)+)-.*$/\1/p')"
+    printf '%s\t%s\n' "${v:-0}" "$f" >> "$TMP"
+done
+
+[ -s "$TMP" ] || exit 1
+
+# Highest version wins; the path is the tie-breaker only when versions tie.
+sort -V -k1,1 -k2,2 "$TMP" | tail -1 | cut -f2-

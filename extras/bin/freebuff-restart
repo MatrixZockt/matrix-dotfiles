@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Restart Freebuff into the configuration its launcher sets, and say what came up.
 #
-# The app's updater installs on quit and re-execs the new AppImage with NO
-# arguments (measured 12:48: "[updater] Executing: .../Freebuff-0.0.202-…AppImage
-# with args:"), so a plain quit can come back as a windowless-flags instance on
-# Wayland that rasterises the whole UI on the CPU -- the lag. freebuff-desktop
-# now also exports ELECTRON_OZONE_PLATFORM_HINT=x11, which the updater's re-exec
-# inherits, so anything IT starts stays on the GPU path.
+# Restarting by clicking the icon runs the app with no flags, which is not the
+# configuration its launcher chooses. 0.0.192 is the only build left on this
+# machine (the newest was removed 2026-11-27), so this stops whatever is running
+# and starts it through freebuff-desktop-0.0.192 -- the launcher that pins the
+# profile, the state path and the render backend.
 #
 # Run from a terminal OUTSIDE the app (the app cannot restart itself: it would
 # have to kill the window you are typing in).
@@ -24,7 +23,7 @@ if pgrep -x freebuff >/dev/null 2>&1; then
 fi
 
 echo "Freebuff: starting it the way the menu does…"
-setsid "$HOME/.local/bin/freebuff-desktop" >/dev/null 2>&1 &
+setsid "$HOME/.local/bin/freebuff-desktop-0.0.192" >/dev/null 2>&1 &
 
 # Wait for the main process, then report the two facts that decide whether the
 # UI is drawn by the GPU or by the CPU.
@@ -35,7 +34,7 @@ for _ in $(seq 1 80); do
     [ -n "$main" ] && break
 done
 if [ -z "$main" ]; then
-    echo "  no Freebuff process after 80s — check /tmp/freebuff-desktop.log"
+    echo "  no Freebuff process after 80s — check ~/.config/Freebuff-0.0.192/launch.log"
     exit 1
 fi
 sleep 6
@@ -55,6 +54,6 @@ if [ "$class" = "Freebuff" ]; then
     echo "  -> X11 + GPU path: this is the fast configuration."
 else
     echo "  -> still Wayland: the launcher's GPU attempt did not take."
-    echo "     Try: FREEBUFF_DESKTOP_RENDER=x11 freebuff-desktop    and read"
-    echo "     /tmp/freebuff-desktop.log for 'produced no window'."
+    echo "     Try: FREEBUFF_0188_RENDER=x11 freebuff-desktop-0.0.192    and read"
+    echo "     ~/.config/Freebuff-0.0.192/launch.log for 'produced no window'."
 fi

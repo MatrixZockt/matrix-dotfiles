@@ -15,7 +15,7 @@
 // --remote-debugging-port=9339, loopback only) and injects two small pieces
 // into the page:
 //
-//   1. a <style> that, below 720 CSS px, lets div.two shrink and hides every
+//   1. a <style> that, below 768 CSS px, lets div.two shrink and hides every
 //      pane except the one holding #main -- so the conversation (and its
 //      composer) keep the whole window instead of being cropped;
 //   2. a 13x58 px tab on the left edge that switches to WhatsApp's own
@@ -81,7 +81,13 @@ process.on("exit", dropLock);
 for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { dropLock(); process.exit(0); });
 
 const CSS = `
-@media (max-width: 720px) {
+/* 768, not 720: WhatsApp's own layout root carries min-width:748px, so a
+   window between 721 and 747 CSS px used to be "wide" to this stylesheet and
+   too narrow for the page -- div.two stayed 748 while the viewport was 721,
+   and the right 27px (search, menu, mic) was cut off the edge. Measured
+   2026-11-26 on this machine across 400-1000 px. The breakpoint sits above
+   that floor, so there is no width where neither rule applies. */
+@media (max-width: 768px) {
   html:not(.wa-pick) div.two { min-width: 0 !important; }
   html:not(.wa-pick) div.two > [data-testid="chatlist-header"],
   html:not(.wa-pick) div.two > [data-testid="drawer-fullscreen"] { display: none !important; }
@@ -95,7 +101,7 @@ const CSS = `
     min-width: 0 !important; max-width: none !important; }
 }
 #wa-pane-toggle { display: none; }
-@media (max-width: 720px) {
+@media (max-width: 768px) {
   #wa-pane-toggle { display: flex; position: fixed; left: 0; top: 50%; transform: translateY(-50%);
     width: 13px; height: 58px; align-items: center; justify-content: center; z-index: 9500;
     cursor: pointer; border: none; border-radius: 0 7px 7px 0; padding: 0;

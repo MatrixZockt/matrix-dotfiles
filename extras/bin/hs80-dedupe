@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Keep exactly ONE CORSAIR HS80 in the audio device list.
+
+The headset exposes two completely separate USB audio cards:
+
+    alsa_card.usb-Corsair_CORSAIR_HS80_RGB_USB_Gaming_Headset_...      (the cable)
+    alsa_card.usb-Corsair_CORSAIR_HS80_RGB_Wireless_Gaming_Receiver_... (the dongle)
+
+PipeWire has no reason to prefer one over the other -- they are two sound
+cards -- so with the cable in and the dongle plugged in, every picker (the
+shell's audio panel, Discord, the settings page) lists the headset twice: once
+as a wired card and once as the receiver. That is the duplicate.
+
+Which one is real? The one the system is actually playing through. So this
+keeps the card that owns the DEFAULT SINK and switches the other card's profile
+to "off", which removes that card's nodes without unplugging anything. When the
+default sink is not one of the two (speakers, say), the cable wins: with the
+cable attached the headset presents itself as a wired USB device, which is the
+case where the receiver's nodes are the silent ones.
+
+Reversible at every step: as soon as only one HS80 card is present, the
+survivor is switched back on if it was the one that got hidden -- so unplugging
+the cable brings the wireless receiver back by itself, with no memory of this
+script having been involved. The card profile is left off ONLY while a second
+HS80 card is physically present.
+
+The hidden card has no nodes, so it cannot be chosen from a device list. To go
+back to it deliberately:
+
+    hs80-dedupe --prefer cable        # wired headset
+    hs80-dedupe --prefer wireless     # dongle
+
+Everything it does is logged for the journal. The state is read from pactl's
+JSON, never from a full graph dump, so a poll costs a couple of milliseconds.
+"""
+
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+
+WIRELESS_HINT = "wireless"
+STATE_FILE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "hs80-dedupe.last"
+)
+# Safety net: with no audio events at all, re-check this often. Events are
+# what normally drive the reconcile, so this is only belt and braces.
+IDLE_RECHECK_SECONDS = 60.0
+DRY = os.environ.get("HS80_DEDUPE_DRY") == "1"
+
+
+def run(argv):
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    except Exception:
+        return ""
+    return out.stdout
+
+
+def pactl_json(argv):
+    raw = run(["pactl", "-f", "json"] + list(argv))
+    try:
+        return json.loads(raw)
+    except Exception:
+        return []
+
+
+def classify(card_name):
+    lowered = (card_name or "").lower()
+    if "hs80" not in lowered:
+        return None
+    if WIRELESS_HINT in lowered:
+        return "wireless"
+    if "headset" in lowered:
+        return "cable"
+    return None
+
+
+def hs80_cards_from_pactl():
+    """[{kind, name, sinks, profile}] for every HS80 card, cable and dongle."""
+    cards = []
+    by_component = {}
+    for card in pactl_json(["list", "cards"]):
+        kind = classify(card.get("name"))
+        if kind is None:
+            continue
+        entry = {
+            "kind": kind,
+            "name": card["name"],
+            "sinks": [],
+            "profile": (card.get("active_profile") or "").strip(),
+            "profiles": card.get("profiles") or {},
+        }
+        cards.append(entry)
+        component = (card.get("properties") or {}).get("alsa.components") or ""
+        if component:
+            by_component[component] = entry
+
+    for sink in pactl_json(["list", "sinks"]):
+        name = sink.get("name") or ""
+        if "hs80" not in name.lower():
+            continue
+        component = (sink.get("properties") or {}).get("alsa.components") or ""
+        card = by_component.get(component)
+        if card is not None:
+            card["sinks"].append(name)
+    return cards
+
+
+def hs80_cards_from_dump(dump):
+    """The same shape, from a saved `pw-dump` (used by the test fixtures)."""
+    cards = []
+    card_names = {}
+    for doc in dump:
+        props = ((doc.get("info") or {}).get("props")) or {}
+        if (props.get("media.class") or "") != "Audio/Device":
+            continue
+        name = props.get("device.name") or ""
+        kind = classify(name)
+        if kind is None:
+            continue
+        cards.append({"kind": kind, "name": name, "sinks": [], "profile": None})
+        card_names[doc.get("id")] = cards[-1]
+    for doc in dump:
+        props = ((doc.get("info") or {}).get("props")) or {}
+        if (props.get("media.class") or "") != "Audio/Sink":
+            continue
+        card = card_names.get(props.get("device.id"))
+        if card is not None:
+            card["sinks"].append(props.get("node.name") or "")
+    return cards
+
+
+def hs80_cards():
+    fixture = os.environ.get("HS80_DEDUPE_JSON")
+    if fixture:
+        with open(fixture, encoding="utf-8") as handle:
+            return hs80_cards_from_dump(json.load(handle))
+    return hs80_cards_from_pactl()
+
+
+def card_info(card_name):
+    for card in pactl_json(["list", "cards"]):
+        if card.get("name") == card_name:
+            return card
+    return {}
+
+
+def set_profile(card_name, profile):
+    if (card_info(card_name).get("active_profile") or "").strip() == profile:
+        return
+    if DRY:
+        print(f"[dry] hs80-dedupe: {card_name} -> {profile}", flush=True)
+        return
+    subprocess.run(
+        ["pactl", "set-card-profile", card_name, profile],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    print(f"hs80-dedupe: {card_name} -> {profile}", flush=True)
+
+
+def restore_profile(card_name):
+    """Switch a card back on with a profile that has both output and input.
+
+    The card's own profile list is used rather than a guessed name, because the
+    receiver and the wired headset do not necessarily offer the same set -- and
+    a profile that does not exist makes pactl fail without a clear error.
+    """
+    info = card_info(card_name)
+    active = (info.get("active_profile") or "").strip()
+    if active and active != "off":
+        return
+    available = [
+        name
+        for name, meta in (info.get("profiles") or {}).items()
+        if name != "off" and (meta or {}).get("available", True)
+    ]
+    for name in available:
+        if name.startswith("output:analog-stereo+input"):
+            set_profile(card_name, name)
+            return
+    for name in available:
+        if "analog-stereo" in name:
+            set_profile(card_name, name)
+            return
+    if available:
+        set_profile(card_name, available[0])
+
+
+def reconcile():
+    cards = hs80_cards()
+    if not cards:
+        return "no HS80"
+
+    # A card whose profile is off still exists, but has no nodes.
+    for card in cards:
+        if card["profile"] is None:  # dump fixture: ask the daemon
+            card["profile"] = (card_info(card["name"]).get("active_profile") or "").strip()
+
+    if len(cards) == 1:
+        only = cards[0]
+        if only["profile"] == "off":
+            print(
+                f"hs80-dedupe: only the {only['kind']} card is plugged in, "
+                "switching it back on",
+                flush=True,
+            )
+            restore_profile(only["name"])
+        return f"single:{only['kind']}"
+
+    live = [card for card in cards if card["profile"] != "off"]
+    # Exactly one card is switched on: nothing to do. Restoring the hidden one
+    # here would bring the duplicate back the moment we hid it.
+    if len(live) <= 1:
+        return "one-live"
+
+    default_sink = run(["pactl", "get-default-sink"]).strip()
+    keep = next(
+        (card for card in live if default_sink and default_sink in card["sinks"]),
+        None,
+    )
+    if keep is None:
+        keep = next((card for card in live if card["kind"] == "cable"), live[0])
+
+    for card in live:
+        if card is keep:
+            continue
+        print(
+            f"hs80-dedupe: both present, keeping {keep['kind']} (default sink) "
+            f"and switching {card['kind']} off",
+            flush=True,
+        )
+        set_profile(card["name"], "off")
+    return f"keep:{keep['kind']}"
+
+
+def prefer(kind):
+    """Make one of the two the active HS80 and the other the hidden one."""
+    cards = hs80_cards()
+    wanted = next((card for card in cards if card["kind"] == kind), None)
+    if wanted is None:
+        print(f"hs80-dedupe: no {kind} card is plugged in", flush=True)
+        return 1
+    if (card_info(wanted["name"]).get("active_profile") or "").strip() == "off":
+        restore_profile(wanted["name"])
+        time.sleep(0.6)
+        cards = hs80_cards()
+        wanted = next((card for card in cards if card["kind"] == kind), None)
+        if wanted is None or not wanted["sinks"]:
+            print(f"hs80-dedupe: the {kind} card did not come back", flush=True)
+            return 1
+    sink = wanted["sinks"][0]
+    if DRY:
+        print(f"[dry] hs80-dedupe: default sink -> {sink}", flush=True)
+        return 0
+    subprocess.run(["pactl", "set-default-sink", sink], capture_output=True, timeout=10)
+    print(f"hs80-dedupe: default sink -> {sink}", flush=True)
+    return 0
+
+
+def main():
+    if "--prefer" in sys.argv:
+        index = sys.argv.index("--prefer")
+        choice = sys.argv[index + 1] if index + 1 < len(sys.argv) else ""
+        if choice not in ("cable", "wireless"):
+            print("usage: hs80-dedupe --prefer cable|wireless", file=sys.stderr)
+            return 2
+        status = prefer(choice)
+        reconcile()
+        return status
+
+    if "--once" in sys.argv:
+        state = safe_reconcile()
+        print(f"hs80-dedupe: {state}", flush=True)
+        return 0
+
+    # Idle cost matters: this lives in the session for ever, so it sleeps on
+    # `pactl subscribe` (an event stream) instead of re-reading the graph on a
+    # timer. The timer is only a safety net for an event that was missed, and
+    # for a subscribe that died.
+    last = None
+    while True:
+        watcher = None
+        try:
+            watcher = subprocess.Popen(
+                ["pactl", "subscribe"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            while True:
+                line = select_line(watcher, IDLE_RECHECK_SECONDS)
+                if line is None:
+                    # Timeout: verify the world has not changed under us.
+                    last = report(last)
+                    continue
+                if not any(
+                    token in line
+                    for token in ("on card", "on sink", "on server", "on module")
+                ):
+                    continue
+                # A plug reports several events; let them arrive, then look.
+                time.sleep(0.35)
+                while select_line(watcher, 0.05) is not None:
+                    pass
+                last = report(last)
+        except Exception as error:
+            print(f"hs80-dedupe: watcher error: {error}", file=sys.stderr, flush=True)
+        finally:
+            if watcher is not None:
+                try:
+                    watcher.kill()
+                except Exception:
+                    pass
+        time.sleep(2.0)
+
+
+def safe_reconcile():
+    try:
+        return reconcile()
+    except Exception as error:
+        print(f"hs80-dedupe: error: {error}", file=sys.stderr, flush=True)
+        return f"error:{error}"
+
+
+def report(last):
+    state = safe_reconcile()
+    if state != last:
+        print(f"hs80-dedupe: {state}", flush=True)
+    return state
+
+
+def select_line(watcher, timeout):
+    """One line from `pactl subscribe`, or None after `timeout` seconds."""
+    try:
+        ready, _, _ = select.select([watcher.stdout], [], [], timeout)
+    except Exception:
+        return None
+    if not ready:
+        return None
+    line = watcher.stdout.readline()
+    if not line:
+        raise RuntimeError("pactl subscribe closed")
+    return line
+
+
+if __name__ == "__main__":
+    sys.exit(main())

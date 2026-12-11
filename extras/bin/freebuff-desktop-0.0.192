@@ -23,10 +23,27 @@
 # so it is overwritten, never defaulted.
 #
 # ── Rendering ──────────────────────────────────────────────────────────
-# Same backend the 0.0.184 launcher measured as the only stable one on this
-# machine: XWayland + --disable-gpu. Native Wayland + GPU stops at the splash
-# with GBM/SCANOUT and Intel execbuf ENOMEM here, and this build is the same
-# Electron generation. FREEBUFF_0188_RENDER=wayland tries the other backend.
+# Native Wayland + GPU, with XWayland + --disable-gpu kept as an automatic
+# fallback (2026-11-23).
+#
+# Why this changed: the machine was lagging and this launcher turned out to be
+# part of it. `--disable-gpu` is not free -- it makes Chromium rasterize and
+# composite the whole window through SwiftShader on the CPU. Measured on this
+# box, same 0.0.192 binary, one window each, over 15 s:
+#
+#     --ozone-platform=x11 --disable-gpu   gpu-process 94 %   tree 1.4 cores
+#     --ozone-platform=wayland (GPU on)    gpu-process 8.7 %  tree 0.22 cores
+#
+# ...and the Wayland window renders through the Intel mesa driver, with none of
+# the old GBM/SCANOUT/execbuf-ENOMEM failures in its log. Those were blamed on
+# this Electron generation, but the current launcher documents the real cause as
+# the compositor's old `xwayland:force_zero_scaling`, which is no longer set.
+#
+# The fallback is a wall clock, not a guess: if no window owned by the pid we
+# started exists after FREEBUFF_0188_GPU_TIMEOUT seconds (default 20), that
+# process tree is closed and the old X11 + software path is started instead.
+# FREEBUFF_0188_RENDER=x11 forces the software path, =wayland forces the GPU
+# path with no fallback.
 #
 # To refresh the copy later (after working in the current build), close 0.0.192
 # and run extras/bin/freebuff-0188-refresh-profile with FREEBUFF_0188_PROFILE set
@@ -120,16 +137,70 @@ find_x_display() {
     return 1
 }
 
-if [ "${FREEBUFF_0188_RENDER:-x11}" = "wayland" ]; then
+RENDER="${FREEBUFF_0188_RENDER:-auto}"
+
+# Close a recorded pid and its children, deepest first. Pids only: a pattern
+# match here would also catch the launcher and anything else whose command line
+# happens to contain the same words.
+kill_tree() {                       # $1 = pid, $2 = signal (default TERM)
+    local pid="$1" sig="${2:-TERM}" child
+    for child in $(pgrep -P "$pid" 2>/dev/null); do
+        kill_tree "$child" "$sig"
+    done
+    kill -"$sig" "$pid" 2>/dev/null
+}
+
+# Is a window owned by exactly this pid on screen yet? Matched by pid, because a
+# second Freebuff instance is normally running at the same time and a class or
+# title match would mistake its window for ours.
+window_for() {                      # $1 = pid, $2 = seconds to wait
+    local pid="$1" deadline=$((SECONDS + ${2:-20}))
+    while :; do
+        if hyprctl clients -j 2>/dev/null | python3 -c '
+import json, sys
+want = int(sys.argv[1])
+try:
+    clients = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if any(c.get("pid") == want for c in clients) else 1)' "$pid"; then
+            return 0
+        fi
+        kill -0 "$pid" 2>/dev/null || return 1
+        [ "$SECONDS" -ge "$deadline" ] && return 1
+        sleep 0.4
+    done
+}
+
+if [ "$RENDER" = "wayland" ] \
+   || { [ "$RENDER" = "auto" ] && [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
     # DISPLAY must NOT be set here, or Chromium can pick X11 even when told
     # wayland.
     unset DISPLAY ELECTRON_OZONE_PLATFORM_HINT
-    exec "$run" \
+    "$run" \
         --user-data-dir="$DATA" \
         --ozone-platform=wayland \
         --force-device-scale-factor="$SCALE" \
-        --disable-gpu --no-sandbox \
-        "$@" >>"$log" 2>&1
+        --no-sandbox \
+        "$@" >>"$log" 2>&1 &
+    gpu_pid=$!
+    if window_for "$gpu_pid" "${FREEBUFF_0188_GPU_TIMEOUT:-20}"; then
+        echo "$(date '+%F %T') [launcher] wayland/GPU window up (pid $gpu_pid)" >>"$log"
+        # Wait rather than exec: this process is the parent the session-time
+        # refresher watches (--parent $$), so it has to live exactly as long as
+        # the app does.
+        wait "$gpu_pid"
+        exit $?
+    fi
+    echo "$(date '+%F %T') [launcher] wayland/GPU produced no window; " \
+         "falling back to XWayland + software" >>"$log"
+    # A process stuck at the splash ignores TERM often enough to have been seen
+    # doing it, and it would sit there holding the profile's orchestrator lock
+    # while the fallback tries to start. So: ask, wait, then insist.
+    kill_tree "$gpu_pid" TERM
+    sleep 2
+    kill -0 "$gpu_pid" 2>/dev/null && kill_tree "$gpu_pid" KILL
+    [ "$RENDER" = "wayland" ] && exit 1
 fi
 
 if ! xdisp=$(find_x_display); then

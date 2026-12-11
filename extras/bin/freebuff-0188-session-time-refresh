@@ -43,12 +43,22 @@ def parent_alive(pid):
     return os.path.exists(f"/proc/{pid}")
 
 
-def read_token(path):
+def read_state(path):
+    """(token, open thread id) from the app's own state file.
+
+    `workspace.activeId` is what the app itself writes as the chat on screen.
+    The badge normally resolves that from the DOM (the transcript carries the
+    id), but the DOM is the app's markup and may be renamed by an update -- so
+    the same fact is carried here as well, from the file the app writes rather
+    than from a guess about its requests.
+    """
     with open(path, encoding="utf8") as handle:
         state = json.load(handle)
     sessions = state.get("authSessions") or {}
     entry = sessions.get("https://www.codebuff.com") or {}
-    return entry.get("token")
+    workspace = state.get("workspace") or {}
+    active = workspace.get("activeId") or workspace.get("activeThreadId") or None
+    return entry.get("token"), (active if isinstance(active, str) else None)
 
 
 def fetch_session(token):
@@ -68,8 +78,13 @@ def thread_instances(profile_dir):
 
     A running hour belongs to the thread that bought it: the purchase carries the
     holder's instance id, and the thread stores that same id. Read-only.
+
+    Returns (mapping, titles): titles is for EVERY thread, because a chat whose
+    session has finished is exactly the one whose title is still worth showing
+    on the badge while it has a remembered hour (see remember_threads).
     """
     mapping = {}
+    titles = {}
     for path in glob.glob(os.path.join(profile_dir, "projects", "*", "desktop-v2.db")):
         try:
             connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -77,18 +92,45 @@ def thread_instances(profile_dir):
             continue
         try:
             rows = connection.execute(
-                "select id, freebuff_instance_id, title from threads where freebuff_instance_id is not null"
+                "select id, freebuff_instance_id, title from threads"
             )
             for thread_id, instance_id, title in rows:
-                mapping[thread_id] = (instance_id, title)
+                titles[thread_id] = title
+                if instance_id:
+                    mapping[thread_id] = (instance_id, title)
         except sqlite3.Error:
             pass
         finally:
             connection.close()
-    return mapping
+    return mapping, titles
 
 
-def summarise(body, profile_dir):
+def remember_threads(cache, observed):
+    """holder instance id -> thread id, kept ACROSS a session ending.
+
+    The pairing has to be readable while the hour is still running, and on this
+    build it is not: `threads.freebuff_instance_id` is set while the chat holds a
+    session and CLEARED when the session finishes (measured 2026-11-26: every
+    thread without a live purchase has no instance id at all). The purchase
+    itself keeps its expiry -- the hour is still usable -- but with the column
+    gone there is nothing left to join it to, so the badge for that chat fell
+    back to "00:00" while it still had time on it (reported: "when the session
+    is finished but there is still some time left to use the model, it still
+    shows 00:00").
+
+    So every pairing this process ever SEES is remembered, in memory and on disk
+    (so a relaunch does not forget either). Nothing is invented: an id is only
+    remembered when the app itself paired it.
+    """
+    changed = False
+    for instance_id, thread_id in observed.items():
+        if cache.get(instance_id) != thread_id:
+            cache[instance_id] = thread_id
+            changed = True
+    return changed
+
+
+def summarise(body, profile_dir, cache=None, active_thread=None):
     now = datetime.datetime.now(datetime.timezone.utc)
     live = []
     for purchase in body.get("desktopPurchases") or []:
@@ -107,14 +149,23 @@ def summarise(body, profile_dir):
     live.sort(key=lambda item: item["expiresAt"])
 
     by_instance = {}
-    titles = {}
-    for thread_id, (instance_id, title) in thread_instances(profile_dir).items():
+    observed = {}
+    mapping, titles = thread_instances(profile_dir)
+    for thread_id, (instance_id, title) in mapping.items():
         by_instance[instance_id] = thread_id
-        titles[thread_id] = title
+        observed[instance_id] = thread_id
+    # A chat whose session has already finished still owns the hour it bought:
+    # the column is gone, the remembered pairing is not (see remember_threads).
+    for instance_id, thread_id in (cache or {}).items():
+        by_instance.setdefault(instance_id, thread_id)
     by_thread = {}
     for session in live:
         thread_id = by_instance.get(session.get("holderInstanceId"))
         if thread_id:
+            # `live` is sorted soonest-first, so a chat holding two hours keeps
+            # the one counting down now instead of the later one.
+            if thread_id in by_thread:
+                continue
             by_thread[thread_id] = {
                 "expiresAt": session["expiresAt"],
                 "model": session["model"],
@@ -128,8 +179,34 @@ def summarise(body, profile_dir):
         "expiresAt": live[0]["expiresAt"] if live else next_expiry,
         "sessions": live,
         "byThread": by_thread,
+        # instance id -> thread id, but only for the sessions listed above: the
+        # page uses it to tell a session nobody has claimed yet (bought seconds
+        # ago, thread column not written) from one that belongs to another chat,
+        # and the remembered pairings of chats with no live session are noise.
+        "byInstance": {
+            session["holderInstanceId"]: by_instance[session["holderInstanceId"]]
+            for session in live
+            if by_instance.get(session.get("holderInstanceId"))
+        },
+        "activeThread": active_thread,
         "updatedAt": now.isoformat().replace("+00:00", "Z"),
     }
+
+
+def load_cache(path):
+    try:
+        with open(path, encoding="utf8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+
+
+def observed_threads(profile_dir):
+    mapping, _ = thread_instances(profile_dir)
+    return {instance_id: thread_id for thread_id, (instance_id, _t) in mapping.items()}
 
 
 def write_atomic(path, payload):
@@ -153,18 +230,40 @@ def main():
     parser.add_argument("--state", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--parent", type=int, default=0)
-    parser.add_argument("--interval", type=float, default=15.0)
+    # 8 s, not 15: the expiry timestamps themselves never move, but a session
+    # that has just been bought only becomes visible here after this fetch.
+    # The page polls the local file every 4 s, so a new session reaches the
+    # badge in about ten seconds at worst and usually within one.
+    parser.add_argument("--interval", type=float, default=8.0)
+    parser.add_argument("--threads", default="", help="remembered instance->thread map")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
 
     profile_dir = os.path.dirname(os.path.abspath(args.state))
+    # Beside the profile that holds the threads, NOT beside the answer: the
+    # answer lives inside the extracted interface tree, which is thrown away and
+    # rebuilt whenever the AppImage or the patch script changes -- exactly the
+    # relaunch where a forgotten pairing would turn into a "00:00" again. No
+    # launcher flag to keep in step: it follows --state.
+    cache_path = args.threads or os.path.join(profile_dir, "session-time-threads.json")
+    cache = load_cache(cache_path)
     while parent_alive(args.parent):
         try:
-            token = read_token(args.state)
+            try:
+                token, active_thread = read_state(args.state)
+            except Exception:
+                token, active_thread = None, None
             if not token:
                 payload = {"ok": False, "error": "signed out", "updatedAt": None}
             else:
-                payload = summarise(fetch_session(token), profile_dir)
+                payload = summarise(fetch_session(token), profile_dir, cache, active_thread)
+                # Written after the answer, so a pairing observed this round is
+                # used by the next one even if the app clears the column now.
+                if remember_threads(cache, observed_threads(profile_dir)):
+                    try:
+                        write_atomic(cache_path, cache)
+                    except Exception as failure:
+                        print(f"session-time-refresh: cannot write {cache_path}: {failure}", file=sys.stderr)
         except urllib.error.HTTPError as failure:
             payload = {"ok": False, "error": f"HTTP {failure.code}"}
         except Exception as failure:  # network, JSON, missing file

@@ -58,6 +58,9 @@ fi
 
 stamp="$tree/.source-stamp"
 current=$(stat -c '%s-%Y' "$app" 2>/dev/null || echo unknown)
+# The patched interface is derived from this script too, so an edit here must
+# rebuild the tree even when the AppImage itself has not changed.
+current="$current-$(sha1sum "$0" | cut -c1-12)"
 if [ -f "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$current" ] && [ -x "$tree/AppRun" ]; then
     printf '%s\n' "$tree/AppRun"
     exit 0
@@ -86,36 +89,100 @@ rmdir "$staging" 2>/dev/null
 payload="$tree.stage.$$"
 ui="$payload/resources/orchestrator/ui"
 
+# ── The session-finished chime is the desktop's chime ───────────────────────
+# The app ships its own 0.58 s chime next to the interface and plays it when a
+# session finishes (and, pitch-shifted, when it asks a question or is resumed).
+# That is one sound on this desktop and the shell's notification chime is
+# another -- so Freebuff sounded like a different machine the moment a session
+# ended (asked for 2026-11-27: "i want it to be the notification sound that
+# also the rest of the apps have").
+#
+# The shell's chime is assets/sounds/notification.wav in the Quickshell
+# config: the three-note A4-E5-B5 rise every app notification plays. It is
+# encoded to MP3 here because the interface references a .mp3 path and
+# Chromium only tolerates the mismatch, it does not promise to. The original
+# asset stays in the AppImage, so this is recovered by deleting the override,
+# and FREEBUFF_0188_NOTIF_SOUND can point it at a different file.
+notif_sound="${FREEBUFF_0188_NOTIF_SOUND:-$HOME/.config/quickshell/ii/assets/sounds/notification.wav}"
+if [ -s "$notif_sound" ] && command -v ffmpeg >/dev/null 2>&1; then
+    for chime in "$ui"/assets/chime-*.mp3; do
+        [ -f "$chime" ] || continue
+        # The temp name must keep the .mp3 extension: ffmpeg picks the output
+        # container from the name and refuses an unknown one, which would leave
+        # every rebuild playing the app's own chime with only a log line to say so.
+        if ! ffmpeg -v error -y -i "$notif_sound" -codec:a libmp3lame -q:a 2 \
+                "$chime.new.mp3" 2>/dev/null; then
+            rm -f "$chime.new.mp3"
+            echo "session-time-ui: could not encode $notif_sound; keeping the app's chime" >&2
+            break
+        fi
+        mv "$chime.new.mp3" "$chime"
+    done
+elif [ ! -s "$notif_sound" ]; then
+    echo "session-time-ui: $notif_sound is missing; keeping the app's chime" >&2
+fi
+
 cat >"$ui/session-time.js" <<'JS'
 // Session countdown for the Freebuff Desktop interface.
 //
 // Reads /session-time.json, written next to this file by
-// freebuff-0188-session-time-refresh, and renders the nearest session expiry.
-// Everything here is presentation: no request mutates anything.
+// freebuff-0188-session-time-refresh, and renders the nearest session expiry
+// of the chat that is OPEN. Everything here is presentation: no request
+// mutates anything.
+//
+// ── Which chat is open ──────────────────────────────────────────────────
+// This used to be learned by wrapping window.fetch and watching for a
+// /api/thread/<id> request, on the theory that opening a chat fetches it. That
+// theory does not hold on this build, and it is why the badge kept saying
+// 00:00 while a session was running (reported 2026-12-06):
+//
+//   * an idle chat is never requested again, so the id was only learned if
+//     something happened to touch that thread while the window was open;
+//   * the wrapper saw EVERY such request, including the ones the app makes for
+//     other threads in the background -- so it could latch onto a chat with no
+//     hour, which is the "it shows, then it does not" flicker: each stray
+//     request moved the badge to another chat;
+//   * it also reset the number to zero on every such change.
+//
+// The open chat is in the DOM the whole time instead: the transcript pane and
+// the composer both carry data-thread with the id they are showing. One
+// querySelector, right on the first paint and instantly after a switch, with
+// nothing to latch onto. The sidecar's view of the app's own state
+// (workspace.activeId) and the address bar are kept as fallbacks for a build
+// that renames those classes.
 (() => {
-  const POLL_MS = 15000;
-  const RETRY_MS = 8000;
-  let expiresAt = 0;
-  let live = [];
-  let timer = null;
+  // One instance, ever. A reload re-runs this file, and a second copy would
+  // fight the first over the window title -- which is exactly how the title
+  // once grew into "· 28:11 left · 27:29 left".
+  if (window.__sessionTimeBadge) return;
+  window.__sessionTimeBadge = true;
+  const POLL_MS = 5000;
+  const RETRY_MS = 3000;
+  // The last answer, kept whole: the open chat can change between two polls,
+  // and every number needed to answer for the new one is already in here.
+  let payload = null;
   let poll = null;
-  let baseTitle = "";
+  let timer = null;
+  let thread = null;
+  let mine = null;
   // "loading" until the first answer, so a broken fetch is never mistaken for
   // "no session".
   let phase = "loading";
   let lastError = "";
-  // Which thread's hour to show. The app never puts it in the URL, so it is
-  // learned from the requests the interface itself makes for the open thread.
-  let activeThread = null;
-  let mine = {};
-  let lastPayload = null;
+
+  const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
   // The window title is the one surface that is visible even when the notice
   // pill is covered by other UI, and it doubles as proof the counter is live.
+  //
+  // The prefix is a constant, not document.title. Reading it back is what went
+  // wrong twice: at first paint the title can be a single space (so the window
+  // was called "· 29:30 left"), and adopting a title that another copy of this
+  // script had written made it grow into "· 28:11 left · 27:29 left". This
+  // build names its window "Freebuff Desktop" and changes it only for updates,
+  // so there is nothing to learn from the title that a constant does not know.
+  const TITLE = "Freebuff Desktop";
   function setTitle(text) {
-    // At first paint the document can still have no title, and "· 42:13 left"
-    // with nothing in front of it reads as a bug.
-    if (!baseTitle) baseTitle = document.title || "Freebuff";
     if (document.title !== text) document.title = text;
   }
 
@@ -134,8 +201,9 @@ cat >"$ui/session-time.js" <<'JS'
     el = document.createElement("div");
     el.id = "session-time-badge";
     el.setAttribute("role", "status");
-    // Plain text, no pill: it reads as part of the window, not as a floating
-    // chip someone bolted on.
+    // Plain text only. A second chip beside it (an "hours left" plate) was
+    // tried and removed: next to the clock it read as a control that did
+    // nothing, and the countdown already carries the number.
     el.style.cssText = [
       "position:fixed",
       "z-index:2147483000",
@@ -150,154 +218,328 @@ cat >"$ui/session-time.js" <<'JS'
       "user-select:none",
       "display:none",
       "white-space:nowrap",
+      "overflow:hidden",
+      "align-items:center",
+      "justify-content:flex-start",
     ].join(";");
+
+    // Three parts, not one string: the thread's name is the part that gives
+    // way, and the clock never is. As a single string the ellipsis always fell
+    // on the end of the line -- the number -- and "Hyprland · 27:41" became
+    // "Hyprland · 2:..." the moment the row narrowed.
+    const name = document.createElement("span");
+    name.id = "session-time-name";
+    name.style.cssText = [
+      "min-width:0",
+      "overflow:hidden",
+      "text-overflow:ellipsis",
+      "white-space:nowrap",
+    ].join(";");
+
+    const sep = document.createElement("span");
+    sep.id = "session-time-sep";
+    sep.textContent = " · ";
+    sep.style.cssText = ["flex:none", "white-space:pre"].join(";");
+
+    const text = document.createElement("span");
+    text.id = "session-time-text";
+    text.style.cssText = ["flex:none", "white-space:nowrap"].join(";");
+
+    el.append(name, sep, text);
     document.body.appendChild(el);
     return el;
   }
 
-  function watchActiveThread() {
-    const fromUrl = (value) => {
-      const match = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(value || "");
-      return match ? match[0] : null;
-    };
-    const seen = fromUrl(location.search) || fromUrl(location.pathname);
-    if (seen) activeThread = seen;
+  // The countdown sits immediately right of the execution-target chip —
+  // "Local" / "Cloud" in the composer's mode row. That chip is the anchor
+  // rather than a fixed offset because the model name to its left changes
+  // width with every model, which slides the chip a long way along the row; a
+  // cached rect would leave the timer floating in the model name.
+  let chipEl = null;
 
-    const original = window.fetch;
-    if (typeof original !== "function" || original.__sessionTimeWrapped) return;
-    const wrapped = function (input, init) {
-      try {
-        const url = typeof input === "string" ? input : input && input.url;
-        const match = /\/api\/thread(?:s)?\/([0-9a-f-]{36})/.exec(url || "");
-        if (match && match[1] !== activeThread) {
-          // Switching chats: drop the old number at once instead of leaving it
-          // on screen until the next answer about the new one.
-          activeThread = match[1];
-          expiresAt = 0;
-          mine = {};
-          render();
-          lastPayload && apply(lastPayload);
-        }
-      } catch {
-        /* never break the app's own requests */
-      }
-      return original.apply(this, arguments);
-    };
-    wrapped.__sessionTimeWrapped = true;
-    window.fetch = wrapped;
-
-    // Some builds move between chats with the URL instead of a request.
-    for (const method of ["pushState", "replaceState"]) {
-      const original = history[method];
-      if (typeof original !== "function" || original.__sessionTimeWrapped) continue;
-      const wrappedHistory = function () {
-        original.apply(this, arguments);
-        const seen = fromUrl(location.search) || fromUrl(location.pathname);
-        if (seen && seen !== activeThread) {
-          activeThread = seen;
-          lastPayload && apply(lastPayload);
-        }
-      };
-      wrappedHistory.__sessionTimeWrapped = true;
-      history[method] = wrappedHistory;
+  function targetChip() {
+    if (chipEl && chipEl.isConnected) {
+      const rect = chipEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return rect;
     }
+    const wanted = ["Local", "Cloud", "Remote"];
+    chipEl = null;
+    for (const node of document.querySelectorAll("button, [role=button], [role=combobox]")) {
+      const text = (node.textContent || "").trim();
+      if (!wanted.includes(text)) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        chipEl = node;
+        return rect;
+      }
+    }
+    return null;
   }
 
-  // Keep the label just above the composer's mode row (Build / Plan / Mission /
-  // Skills) and aligned with it, rather than in a corner of the window.
+  // The chip is React-owned: it is unmounted and re-created on model changes
+  // and on some composer re-renders. Hiding the badge for those few frames read
+  // as "the timer went away", so a chip that vanishes keeps the last position
+  // for a moment; only a longer absence (settings, the splash) hides it.
+  const CHIP_GRACE_MS = 2000;
+  let lastChip = null;
+  let lastChipAt = 0;
+
   function place(el) {
-    const wanted = ["Build", "Plan", "Mission"];
-    let anchor = null;
-    for (const button of document.querySelectorAll("button")) {
-      if (!wanted.includes((button.textContent || "").trim())) continue;
-      const rect = button.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        anchor = rect;
-        break;
-      }
+    let chip = targetChip();
+    if (chip) {
+      lastChip = chip;
+      lastChipAt = Date.now();
+    } else if (lastChip && Date.now() - lastChipAt < CHIP_GRACE_MS) {
+      chip = lastChip;
+    } else {
+      // No composer row on screen (splash, settings): stay out of the way.
+      el.style.display = "none";
+      return false;
     }
-    if (!anchor) {
-      // No composer on screen (splash, settings): stay out of the way.
-      el.style.bottom = "10px";
-      el.style.top = "auto";
-      el.style.left = "14px";
+    const gap = 10;
+    const left = Math.round(chip.right + gap);
+    // The row's own controls (attach, retry, stop) own the right end; the timer
+    // stops before them instead of growing underneath them.
+    const limit = rightLimit(chip);
+    // A sliced countdown reads as a bug, so the floor is the widest shape the
+    // clock can take (h:mm:ss) rather than a guessed minimum: below that the
+    // badge may crowd the first control, but the number itself stays whole.
+    const floor = Math.ceil(textWidth("88:88:88", LABEL_FONT)) + 4;
+    const maxWidth = Math.max(floor, Math.round(limit - left - 6));
+    el.style.display = "flex";
+    el.style.left = `${left}px`;
+    el.style.right = "auto";
+    el.style.bottom = "auto";
+    el.style.top = `${Math.round(chip.top + chip.height / 2)}px`;
+    el.style.transform = "translateY(-50%)";
+    el.style.maxWidth = `${maxWidth}px`;
+    el.style.textAlign = "left";
+    el.style.justifyContent = "flex-start";
+    return maxWidth;
+  }
+
+  // Left edge of the row's own right-hand controls, found from their rects
+  // rather than a fixed inset: the send button comes and goes with the turn
+  // state, so the space available changes shape while the app is open.
+  function rightLimit(chip) {
+    let limit = window.innerWidth - 10;
+    const mid = chip.top + chip.height / 2;
+    for (const node of document.querySelectorAll("button, [role=button]")) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.left <= chip.right) continue;
+      if (Math.abs(rect.top + rect.height / 2 - mid) > chip.height) continue;
+      if (rect.left < limit) limit = rect.left;
+    }
+    return limit;
+  }
+
+  function textWidth(text, font) {
+    const key = `__w_${font}`;
+    const ctx = textWidth[key] || (textWidth[key] = document.createElement("canvas").getContext("2d"));
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  }
+
+  const LABEL_FONT = "500 11px ui-sans-serif,system-ui,-apple-system,sans-serif";
+
+  // The clock that is currently on screen, so a re-fit can re-derive the label
+  // without waiting for the next tick of the counter.
+  let shownClock = "00:00";
+  // Below this there is no room for a real word of the name ("Hy…"), and a
+  // two-letter stub next to the clock reads as damage rather than an
+  // abbreviation — so at that point the name goes entirely.
+  const MIN_NAME = 32;
+
+  // Fits the label to the space the badge actually has: the whole name and the
+  // clock if both fit, a cut-off name if some of it does, and the clock alone
+  // when the name has nowhere to go. Re-run on every placement (200 ms), not
+  // just on every new number, because the composer row changes width under the
+  // badge -- the right-hand controls appear and the limit moves in -- and the
+  // old text used to stay put until the next second and get clipped.
+  function fit(el, room) {
+    const nameEl = el.querySelector("#session-time-name");
+    const sepEl = el.querySelector("#session-time-sep");
+    const clockEl = el.querySelector("#session-time-text");
+    if (!nameEl || !sepEl || !clockEl) return;
+    clockEl.textContent = shownClock;
+
+    const hide = () => {
+      nameEl.style.display = "none";
+      sepEl.style.display = "none";
+    };
+    const name = String((mine && mine.title) || "").trim();
+    const clockW = textWidth(shownClock, LABEL_FONT);
+    const sepW = textWidth(" · ", LABEL_FONT);
+    const roomW = Number.isFinite(room) ? room : Infinity;
+    // Two pixels of headroom: a measurement the same width as the space must
+    // not be the reason the number gets clipped.
+    const spare = roomW - clockW - sepW - 2;
+    if (!name || spare < MIN_NAME) {
+      hide();
       return;
     }
-    el.style.bottom = "auto";
-    el.style.left = `${Math.round(anchor.left + 2)}px`;
-    el.style.top = `${Math.round(anchor.top - 22)}px`;
+    const shown = truncate(name, spare);
+    if (!shown) {
+      hide();
+      return;
+    }
+    nameEl.style.display = "";
+    sepEl.style.display = "";
+    nameEl.textContent = shown;
+    // The full name is still readable on hover when it had to be cut.
+    if (shown === name) nameEl.removeAttribute("title");
+    else nameEl.title = name;
   }
 
-  function shorten(text, limit = 24) {
-    const value = String(text || "").trim();
-    return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+  // Widest prefix of `text` that fits, ending in an ellipsis when it had to be
+  // cut.
+  function truncate(text, avail) {
+    if (textWidth(text, LABEL_FONT) <= avail) return text;
+    if (avail <= 0) return "";
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      const candidate = `${text.slice(0, mid).trimEnd()}…`;
+      if (textWidth(candidate, LABEL_FONT) <= avail) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo > 0 ? `${text.slice(0, lo).trimEnd()}…` : "";
   }
 
+  // ── Which chat, which hour ────────────────────────────────────────────
+  // The address bar, when a build puts the chat in it. Remembered because the
+  // id is often only there when the page first loads; moving between chats
+  // inside the window does not necessarily change the URL.
+  let urlThread = null;
+  function fromUrl() {
+    const match = UUID.exec(location.search) || UUID.exec(location.pathname);
+    if (match) urlThread = match[0];
+    return urlThread;
+  }
+
+  // In priority order: what the interface is SHOWING (the transcript and the
+  // composer are tagged with the open chat), the app's own persisted view of
+  // the open workspace (the sidecar reads workspace.activeId from state.json),
+  // then the URL.
+  // The tagged panes that are actually on screen. A transcript left mounted
+  // behind a hidden pane (or a second one mid-switch) has no area, and the
+  // biggest visible one is the conversation being read.
+  function shownThreadNode() {
+    let best = null;
+    let bestArea = 0;
+    for (const node of document.querySelectorAll(".thread-transcript[data-thread], .composer[data-thread]")) {
+      const rect = node.getBoundingClientRect();
+      const area = rect.width * rect.height;
+      if (area <= 0) continue;
+      if (area > bestArea) {
+        best = node;
+        bestArea = area;
+      }
+    }
+    return best;
+  }
+
+  function openThread() {
+    const node = shownThreadNode();
+    const shown = node ? node.getAttribute("data-thread") : null;
+    if (shown && UUID.test(shown)) return shown;
+    const persisted = payload && payload.activeThread;
+    if (persisted && UUID.test(persisted)) return persisted;
+    return fromUrl();
+  }
+
+  function liveSessions() {
+    const now = Date.now();
+    const list = payload && Array.isArray(payload.sessions) ? payload.sessions : [];
+    return list.filter((item) => item && Date.parse(item.expiresAt) > now);
+  }
+
+  function sessionFor(id) {
+    if (!payload) return null;
+    const now = Date.now();
+    const byThread = payload.byThread && typeof payload.byThread === "object" ? payload.byThread : {};
+    const own = id ? byThread[id] : null;
+    if (own && Date.parse(own.expiresAt) > now) return own;
+
+    // A session that has just been bought belongs to the chat that bought it
+    // for a moment or two before the app writes the thread's own copy of the
+    // holder id -- and that copy is what the sidecar joins on. So when this
+    // chat has no entry of its own, a session NO chat claims is this chat's,
+    // provided there is exactly one of them. Two or more cannot be told apart,
+    // and guessing there is how the badge once showed another chat's hour.
+    // KEYS, not values: byInstance maps holder instance id -> thread id, and a
+    // session is claimed when its holder instance id appears as a key.
+    const claimed = new Set(Object.keys(payload.byInstance || {}));
+    const free = liveSessions().filter((s) => !claimed.has(s.holderInstanceId));
+    if (free.length === 1) {
+      return { expiresAt: free[0].expiresAt, model: free[0].model, title: null, guessed: true };
+    }
+    return null;
+  }
+
+  // A session with nothing running still shows a zero rather than vanishing:
+  // a badge that disappears is indistinguishable from a badge that broke, and
+  // that is exactly how it read the first time the counter stopped. What is
+  // different from before is that the zero is only shown once the answer is
+  // actually known -- while the file is unreadable the tooltip says so.
   function render() {
     const el = badge();
-    // Nothing for this chat means nothing on screen: a chat with no running
-    // hour must not borrow another one's countdown.
-    if (!expiresAt || expiresAt <= Date.now()) {
-      el.style.display = "none";
-      setTitle(baseTitle);
-      return;
-    }
-    el.style.display = "block";
-    place(el);
+    const room = place(el);
+    if (room === false) return;
     el.style.opacity = "0.92";
-    const remaining = clock(expiresAt - Date.now());
-    const name = mine.title ? `${shorten(mine.title)} · ` : "";
-    el.textContent = `${name}${remaining} left`;
-    setTitle(`${baseTitle} · ${remaining} left`);
-    el.title = [
-      `Time left in this chat's session${mine.title ? ` (${mine.title})` : ""}`,
-      mine.model ? `Model: ${mine.model}` : "",
-      ...live.map((p) => `${p.model} until ${new Date(p.expiresAt).toLocaleTimeString()}`),
-    ]
-      .filter(Boolean)
-      .join("\n");
+    thread = openThread();
+    mine = sessionFor(thread);
+    const running = Boolean(mine) && Date.parse(mine.expiresAt) > Date.now();
+    shownClock = running ? clock(Date.parse(mine.expiresAt) - Date.now()) : "00:00";
+    fit(el, room);
+    if (running) {
+      setTitle(`${TITLE} · ${shownClock} left`);
+      el.title = [
+        `Time left in this chat's session${mine.title ? ` (${mine.title})` : ""}`,
+        mine.guessed ? "Just started; the app has not linked it to this chat yet." : "",
+        mine.model ? `Model: ${mine.model}` : "",
+        ...liveSessions().map((p) => `${p.model} until ${new Date(p.expiresAt).toLocaleTimeString()}`),
+      ]
+        .filter(Boolean)
+        .join("\n");
+    } else {
+      setTitle(TITLE);
+      el.title = !payload
+        ? phase === "error"
+          ? `Session time unavailable (${lastError})`
+          : "Reading this session…"
+        : "No session is running in this chat";
+    }
   }
 
-  function apply(payload) {
-    const data = payload && typeof payload === "object" ? payload : {};
-    lastPayload = data;
-    const now = Date.now();
-    live = (Array.isArray(data.sessions) ? data.sessions : [])
-      .filter((item) => item && Date.parse(item.expiresAt) > now)
-      .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
-
-    // Only the open chat's own hour counts. No open chat, or a chat whose hour
-    // belongs to another window: show nothing at all.
-    const byThread = data.byThread && typeof data.byThread === "object" ? data.byThread : {};
-    const own = activeThread ? byThread[activeThread] : null;
-    if (own && Date.parse(own.expiresAt) > now) {
-      mine = own;
-      expiresAt = Date.parse(own.expiresAt);
-    } else {
-      mine = {};
-      expiresAt = 0;
-    }
+  function apply(next) {
+    payload = next && typeof next === "object" ? next : {};
     render();
   }
 
   // The page cannot ask the account itself: the app's proxy drops the header
   // that makes the server list the running hours. A small companion process
   // makes that call and leaves the answer in /session-time.json, which is
-  // same-origin and therefore readable here.
+  // same-origin and therefore readable here. It is a few hundred bytes from
+  // the local server, so asking often costs nothing -- and asking often is
+  // what makes a session that just started appear on the clock immediately
+  // instead of up to half a minute later.
   async function refresh() {
     clearTimeout(poll);
     try {
       const res = await fetch(`/session-time.json?t=${Date.now()}`, { cache: "no-store" });
-      if (!res.ok) throw new Error(String(res.status));
-      const payload = await res.json();
-      if (payload && payload.ok === false) throw new Error(payload.error || "unavailable");
-      apply(payload);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json();
+      if (body && body.ok === false) throw new Error(body.error || "unavailable");
+      apply(body);
       phase = "ok";
       lastError = "";
       poll = setTimeout(refresh, POLL_MS);
     } catch (error) {
       phase = "error";
-      lastError = String(error?.message ?? error).slice(0, 44);
+      lastError = String(error && error.message ? error.message : error).slice(0, 44);
       poll = setTimeout(refresh, RETRY_MS);
     }
     render();
@@ -310,8 +552,19 @@ cat >"$ui/session-time.js" <<'JS'
     }
     if (timer) return;
     console.info("[session-time] counter installed");
-    watchActiveThread();
     timer = setInterval(render, 1000);
+    // Placement is re-solved faster than the number updates: the Local/Cloud
+    // chip slides whenever the model name beside it changes width (and when the
+    // window resizes), and the timer has to travel with it, not catch up a
+    // second later.
+    setInterval(() => {
+      const el = document.getElementById("session-time-badge");
+      if (!el) return;
+      const room = place(el);
+      // The badge may have just been given less width than its label needs;
+      // re-fit now rather than leave the number clipped until the next tick.
+      if (room !== false) fit(el, room);
+    }, 200);
     render();
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refresh();
@@ -323,37 +576,221 @@ cat >"$ui/session-time.js" <<'JS'
 })();
 JS
 
+cat >"$ui/daily-hours.js" <<'JS'
+// "Daily hours" row above the Freebuff title in the sidebar.
+//
+// The app already tracks this balance: an `account-balance` event on
+// /api/events carries freebucks.daily.remaining, and the sidebar renders it at
+// the BOTTOM of the pane, as whole hours ("1 hrs"). This puts the same figure
+// at the top, in the h:mm shape the newer builds use.
+//
+// 1 hour = 5 freebucks (the app's own conversion), so the value is
+// remaining/5 hours, and every freebuck is 12 minutes.
+//
+// Presentation only: it opens its own event stream (the server broadcasts to
+// every window, so this adds a listener, not a new subscription model) and
+// never writes anything back.
+(() => {
+  const ROW_ID = "fb-daily-hours";
+  const HOUR = 3600e3;
+  const FB_PER_HOUR = 5;
+  let remaining = null;   // freebucks, daily pool
+  let limit = null;       // freebucks, today's pool size
+  let source = null;
+  let retry = null;
+
+  const ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"'
+    + ' stroke="currentColor" stroke-width="2" stroke-linecap="round"'
+    + ' stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M5 22h14"/><path d="M5 2h14"/>'
+    + '<path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22"/>'
+    + '<path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"/>'
+    + "</svg>";
+
+  // Freebucks -> h:mm. 6 freebucks is 1:12 (1 h 12 min), which is the shape the
+  // newer interface shows; a full pool reads 8:00, not "8 hrs".
+  function clock(fb) {
+    if (fb == null || !Number.isFinite(fb)) return "—";
+    const minutes = Math.max(0, Math.round((fb / FB_PER_HOUR) * 60));
+    const h = Math.floor(minutes / 60);
+    return `${h}:${String(minutes % 60).padStart(2, "0")}`;
+  }
+
+  function hoursText(fb) {
+    const h = Math.floor(Math.max(0, fb) / FB_PER_HOUR);
+    return `${h} ${h === 1 ? "hour" : "hours"}`;
+  }
+
+  // Spoken form of the same figure: minutes only when the clock shows them, so
+  // "4:12" is never read out as a flat "4 hours".
+  function spoken(fb) {
+    const minutes = Math.max(0, Math.round((fb / FB_PER_HOUR) * 60));
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    const hours = `${h} ${h === 1 ? "hour" : "hours"}`;
+    return m ? `${hours} ${m} min` : hours;
+  }
+
+  function paint() {
+    const row = document.getElementById(ROW_ID);
+    if (!row) return;
+    const cell = row.querySelector(".sidebar-balance");
+    const value = row.querySelector("[data-fb-daily-value]");
+    if (!cell || !value) return;
+    if (remaining == null) {
+      value.textContent = "—";
+      cell.setAttribute("aria-label", "Daily hours balance unavailable");
+      cell.setAttribute("data-tooltip", "Your daily hours balance is not available yet.");
+      return;
+    }
+    value.textContent = clock(remaining);
+    const of = limit == null ? "today's pool" : `today's ${spoken(limit)}`;
+    cell.setAttribute("aria-label", `Daily hours: ${spoken(remaining)} of ${limit == null ? "your pool" : spoken(limit)} remaining`);
+    cell.setAttribute(
+      "data-tooltip",
+      `${spoken(remaining)} left of ${of}. Daily hours refill each day and don't carry over.`,
+    );
+  }
+
+  function build() {
+    const row = document.createElement("div");
+    row.id = ROW_ID;
+    row.className = "sidebar-balances";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "Hours balances");
+    row.innerHTML =
+      '<div class="sidebar-new-chat sidebar-balance" tabindex="0">'
+      + ICON
+      + '<span class="sidebar-balance-label">Daily hours</span>'
+      + '<span class="sidebar-balance-value" data-fb-daily-value>—</span>'
+      + "</div>";
+    return row;
+  }
+
+  // Above the brand row, inside the sidebar's own flex column. Re-run on a
+  // timer because a React re-render of that column drops foreign children.
+  function mount() {
+    const content = document.querySelector(".project-sidebar-content");
+    if (!content) return;
+    const brand = content.querySelector(":scope > .project-sidebar-brand");
+    if (!brand) return;
+    let row = document.getElementById(ROW_ID);
+    if (!row) {
+      row = build();
+      content.insertBefore(row, brand);
+      paint();
+    } else if (row.nextElementSibling !== brand || row.parentElement !== content) {
+      content.insertBefore(row, brand);
+    }
+  }
+
+  // The interface's own account-balance event, tolerated anywhere in the
+  // message so a wrapper object does not hide it.
+  function absorb(payload) {
+    const seen = new Set();
+    let found = false;
+    (function walk(node, depth) {
+      if (!node || typeof node !== "object" || depth > 5 || seen.has(node)) return;
+      seen.add(node);
+      const daily = node.daily;
+      if (daily && typeof daily.remaining === "number") {
+        remaining = daily.remaining;
+        if (typeof daily.limit === "number") limit = daily.limit;
+        found = true;
+      }
+      for (const key in node) {
+        const child = node[key];
+        if (child && typeof child === "object") walk(child, depth + 1);
+      }
+    })(payload, 0);
+    if (found) paint();
+  }
+
+  function connect() {
+    try { source && source.close(); } catch {}
+    let es;
+    try {
+      es = new EventSource("/api/events");
+    } catch {
+      return;
+    }
+    source = es;
+    es.onmessage = (message) => {
+      let payload;
+      try { payload = JSON.parse(message.data); } catch { return; }
+      absorb(payload);
+    };
+    es.onerror = () => {
+      try { es.close(); } catch {}
+      source = null;
+      clearTimeout(retry);
+      retry = setTimeout(connect, 5000);
+    };
+  }
+
+  const style = document.createElement("style");
+  style.textContent = `
+    #${ROW_ID}{padding:10px 12px 0 20px}
+    #${ROW_ID} .sidebar-balance{height:30px;padding:0 6px 0 4px}
+    #${ROW_ID} .sidebar-balance-label{display:block;color:var(--sidebar-muted)}
+    #${ROW_ID} .sidebar-balance-heading{display:none}
+    .project-sidebar-content > #${ROW_ID} + .project-sidebar-brand{padding-top:2px}
+    .project-sidebar[data-collapsed="true"] #${ROW_ID}{display:none}
+    .sidebar-account .sidebar-balance[aria-label^="Daily hours"]{display:none}
+  `;
+
+  function start() {
+    (document.head || document.documentElement).appendChild(style);
+    mount();
+    setInterval(mount, 500);
+    connect();
+    console.info("[daily-hours] sidebar row installed");
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+  } else {
+    start();
+  }
+})();
+JS
+
 # One override script line, after the app's own module entry so nothing waits on
 # it. Idempotent: a second run must not add a second copy.
 # The tag carries a digest of the script, because the renderer caches it: with a
 # bare name an updated script kept being ignored until the disk cache was
 # cleared, and the old badge logic quietly ran instead of the new one.
 js_hash=$(sha1sum "$ui/session-time.js" | cut -c1-12)
-python3 - "$ui/index.html" "$js_hash" <<'PY' || { echo "session-time-ui: could not patch index.html" >&2; rm -rf "$payload"; exit 1; }
+dh_hash=$(sha1sum "$ui/daily-hours.js" | cut -c1-12)
+python3 - "$ui/index.html" "$js_hash" "$dh_hash" <<'PY' || { echo "session-time-ui: could not patch index.html" >&2; rm -rf "$payload"; exit 1; }
 import re
 import sys
 
-path, digest = sys.argv[1], sys.argv[2]
-tag = f'<script src="/session-time.js?v={digest}" defer></script>'
+path, digest, dh_digest = sys.argv[1], sys.argv[2], sys.argv[3]
+tags = [
+    f'<script src="/session-time.js?v={digest}" defer></script>',
+    f'<script src="/daily-hours.js?v={dh_digest}" defer></script>',
+]
 html = open(path, encoding="utf8").read()
-match = re.search(r'<script src="/session-time\.js[^"]*" defer></script>', html)
-if match:
-    if match.group(0) != tag:
-        open(path, "w", encoding="utf8").write(html.replace(match.group(0), tag, 1))
-    sys.exit(0)
-anchor = '<script type="module" crossorigin src="/assets/'
-index = html.find(anchor)
-if index == -1:
-    close = html.find("</head>")
-    if close == -1:
-        raise SystemExit("no </head> to inject into")
-    html = html[:close] + tag + "\n" + html[close:]
-else:
-    end = html.find("</script>", index)
-    if end == -1:
-        raise SystemExit("unterminated module script")
-    end += len("</script>")
-    html = html[:end] + "\n    " + tag + html[end:]
+for name, tag in zip(("session-time", "daily-hours"), tags):
+    match = re.search(rf'<script src="/{name}\.js[^"]*" defer></script>', html)
+    if match:
+        if match.group(0) != tag:
+            html = html.replace(match.group(0), tag, 1)
+        continue
+    anchor = '<script type="module" crossorigin src="/assets/'
+    index = html.find(anchor)
+    if index == -1:
+        close = html.find("</head>")
+        if close == -1:
+            raise SystemExit("no </head> to inject into")
+        html = html[:close] + tag + "\n" + html[close:]
+    else:
+        end = html.find("</script>", index)
+        if end == -1:
+            raise SystemExit("unterminated module script")
+        end += len("</script>")
+        html = html[:end] + "\n    " + tag + html[end:]
 open(path, "w", encoding="utf8").write(html)
 PY
 

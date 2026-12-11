@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# The SUPER-menu entry for NordVPN.
+#
+# NordVPN for Linux is a CLI (`nordvpn`) with no window of its own. Its own
+# desktop file is NoDisplay=true -- it exists so that `nordvpn click <url>`
+# works as a scheme handler, not so that a human opens it -- and the launcher
+# honours NoDisplay by design (see AppSearch.isListed). That is the whole
+# reason a perfectly successful `paru -S nordvpn-bin` never put anything on the
+# menu: the only entry the package ships is the one the menu is told to hide.
+#
+# This helper is the menu item: it opens a real terminal window with the
+# client's status already printed and an interactive shell underneath, so
+# `nordvpn connect ...` can be typed straight in.
+#
+# Two halves in one file on purpose. The `--session` half runs INSIDE the
+# terminal window; the half below only picks a terminal and hands over. That
+# keeps the window-opening and the window-contents from drifting apart.
+set -u
+
+# ── Inside the window ───────────────────────────────────────────────────────
+if [ "${1:-}" = "--session" ]; then
+    printf '\n'
+    printf '  NordVPN\n'
+    printf '  ────────────────────────────────────────────────────────\n\n'
+
+    out=$(nordvpn status 2>&1)
+    rc=$?
+
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$out" | sed 's/^/  /'
+        printf '\n'
+        printf '  connect [country]   disconnect   status   countries\n'
+        printf '  account   login   set   settings   --help\n\n'
+    else
+        printf '%s\n' "$out" | sed 's/^/  /'
+        printf '\n'
+        # The usual cause, and it is not a broken install: the package's
+        # install step adds you to the `nordvpn` group (the daemon's socket is
+        # group-owned, 750), and a running session keeps the group list it
+        # started with. `newgrp` re-enters the shell with the new group without
+        # logging out; a re-login also fixes it.
+        printf '  This window cannot reach the daemon yet. If the install\n'
+        printf '  added you to the "nordvpn" group, a running session does\n'
+        printf '  not pick that up -- run\n\n'
+        printf '      newgrp nordvpn\n\n'
+        printf '  in this window (or log out and back in once).\n\n'
+        printf '  If the daemon is the problem instead:\n'
+        printf '      sudo systemctl enable --now nordvpnd\n\n'
+    fi
+
+    exec bash -i
+fi
+
+# ── Outside: pick a terminal and hand over ─────────────────────────────────
+if ! command -v nordvpn >/dev/null 2>&1; then
+    notify-send -a NordVPN -i nordvpn \
+        "NordVPN is not installed" \
+        "Install it with: paru -S nordvpn-bin" 2>/dev/null
+    printf 'nordvpn-launch: nordvpn is not on PATH\n' >&2
+    exit 1
+fi
+
+term=""
+for candidate in kitty alacritty foot wezterm; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        term=$candidate
+        break
+    fi
+done
+if [ -z "$term" ]; then
+    notify-send -a NordVPN -i nordvpn \
+        "No terminal found" \
+        "nordvpn-launch needs kitty, alacritty, foot or wezterm" 2>/dev/null
+    exit 1
+fi
+
+# Absolute, because the terminal is handed a program name that must resolve
+# from whatever environment it inherits rather than from this one.
+self=$(readlink -f -- "$0")
+
+case $term in
+    kitty)
+        exec kitty --title "NordVPN" -- "$self" --session
+        ;;
+    alacritty)
+        exec alacritty --title "NordVPN" -e "$self" --session
+        ;;
+    foot)
+        exec foot --title "NordVPN" "$self" --session
+        ;;
+    wezterm)
+        exec wezterm start -- "$self" --session
+        ;;
+esac

@@ -1,0 +1,85 @@
+#!/bin/sh
+# gnome-software — what this desktop means by "Find More in Software".
+#
+# Why this file exists: GTK's application chooser, and xdg-desktop-portal-gtk
+# behind it, finish a dead end with a "Find More in Software" button whose
+# handler is literally `gnome-software --search=<type>`. No GNOME Software is
+# installed here (it is an appstream/PackageKit store; this box installs with
+# paru), so that spawn fails and the user is handed
+#       Failed to execute child process "gnome-software" (No such file or
+#       directory)
+# in place of a way to find the missing program. The button cannot be
+# re-pointed without patching GTK, but the command it runs is resolved from
+# PATH, and ~/.local/bin comes first — so this script is the fix: the same
+# command, answered with a real package search over the repositories and the
+# AUR, in a terminal, where the result can actually be installed.
+#
+# Callers send `--search=<mime-or-scheme>`, `--details=<id>`, or a bare term.
+# A mime/scheme query is shown for what it is: the handlers already registered
+# for it, then a search stripped down to the meaningful word
+# (`x-scheme-handler/wispr-flow` -> `wispr-flow`), because searching the raw
+# "x-scheme-handler/..." string can only ever return nothing.
+#
+# Usage as a user:  gnome-software --search=application/pdf
+
+set -u
+
+screen() {
+    term=${1:-}
+    mime=${2:-}
+    printf '\n  Software — find an application\n\n'
+    if [ -n "$mime" ]; then
+        printf '  Already registered for %s:\n' "$mime"
+        gio mime "$mime" 2>/dev/null | sed 's/^/    /'
+        printf '\n'
+    fi
+    if [ -n "$term" ]; then
+        printf '  Searching repositories and AUR for "%s"...\n\n' "$term"
+        paru -Ss -- "$term"
+        printf '\n  Pick a package above to install it; sudo will ask for your password.\n'
+    else
+        printf '  No search term came through. Type one (Enter browses everything).\n\n  Search: '
+        read -r typed
+        if [ -n "${typed:-}" ]; then
+            paru -Ss -- "$typed"
+        else
+            exec paru
+        fi
+    fi
+    printf '\n  Press Enter to close.\n'
+    read -r _
+}
+
+# Re-entry: this is the copy running inside the terminal window.
+if [ "${1:-}" = "--screen" ]; then
+    shift
+    screen "${1:-}" "${2:-}"
+    exit 0
+fi
+
+term=""
+mime=""
+for arg in "$@"; do
+    case $arg in
+        --search=*)  term=${arg#--search=} ;;
+        --details=*) term=${arg#--details=} ;;
+        --*)         ;;
+        *)           [ -n "$term" ] || term=$arg ;;
+    esac
+done
+
+# Split "type/subtype" into the handler query and the searchable word.
+case $term in
+    */*) mime=$term; term=${term#*/} ;;
+esac
+
+if command -v kitty >/dev/null 2>&1; then
+    exec kitty --class software-search \
+        --title "Software${term:+ — $term}" \
+        --hold \
+        "$0" --screen "$term" "$mime"
+fi
+
+# No terminal available: the web search is still a real answer.
+query=$(printf '%s' "${term:-pdf}" | tr ' ' '+')
+exec xdg-open "https://archlinux.org/packages/?q=$query"

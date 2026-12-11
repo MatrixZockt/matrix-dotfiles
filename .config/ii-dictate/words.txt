@@ -38,16 +38,13 @@ NVIDIA
 
 # --- work ---
 GitHub
-GitLab
-pull request
-merge request
+PR
 deploy
 pipeline
 repository
-dotfiles
 API
+MCP
 JSON
-YAML
 SQL
 Docker
 
@@ -57,7 +54,6 @@ Docker
 # --- the names that actually come out wrong: last on purpose ---
 Grafizum
 MatrixZockt
-Codebuff
 Freebuff
 Claude
 ChatGPT

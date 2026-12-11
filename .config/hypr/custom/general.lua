@@ -343,6 +343,39 @@ hl.config({
             -- application, which is the only behaviour a drag can have
             -- consistently. Clickfinger stays: that is the two-finger press
             -- used for the edge resize, and it is unrelated to release timing.
+            -- ── Tap gestures stay ON. The phantom clicks are NOT taps. ───
+            --
+            -- REPORTED: "something is definitely using my cursor all the
+            -- time, it's being clicked with selected etc" -- clicks and text
+            -- selections appearing with nothing on the pad.
+            --
+            -- Turning these two off was tried on 2026-12-09 and reverted the
+            -- same day, because it does not stop the clicks: they are not
+            -- taps. They arrive from the kernel as real BTN_LEFT
+            -- press/release pairs on the pad's own node. Measured off
+            -- /dev/input/event16: 26 contacts and 3 clicks in 30 s, and in a
+            -- 45 s window 15 whole seconds carried contacts while ZERO
+            -- keystrokes were typed -- nobody typing, nobody touching. A tap
+            -- setting has nothing to suppress there; libinput is handed a
+            -- button, not a gesture.
+            --
+            -- WHY NO OPTION IN THIS FILE CAN FIX IT. The pad's HID report
+            -- descriptor -- read straight out of
+            -- /sys/bus/hid/devices/0018:06CB:CF0F.0005/report_descriptor --
+            -- gives each finger exactly five fields: Confidence, Tip Switch,
+            -- Contact ID, X and Y. There is no pressure usage and no width or
+            -- height usage anywhere in those 680 bytes, which is why the
+            -- kernel exposes no ABS_PRESSURE, no ABS_MT_PRESSURE and no
+            -- ABS_MT_TOUCH_MAJOR. libinput's palm rejection, its pressure
+            -- threshold and its size threshold all key off exactly those
+            -- axes, so on this pad a real finger and electrical noise are
+            -- byte-for-byte identical. That is why nothing here ever helped.
+            --
+            -- The fix belongs in libinput's device quirks, not in the
+            -- compositor config: /etc/libinput/local-overrides.quirks with
+            -- ModelTouchpadPhantomClicks, which drops button events that
+            -- arrive with no finger down. These two stay ON because tapping
+            -- is how this desktop is used.
             tap_to_click = true,
             tap_and_drag = true,
             drag_lock = false,
@@ -547,6 +580,42 @@ local function moveWindowToNeighbour(step)
     hl.dispatch(hl.dsp.window.move({ workspace = target, follow = true }))
     hl.dispatch(hl.dsp.global("quickshell:searchToggleReleaseInterrupt"))
 end
+
+-- ═══ Four fingers sideways: the NATIVE live swipe, restored (2026-11-26) ═══
+--
+-- The desktop follows the fingers again. A discrete binding was tried here
+-- first -- one commit per swipe, no live drag -- and it removed the stutter by
+-- removing the motion, which is not what "snappy and clear" meant: the report
+-- was "the desktops are not moving with the 4 fingers ... instead teleporting".
+--
+-- The lag that started all of this was never the live drag on its own. It was
+-- two things on the same path, and the other one is fixed now:
+--
+--   * the SHELL forked `hyprctl monitors`, `workspaces`, `activewindow` and a
+--     full client-list read on every gesture PROGRESS frame (services/
+--     HyprlandData.qml treated each one as a state change). A keybind emits a
+--     handful of events; a drag emits them continuously. Per-switch client
+--     reads went 3.3 -> ~1.6 and the parse 27.5 ms -> ~7 ms once gesture frames
+--     stopped counting as workspace changes.
+--   * the compositor composites two complete desktops per frame while the
+--     fingers are down -- that is what a live drag IS. Blur is already off for
+--     every window (hyprland/rules.lua), so there is no per-frame blur pass
+--     left to cut; what remains is the honest cost of showing both.
+--
+-- It also GLIDES on release now instead of snapping. With the `workspaces`
+-- animation disabled the drag followed the fingers and then teleported the
+-- remaining distance in one frame at the end; the short `desksettle` slide
+-- below finishes the trip the hand started.
+--
+-- The tuning lives in hyprland/general.lua: 240 px / 0.05 / 2 -- a normal-length
+-- gesture commits instead of dragging a third of the screen and sliding back,
+-- 0.05 keeps a deliberate tiny drag from committing, and 2 lets an ordinary
+-- flick finish the switch.
+--
+-- DO NOT re-add a `fingers = 4, direction = "left"/"right"` binding here: the
+-- generic `horizontal` bind shadows it -- Hyprland matches the generic gesture
+-- first ("previous HORIZONTAL shadows new LEFT") -- so the directional pair
+-- never fires and the swipe silently goes back to the live drag anyway.
 
 -- ═══ Three fingers down: pop the now bar's island out ══════════════════
 --
@@ -2353,10 +2422,10 @@ hl.gesture({
 -- the shell answers a dead edge the way it answers a real switch, by
 -- flashing the desktop pill at the bottom of the screen, and nothing on
 -- screen moves. That decision is the shell's because it is the only thing
--- that sees both the gesture and the workspace list -- a second
--- fingers=4 horizontal binding here would be shadowed by the base config's
--- own workspace swipe (the FIRST binding for a direction wins), which is
--- why this block was never a gesture to begin with.
+-- that sees both the gesture and the workspace list -- and it was never a
+-- gesture here. (It still is not: the base config's generic four-finger
+-- workspace swipe is gone as of 2026-11-26 and the plain left/right pair far
+-- above is the only thing bound to four fingers sideways.)
 
 -- ═══ The three-finger refusal: the window itself says "no" ═══════════════
 --
@@ -2972,6 +3041,13 @@ function isTrayAppCls(cls)
         return nil
     end)
     if not (ok and payload) then return false end
+    -- The bulk switch (settings: "All apps minimize to the tray") -- asked for
+    -- 2026-11-29. It is the same opt-in for every class, and it has to be read
+    -- here too or the page would show every app ticked while this gesture kept
+    -- closing them. Read as a literal `true`, like the per-app map: anything
+    -- else (absent, false, unreadable) falls through to the map, and then to
+    -- CLOSING.
+    if payload:match('"closeToTrayAll"%s*:%s*true') then return true end
     local object = payload:match('"closeToTray"%s*:%s*({[^}]*})')
     if not object then return false end
     local escaped = cls:gsub("([^%w])", "%%%1")
@@ -3030,6 +3106,27 @@ function smartClose(addr)
     -- liveRegistry is window-backed), and the icon's click runs
     -- TrayApps.toggle -> show(), which moves the window back and attaches it.
     hl.dispatch(hl.dsp.focus({ window = w }))
+    -- ── Never park a FULLSCREEN or FLOATING window ────────────────────────
+    -- The vault can be revealed (activating a window parked there opens the
+    -- whole workspace), and a fullscreen window in it is a borderless app
+    -- covering everything -- the "it opens up completely as fullscreen and
+    -- stays that way" report. So the invariant is: a window goes into the
+    -- vault looking like the window it is.
+    --
+    -- Unset FULLSCREEN first, with the mode it actually has (1 = maximized,
+    -- 2 = fullscreen on this build; unsetting the wrong one stacks the two
+    -- states), then un-float. Both dispatchers are focus-scoped, and the
+    -- focus above is the window being parked. The unset and the move below
+    -- are applied in the same dispatch burst, so no intermediate tiled frame
+    -- is ever shown on screen.
+    local fs = tonumber(w.fullscreen) or 0
+    if fs ~= 0 then
+        hl.dispatch(hl.dsp.window.fullscreen({
+            mode = (fs == 1) and "maximized" or "fullscreen", action = "unset" }))
+    end
+    if w.floating then
+        hl.dispatch(hl.dsp.window.float({ action = "unset" }))
+    end
     hl.dispatch(hl.dsp.window.move({ workspace = "special:tray", follow = false }))
     return true
 end
@@ -3716,6 +3813,35 @@ local function windowUnderCursor()
     return best
 end
 
+-- ── How far the fingers must travel before the window follows ───────────
+-- The delay exists so palm/grip noise under libinput's gesture detection does
+-- not drag a window, and it is expressed as a share of the SCREEN -- but the
+-- units have to match the thing it is compared against.
+--
+-- THEY DID NOT (fixed 2026-12-01). A gesture's `delta` arrives in LOGICAL
+-- pixels while `screenH` is the frame buffer's (1600 on this panel), so a 6%
+-- dead zone meant 96 LOGICAL px, i.e. 9% of the visible screen instead of the
+-- 6% intended. Measured on a real swipe in the trace: `start` carried
+-- delta.y=16.1, the gesture finished at dy=270, and the window had actually
+-- travelled 241 of the 1067 a logical screen is tall -- deltas and window
+-- offsets are the same units, so only the 6% was wrong. The report that
+-- follows from it is exact: "the swipe down sometimes does not start to move
+-- the app until I retry" -- a normal push spends its first ~100 px of travel
+-- doing nothing, and a slightly shorter one springs back having done nothing
+-- at all.
+--
+-- AND, with the pad's own contacts there, it can do better than a fixed 6%:
+-- four REAL fingers is the one signal this pad gives that the motion cannot be
+-- palm noise (`fourFingersConfirmed`, the same reading the phantom guard uses),
+-- so a confirmed push starts following almost immediately. Noise cannot
+-- confirm four contacts, so the conservative distance stays for everything
+-- else. `d.confirmed` is re-read during the gesture, so this is live.
+local function closeDragDead(d)
+    local h = d.logicalH or d.screenH or 900
+    local share = d.confirmed and 0.02 or 0.06
+    return h * share
+end
+
 hl.gesture({
     fingers = 4,
     direction = "down",
@@ -3932,11 +4058,21 @@ hl.gesture({
             -- contacts and was thrown away as a phantom.
             local pn = padFingersFresh()
             if pn and pn > (d.padMax or 0) then d.padMax = pn end
-            -- Second chance at the pad confirmation, while the swipe is still
-            -- shorter than the dead travel below (so nothing has moved yet and
-            -- this is still "the start"): the shell reads the contacts off
-            -- evdev and can be a few milliseconds behind the compositor.
-            if not d.confirmed and d.dy < d.screenH * 0.03 then
+            -- The pad confirmation is re-read for EVERY frame until four real
+            -- contacts are seen (2026-12-01).
+            --
+            -- It used to give up after 3% of travel, and that is why the dead
+            -- zone felt arbitrary: the shell reads the contacts off evdev and
+            -- is routinely a frame or two behind the compositor, so a genuine
+            -- push whose reading landed at 4% was never confirmed -- and the
+            -- dead travel stayed at the noise-floor 6% for a gesture that was
+            -- never noise. A real swipe in the trace shows exactly that:
+            -- `pad44=false` at start while `padn=4` by the end.
+            --
+            -- This is the same file padFingersFresh() reads on the line above,
+            -- so the cost is one extra open on frames that are already opening
+            -- it, and only while the fingers are down.
+            if not d.confirmed then
                 d.confirmed = fourFingersConfirmed()
             end
             -- ── Nothing moves until the gesture is deliberate ────────────────
@@ -3951,7 +4087,7 @@ hl.gesture({
             -- not follow, because a gesture that never becomes deliberate is
             -- noise and has to look like nothing happened. A real drag simply
             -- starts a few pixels later, where the fingers already are.
-            if d.dy < d.screenH * 0.06 then return end
+            if d.dy < closeDragDead(d) then return end
             -- ── The fullscreen detach, at the moment the drag is real ─────────
             -- See the branch in start() for the history. A fullscreen window
             -- cannot be translated -- the compositor owns its rect -- so to
@@ -3969,6 +4105,22 @@ hl.gesture({
             if d.wasFullscreen and not d.detached then
                 d.detached = true
                 local w = findWindow(d.addr)
+                if w and isTrayAppMainWindow(w) then
+                    -- A tray app that is about to be PARKED keeps its
+                    -- fullscreen. Detaching it here is what reads as the app
+                    -- "opening up" (un-fullscreen, float, resize) a moment
+                    -- before it disappears into the tray -- on every dismissal
+                    -- of a fullscreen tray app. Nothing needs to follow the
+                    -- fingers either, because the commit puts the window
+                    -- away: smartClose() un-fullscreens it in the SAME
+                    -- dispatch burst as the park, so the vault never holds a
+                    -- fullscreen window and no intermediate frame is shown
+                    -- (batched dispatches apply together, measured).
+                    d.follow = false
+                    tracef("4f-down: tray app %s stays fullscreen (park on commit)",
+                        tostring(w.class or "?"))
+                    return
+                end
                 if w then
                     local at, sz = w.at or {}, w.size or {}
                     -- 1 = maximized, 2 = fullscreen on this build; unsetting the
@@ -3999,6 +4151,12 @@ hl.gesture({
             -- the fingers and the window: after this the two are 1:1 again.
             if d.follow and not d.armed then
                 d.armed = true
+                -- The dead zone that was actually used, and why: this is the
+                -- number to read when "the swipe does not start to move" comes
+                -- back, and `confirmed` says whether the pad's four real
+                -- contacts were seen in time to shorten it.
+                tracef("4f-down arm: dead=%.0f confirmed=%s dy=%.0f",
+                    closeDragDead(d), tostring(d.confirmed), tonumber(d.dy) or 0)
                 hl.dispatch(hl.dsp.window.move({ x = 0, y = d.dy, relative = true }))
                 return
             end
@@ -4139,12 +4297,12 @@ hl.gesture({
                 --     there is no catch-up dispatch on this path to absorb it,
                 --     so it is subtracted here: the distance that counts is the
                 --     one past the point where the gesture became deliberate.
-                local ratio = 1
-                if d.screenH and d.screenH > 0 and d.logicalH then
-                    ratio = d.logicalH / d.screenH
-                end
-                local dead = (d.screenH or 0) * 0.06
-                moved = math.max(0, (tonumber(d.dy) or 0) - dead) * ratio
+                -- `dy` and this rule are the SAME units (logical px) -- the
+                -- ratio conversion that used to stand here shrank the travel
+                -- by the display scale a second time, so a fullscreen tray app
+                -- (which never arms, see the park path) needed ~450 px of push
+                -- to commit instead of the ~235 the rule asks for.
+                moved = math.max(0, (tonumber(d.dy) or 0) - closeDragDead(d))
             end
             -- No speed term. See the note above: distance alone decides, and
             -- the phantom swipes this pad emits cannot reach a quarter of the
@@ -4821,21 +4979,33 @@ hl.curve("desksettle", {
     type = "bezier",
     points = {{0.16, 1.05}, {0.30, 1.0}}
 })
+
+-- ON, and SHORT (2026-11-26, third pass: "the desktops are ... teleporting").
+--
+-- The four-finger swipe is the native live drag again (hyprland/general.lua),
+-- so this leaf is what carries the gesture over the line when the fingers
+-- lift: the drag has already moved the desktops most of the way, and this
+-- finishes the remaining distance instead of snapping it in one frame.
+--
+-- It is deliberately not the old 360 ms slide: speed 9 against
+-- `desksettle` is a ~120 ms settle with the same tiny overshoot, short enough
+-- that the motion reads as the hand's own momentum rather than as an
+-- animation the desktop performs after you let go. `fadeSwitch` stays off
+-- below -- a full-screen dim is exactly the kind of per-frame alpha pass this
+-- machine cannot spare.
 hl.animation({
     leaf = "workspaces",
     enabled = true,
-    speed = 3.6,
-    bezier = "desksettle",
-    style = "slide"
+    speed = 9,
+    bezier = "desksettle"
 })
 
--- During the whip the outgoing desktop dims and the incoming one brightens,
--- which separates the two decks instead of both being fully lit mid-slide.
+-- The dim that used to separate the two decks mid-slide. With no slide left
+-- to separate it has nothing to do, and as a full-screen alpha pass it was
+-- the one part of the transition that composited the whole panel per frame.
 hl.animation({
     leaf = "fadeSwitch",
-    enabled = true,
-    speed = 2.5,
-    bezier = "standardDecel"
+    enabled = false
 })
 
 -- The special-workspace overlay (the dropdown deck) plays the same whip,
@@ -5155,9 +5325,44 @@ hl.config({
 --     to go and look at the newcomer ends the matter immediately;
 --   * it gives up after two tries (~1.1s) and never re-arms, so a deliberate
 --     SUPER+F inside that second costs at most one extra press.
+-- ── ...EXCEPT when the arrival is one a click asked for ────────────────
+--
+-- The card and the restore above are the answer to a PASSIVE arrival. A
+-- notification click is the opposite: the user has already named the app, so
+-- services/Notifications.qml un-fullscreens the covering window itself and
+-- focuses/launches the sender. This hook would cover it again ~1s later, which
+-- is why the shell leaves a marker just before it acts:
+--
+--   $XDG_RUNTIME_DIR/ii-notify-reveal.json   {"ts": <unix-seconds>}
+--
+-- Fresh (within the window below) = "the next arrival is a reveal, do not
+-- restore". The shell removes it once its own reveal has run -- or when its
+-- 15-second wait expires -- so it can never excuse a later, unrelated arrival.
+-- Read, never deleted here: a launch that maps several windows (an Electron
+-- splash and then the real one) must not have its second window covered, and
+-- the shell is the one that knows when the reveal is done.
+local NOTIFY_REVEAL_PATH = (os.getenv("XDG_RUNTIME_DIR") or "/tmp")
+    .. "/ii-notify-reveal.json"
+local NOTIFY_REVEAL_WINDOW = 15
+
+local function notificationRevealFresh()
+    local fh = io.open(NOTIFY_REVEAL_PATH, "r")
+    if not fh then return false end
+    local body = fh:read("*a") or ""
+    fh:close()
+    local ts = tonumber(body:match('"ts"%s*:%s*(%d+)'))
+    if not ts then return false end
+    return (os.time() - ts) <= NOTIFY_REVEAL_WINDOW
+end
+
 hl.on("window.open", function(w)
     local newcomer = w.address
     if newcomer == nil then return end
+    if notificationRevealFresh() then
+        tracef("fullscreen: %s arrived for a notification reveal, incumbent left alone",
+            tostring(w.class))
+        return
+    end
     pcall(function()
         local act = hl.get_active_workspace()
         if not act then return end
@@ -5908,6 +6113,27 @@ end)
 -- here is an app measured to arrive floating with a broken geometry.
 local SELF_FLOATING = {
     ["discord"] = true,
+    -- Claude Desktop, for the same reason and by the same measurement.
+    --
+    -- Reported 2026-11-25: "claude doesn't open attached but cut off" --
+    -- opening it from the SUPER launcher left part of the window outside the
+    -- screen. Electron restores its OWN window geometry after the map, in
+    -- device-independent pixels, and XWayland on this desk runs at the panel's
+    -- native pixels (xwayland:force_zero_scaling = true), so a remembered
+    -- 1696x1011 DIP window comes back as ~2544x1516 device pixels -- bigger
+    -- than the whole 1706x1066 work area, and a floating window is not shrunk
+    -- to a tile. That is the same shape as Discord's report above, so it gets
+    -- the same answer.
+    --
+    -- MEASURED on this machine before adding it: a Claude window put into
+    -- exactly that state (float at [159,-214] 1282x1427) stayed there through
+    -- pass after pass of this sweep, and only a four-finger-up gesture ever
+    -- attached it -- "10:35:00 attach-gesture: attaching com.anthropic.Claude"
+    -- in the trace, twice, with no sweep line in between. The launcher-pid
+    -- path does not cover it: that memory is 45 seconds long, which is right
+    -- for a cold start but says nothing about a window the app raises later
+    -- (a restored session, a "New window"). A class entry does not expire.
+    ["com.anthropic.Claude"] = true,
 }
 
 -- ═══ Launched from the shell's launcher? Then it ATTACHES. ═════════════
@@ -6122,6 +6348,311 @@ local function settleStaleFullscreen(addr)
         tostring(w.class), tostring(w.title))
 end
 
+-- ── A MOVE-IN beside a fullscreen app is the one thing that attaches it ──
+--
+-- REQUESTED: "when swiping desktops the fullscreen goes attached, i want it to
+-- stay fullscreen and only attach if i moved another app into that desktop."
+--
+-- So the trigger is neither ARRIVAL at a desktop (the earlier hook that did
+-- this was wrong and is gone -- see the section further down) nor a window
+-- OPENING on it: the newcomer-card rule above already covers the second case,
+-- deliberately leaving the incumbent fullscreen and just naming the arrival on
+-- screen. Moving a window IN is a different act -- it is the user saying "this
+-- belongs here too" -- and that is when the layout has to become visible.
+--
+-- Telling the two apart needs no event taxonomy: a window that was on ANOTHER
+-- desktop in the previous pass has been moved here; a window that was nowhere
+-- has just opened. One address->desktop map per pass answers it, and it does
+-- so for every route that can move a window: a field-swipe swap, a drag to the
+-- desktop indicator, SUPER+SHIFT+<number>, a script.
+--
+-- Dialogs are not "another app" (isDialogClass, the same list the layout
+-- uses): a save prompt or a portal chooser lands on top of a fullscreen window
+-- all the time and must not collapse it. Special workspaces are excluded on
+-- the way in AND out, so restoring a parked window from the tray vault is not
+-- read as a move-in.
+--
+-- The first pass is adopted without a verdict: at login every window is new to
+-- this map, and a restored fullscreen app beside two restored windows must not
+-- be demoted during startup.
+local placeSeen = nil
+
+local function demoteFullscreenForMovedIn(allWins)
+    local place, fullscreenOn = {}, {}
+    for _, w in ipairs(allWins) do
+        local id = w.workspace and w.workspace.id
+        local addr = w.address
+        if id and id > 0 and addr and w.mapped ~= false
+            and not isDialogClass(w.class or w.initialClass) then
+            place[addr] = id
+            local fs = tonumber(w.fullscreen) or 0
+            local fsClient = tonumber(w.fullscreenClient) or 0
+            if fs == 2 or fsClient ~= 0 then
+                fullscreenOn[id] = fullscreenOn[id] or w
+            end
+        end
+    end
+    if placeSeen then
+        -- One desktop per pass is enough: the map is about to be replaced, so
+        -- a second hit would be detected again on the next pass anyway. The
+        -- flag replaces a `return`, which would skip the assignment below and
+        -- leave a STALE map that keeps reporting the same move forever.
+        local acted = false
+        for id, win in pairs(fullscreenOn) do
+            for addr, here in pairs(place) do
+                local was = placeSeen[addr]
+                if not acted and here == id and addr ~= win.address
+                    and was and was ~= id then
+                    -- TWO shapes of fullscreen, and each goes back its own way.
+                    -- A SUPER+F / swipe-up COVER is this desktop's own state
+                    -- -- it is what most of this desk's fullscreen actually
+                    -- is -- and cover.exit() is the door the module owns:
+                    -- one dispatch, landing the window in the tile it left.
+                    -- Anything else (an app's own F11/fullscreen) is the
+                    -- compositor + client pair, which demoteFullscreen clears.
+                    -- Skipping covers here would have been the easy mistake:
+                    -- the windows this rule exists FOR are almost all covers.
+                    if cover and cover.owns and cover.owns(win) then
+                        cover.exit(win)
+                        tracef("desktop %s: a window was moved in beside the covered app "
+                            .. "-> attached %s", tostring(id), tostring(win.address))
+                    else
+                        demoteFullscreen(win.address)
+                        tracef("desktop %s: a window was moved in beside the fullscreen app "
+                            .. "-> attached %s", tostring(id), tostring(win.address))
+                    end
+                    acted = true
+                    break
+                end
+            end
+        end
+    end
+    placeSeen = place
+end
+
+-- ═══ A covering window keeps its screen while an app opens behind it ════
+-- REQUESTED (2026-12-07): "make sure that opening apps from commands doesnt
+-- minimize the fullscreen".
+--
+-- The rule above (the window.open hook, "And a restore") is the right rule on
+-- the wrong trigger. It puts the incumbent back 380ms and ~1s after an
+-- arrival, which is enough for a fast app -- but it only ever runs if this
+-- build FIRES window.open for the arriving window, and it is measured blind
+-- for some of them (the launcher sweep's own note says exactly that about a
+-- cold `discord`: "not the hook, not the fullscreen-demote hook above,
+-- nothing"). Reproduced 2026-12-07 with `code`: a fullscreen kitty held its
+-- screen for eight seconds while VSCode started, then went fs=2 -> fs=0 on the
+-- frame VSCode's window mapped, and STAYED out -- the hook never ran, so
+-- nothing put it back. That is the report: an app opened from a COMMAND
+-- (a terminal line, `exec`, an app's own spawn) leaves the fullscreen app
+-- attached instead of leaving it alone.
+--
+-- So the same contract moves onto the sweep, which is the trigger this file
+-- already trusts for arrivals ("THE TRIGGER IS A SWEEP, NOT THE EVENT"). One
+-- pass a second, and the memory it needs is tiny: what each window's
+-- fullscreen looked like last pass, and when a window last ARRIVED on each
+-- desktop.
+--
+-- A demote is only repaired when an arrival EXPLAINS it -- a window mapped on
+-- that desktop within the last couple of seconds -- so nothing here fights a
+-- deliberate exit. SUPER+F, an app's own F11, the swipe, the tray park and the
+-- notification reveal all happen with no arrival behind them and are left
+-- exactly as they are.
+--
+-- Two arrivals are excluded on purpose, because the user asked for those and
+-- machinery above already stepped the cover aside for them:
+--   * a launcher launch (open.sh's registry) -- that is the SUPER menu, whose
+--     stepAsideFullscreen is the behaviour it is supposed to have;
+--   * a launch from a SUPER app chord, which marks the window it demoted in
+--     `deliberateDemote` below (custom/keybinds.lua, stepAsideFullscreen).
+-- A window MOVED onto the desktop (demoteFullscreenForMovedIn, above) is not
+-- an arrival either -- it was already mapped -- so that rule is untouched.
+--
+-- The restore uses the shape the window HAD, not "fullscreen": unsetting the
+-- wrong mode stacks the two states (see demoteFullscreen), and a cover that
+-- came back as an app fullscreen would tell the app it is fullscreen when it
+-- never asked to be.
+
+-- Global on purpose: custom/keybinds.lua loads AFTER this file and marks the
+-- covering window its SUPER app chords demote, so the sweep can tell "the
+-- user asked for this one" from "a window arrived and took the screen".
+deliberateDemote = deliberateDemote or {}
+
+local coverMemory = {}   -- addr -> { mode, client, ws, at } while it covers
+local lastArrival = {}   -- ws id -> unix time of the last uninvited arrival
+local knownAddrs = {}    -- the previous pass's address set
+
+local function restoreCover(w, was)
+    if not w or not w.address then return end
+    if not focusAddr(w.address) then return end
+    if was.mode == 1 then
+        hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "set" }))
+    elseif (was.client or 0) ~= 0 then
+        hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set" }))
+    else
+        -- This desktop's cover: the compositor's own expanded state with the
+        -- client never told, which is exactly the door cover.enter goes in by.
+        hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 2, client = 0, action = "set" }))
+    end
+end
+
+-- ── The same repair, on the event that actually exists ─────────────────
+-- The sweep above is the safety net (it also covers the case where a demote
+-- lands with no event at all), but it costs up to a second -- and a second of
+-- desktop showing through a fullscreen app IS the report. This build does have
+-- `window.fullscreen` (listed by hl.on), so the demote itself is the trigger
+-- and the repair can land one frame later.
+--
+-- "Explained" is decided here rather than read from the sweep, because the
+-- sweep has not run yet: a window on this desktop that the last pass had not
+-- seen is an arrival in progress, and the launcher registry still answers
+-- whether it was the SUPER menu's own (which must NOT be repaired -- that
+-- demote is the point of the press). The window being repaired is excluded
+-- from that scan: an app that ARRIVES fullscreen is demoted on purpose by the
+-- rule above, and that demote is not an arrival pushing a cover off the
+-- screen.
+local function arrivalOnDesktop(wsId, ignoreAddr)
+    local ok, pids = pcall(recentLauncherPids)
+    if not ok then pids = nil end
+    for _, x in ipairs(hl.get_windows() or {}) do
+        local addr = x.address
+        local ws = x.workspace
+        if addr and ws and ws.id == wsId and addr ~= ignoreAddr
+            and not knownAddrs[addr] and x.mapped ~= false
+            and not isDialogClass(x.class or x.initialClass)
+            and not launchedByLauncher(x, pids) then
+            return x
+        end
+    end
+    return nil
+end
+
+local function repairCover(addr, was)
+    if not was then return end
+    -- Not the user's decision, and not this config's own launch demotes.
+    if deliberateDemote[addr] and (os.time() - deliberateDemote[addr]) <= 5 then return end
+    if notificationRevealFresh() then return end
+    -- Only on the desktop the window is on, and only while it IS the focused
+    -- one: the restore focuses the window first, and focusing a window on
+    -- another desktop would yank the view there.
+    local act = hl.get_active_workspace()
+    if not act or act.id ~= was.ws then return end
+    local live = findWindow(addr)
+    if not live or not live.workspace or live.workspace.id ~= was.ws then return end
+    if (tonumber(live.fullscreen) or 0) ~= 0 or (tonumber(live.fullscreenClient) or 0) ~= 0 then return end
+    restoreCover(live, was)
+    tracef("cover: repaired %s (%s) one frame after it lost the screen",
+        tostring(live.class), tostring(addr))
+end
+
+-- ── The same repair, triggered by the demote itself ────────────────────
+-- The sweep is the safety net (it also catches a demote that fires no event
+-- at all), but it costs up to a second, and a second of desktop showing
+-- through a fullscreen app IS the report. `window.fullscreen` fires on the
+-- demote, so the cover comes back on the next frame instead.
+--
+-- Strict on purpose. Only a cover this file REMEMBERED, only on the desktop
+-- that cover is on, and only when a window the last sweep had not seen is on
+-- that desktop RIGHT NOW -- i.e. an arrival whose demote is happening under
+-- our feet. If the sweep already adopted the arrival, nothing here matches and
+-- the sweep's own rule (lastArrival) decides; that is the net, not this.
+-- SUPER+F, an app's own F11, the tray park and the notification reveal are all
+-- exits with no arrival behind them, so they are never undone here.
+local repairAt = { 40, 160, 420 }
+
+local function repairEventDemote(addr)
+    if not addr then return end
+    local was = coverMemory[addr]
+    if not was then return end
+    if deliberateDemote[addr] and (os.time() - deliberateDemote[addr]) <= 5 then return end
+    if notificationRevealFresh() then return end
+    local act = hl.get_active_workspace()
+    if not act or act.id ~= was.ws then return end
+    if not arrivalOnDesktop(was.ws, addr) then return end
+    -- Forgotten before the timers run: this is a repair, not a lock. A second
+    -- demote needs a second arrival to explain it, so the user's SUPER+F wins.
+    coverMemory[addr] = nil
+    -- Dispatchers are queued, so a read in the same tick still shows the old
+    -- state. Three goes: the first that lands after the demote sticks, the
+    -- later ones find the window fullscreen again and do nothing.
+    for _, ms in ipairs(repairAt) do
+        hl.timer(function() repairCover(addr, was) end, { timeout = ms, type = "oneshot" })
+    end
+end
+
+local function keepCovers(allWins, pids)
+    local now = os.time()
+    local act = hl.get_active_workspace()
+    local activeId = act and act.id or -1
+    local current = {}
+
+    -- 1. Arrivals first. A window this pass has not seen before is one that
+    --    has just mapped; a launcher launch is not counted, because that is a
+    --    launch the user asked for by name (the SUPER menu) and it already got
+    --    its own step-aside. Dialogs are skipped: a portal chooser landing on
+    --    a fullscreen app must not count as "something opened here".
+    for _, w in ipairs(allWins or {}) do
+        local addr = w.address
+        local ws = w.workspace
+        if addr and ws and (ws.id or 0) > 0 then
+            current[addr] = true
+            if not knownAddrs[addr] and w.mapped ~= false
+                and not isDialogClass(w.class or w.initialClass)
+                and not launchedByLauncher(w, pids) then
+                lastArrival[ws.id] = now
+            end
+        end
+    end
+
+    -- 2. Repair a cover an arrival pushed off the screen. Only on the ACTIVE
+    --    desktop: restoring means focusing the window, and focusing a window
+    --    on another desktop would yank the view there.
+    for _, w in ipairs(allWins or {}) do
+        local addr = w.address
+        local ws = w.workspace
+        if addr and ws and (ws.id or 0) > 0 and ws.id == activeId then
+            local fs = tonumber(w.fullscreen) or 0
+            local fc = tonumber(w.fullscreenClient) or 0
+            if fs ~= 0 or fc ~= 0 then
+                coverMemory[addr] = { mode = fs, client = fc, ws = ws.id, at = now }
+            else
+                local was = coverMemory[addr]
+                if was then
+                    local arrival = lastArrival[was.ws]
+                    local fresh = (now - (was.at or 0)) <= 3
+                    local explained = arrival ~= nil
+                        and (now - arrival) <= 2
+                        and arrival >= (was.at or 0) - 1
+                    local deliberate = deliberateDemote[addr] ~= nil
+                        and (now - deliberateDemote[addr]) <= 5
+                    if fresh and explained and not deliberate
+                        and not notificationRevealFresh() then
+                        restoreCover(w, was)
+                        tracef("cover: an arrival pushed %s (%s) off the screen -> restored",
+                            tostring(w.class), tostring(addr))
+                    end
+                    -- Forgotten either way: this is a repair, not a lock. A
+                    -- second demote needs a second arrival to explain it, so
+                    -- the user's next SUPER+F always wins.
+                    coverMemory[addr] = nil
+                end
+            end
+        end
+    end
+
+    -- 3. Prune, so nothing grows across a long session.
+    for addr in pairs(coverMemory) do
+        if not current[addr] then coverMemory[addr] = nil end
+    end
+    for addr, ts in pairs(deliberateDemote) do
+        if not current[addr] or (now - ts) > 60 then deliberateDemote[addr] = nil end
+    end
+    for id, ts in pairs(lastArrival) do
+        if (now - ts) > 60 then lastArrival[id] = nil end
+    end
+    knownAddrs = current
+end
+
 local function attachSweep()
     -- Read the registry ONCE per pass, not once per window: it is a file
     -- read, and doing it per window would be the only I/O in the sweep.
@@ -6133,6 +6664,14 @@ local function attachSweep()
         -- itself stops being protected here, on every pass.
         local allWins = hl.get_windows() or {}
         sweepFullscreenMarks(allWins)
+        -- A window MOVED onto a desktop that is holding a fullscreen app: the
+        -- fullscreen is hiding what the user brought in, so hand the layout
+        -- back. See the section above this function.
+        demoteFullscreenForMovedIn(allWins)
+        -- A window that opens behind a covering window must not take its
+        -- screen away. Runs after the move-in rule, which is a different
+        -- gesture and must never be undone by this repair.
+        keepCovers(allWins, pids)
         local seen = {}
         for _, win in ipairs(allWins) do
             local cls = win.class or win.initialClass
@@ -6483,9 +7022,28 @@ hl.on("window.fullscreen", function(win)
             clientFullscreen[addr] = true
             return
         end
+        -- A cover an arriving window just pushed off the screen: put it back
+        -- now, not on the next sweep. Everything else falls through to the
+        -- stale-half repair below, exactly as before.
+        repairEventDemote(addr)
         settleStaleFullscreen(addr)
     end, { timeout = 32, type = "oneshot" })
 end)
+
+-- ═══ Coming back to a desktop leaves its fullscreen window ALONE ════════
+--
+-- This used to sit here as a `workspace.active` hook that demoted the arriving
+-- desktop's fullscreen window, written for the earlier report "when switching
+-- a desktop make sure it goes from full screen back to attached". That is NOT
+-- what the desktop wants: swiping or SUPER+<number>-ing back to the app you
+-- left fullscreen must land on it fullscreen -- the switch is how you get back
+-- to that app, not a request to un-fullscreen it.
+--
+-- What replaced it is the other half of the same report, "only attach if i
+-- moved another app into that desktop": demoteFullscreenForMovedIn, in the
+-- sweep above. Arrival cannot answer that question -- the only fact at
+-- arrival is the desktop, which is true of every switch -- so it is answered
+-- from the window list instead, by noticing a window that changed desktops.
 
 -- ═══ A window opens on the desktop it was started from ═══════════════════
 --

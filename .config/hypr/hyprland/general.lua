@@ -24,6 +24,19 @@ hl.gesture({
     direction = "pinch",
     action = "fullscreen"
 })
+-- Four fingers sideways: the live workspace swipe, ON.
+--
+-- This is the gesture the desktop is supposed to have: the finger movement
+-- drags the desktops 1:1, in both directions, and the release finishes the
+-- trip. A discrete one-step binding was tried in custom/general.lua and it
+-- read as the desktops teleporting -- the motion was gone, not the lag -- so
+-- the built-in gesture is back and the cost is handled where it actually was:
+-- the shell no longer forks hyprctl on every progress frame of a gesture
+-- (services/HyprlandData.qml), and the release glide is a short `desksettle`
+-- animation rather than the old 360 ms slide or an instantaneous snap.
+--
+-- The `workspace_swipe_*` tuning below is what makes it commit early enough to
+-- feel like a switch rather than a drag-and-slide-back.
 hl.gesture({
     fingers = 4,
     direction = "horizontal",
@@ -47,9 +60,18 @@ hl.gesture({
 
 hl.config({
     gestures = {
-        workspace_swipe_distance = 500,
-        workspace_swipe_cancel_ratio = 0.2,
-        workspace_swipe_min_speed_to_force = 5,
+        -- Snappy commit (2026-11-26, requested: the swipe was lagging).
+        --
+        -- These were 500 / 0.2 / 5. 500 logical px on a 1707-px-wide desktop
+        -- is almost a third of the screen of travel before a swipe is allowed
+        -- to land, and 5 forced a fast throw on top of it -- so a normal
+        -- half-gesture dragged the desktops a long way and then slid back,
+        -- which is indistinguishable from "the swipe lagged and did nothing".
+        -- 240 px lands on a normal gesture, 0.05 keeps a deliberate tiny drag
+        -- from committing, and 2 lets an ordinary flick finish the switch.
+        workspace_swipe_distance = 240,
+        workspace_swipe_cancel_ratio = 0.05,
+        workspace_swipe_min_speed_to_force = 2,
         workspace_swipe_direction_lock = true,
         workspace_swipe_direction_lock_threshold = 10,
         -- Desktop creation from a plain swipe: ON.
@@ -168,7 +190,10 @@ hl.config({
             enabled = true,
             range = 20,
             offset = {0, 2},
-            render_power = 10,
+            -- Capped at the option's maximum (4): 10 was rejected outright and
+            -- took the whole config down with it ("value 10 is more than the
+            -- maximum of 4"). 4 is the sharpest shadow this build allows.
+            render_power = 4,
             color = "rgba(00000020)"
 
         },

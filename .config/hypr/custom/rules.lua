@@ -219,6 +219,31 @@ hl.layer_rule({ match = { namespace = "quickshell:files" }, blur = true })
 hl.layer_rule({ match = { namespace = "quickshell:files" }, ignore_alpha = 0 })
 hl.layer_rule({ match = { namespace = "quickshell:files" }, xray = false })
 
+-- ── The notification card is ABOVE both sidebars ─────────────────────────
+--
+-- Both sidebars are layer surfaces built on demand: their window lives in a
+-- `Loader` that is only active while the sidebar is open, so every time one
+-- opens it maps a NEW surface -- and Hyprland appends a new surface of a given
+-- level to the END of that level's list. The corner notification card is the
+-- opposite kind of surface: it is long-lived and maps whenever a notification
+-- arrives, so any sidebar opened after it landed on top of it.
+--
+-- Nothing looked broken, because the sidebars are translucent: the card stayed
+-- visible THROUGH the panel. But a sidebar's input region is its whole window,
+-- so every click in that rectangle went to the sidebar and the card could not
+-- be clicked, dismissed or acted on without closing the sidebar first. That is
+-- the report -- "it shows on top of the sidebar but I have to close the
+-- sidebar to interact with it" -- and it is a z-order race, not a drawing bug.
+--
+-- `order` is the compositor's own stacking number for layer surfaces within a
+-- level (default 0), applied instead of the map order, so one number here
+-- settles the race. It sorts ASCENDING, measured: +10 put the card at the very
+-- BOTTOM of the Overlay level (first in `hyprctl layers`) and -10 put it at the
+-- top, so the card needs a NEGATIVE order to sit above the default 0 of the
+-- bar, both sidebars, the edge reveals and the desktop indicator. The sidebars
+-- keep 0 and their order relative to each other.
+hl.layer_rule({ match = { namespace = "quickshell:notificationPopup" }, order = -10 })
+
 -- The SUPER-tap app search card gets the same frosting as the bar popups:
 -- translucent card + compositor blur, and xray OFF so the blur samples the
 -- applications behind it (the desktop stays sharp around the card -- the

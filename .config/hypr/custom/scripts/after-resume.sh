@@ -337,6 +337,40 @@ timeout 3 qs -c "${qsConfig:-ii}" ipc call lock focus >/dev/null 2>&1 || true
 # memory into a date and a number.
 record "       panel AFTER the restore:  $(dpms_now)"
 
+# 1b. WHAT DID THE CODEC GUARD SAY?
+#
+# THE FAILURE THIS REPORTS ON, 2026-12-10. The wake at 22:38 left the ALC298
+# silent on the HDA bus: every verb answered 0x0 (step 2b below logged
+# "value = 0x0" for every register at 22:39:35) and every mixer write came back
+# "Input/output error". Nothing noticed, because nothing asks the codec a
+# question -- so twelve minutes later `pipewire` blocked INSIDE THE KERNEL on
+# snd_hdac_bus_get_response, and from that moment it could not be killed (SIGKILL
+# left it in D state), the stack could not be restarted, and even `aplay -l`
+# hung. No sound until a reboot.
+#
+# THE RESET IS NOT DONE HERE. /dev/snd/hwC*D* is unreachable from the session and
+# the reset is a write to /sys/bus/pci, so it runs as ROOT from the sleep hook
+# (extras/lib/systemd/system-sleep/50-hda-codec-guard) -- the same split as the
+# speaker amp in 2b, and for the same reasons: no polkit rule, no password
+# prompt in the middle of a wake, and it happens whether or not a graphical
+# session is up. That hook sorts before 50-razer-speakers on purpose, because a
+# controller reset discards the amp registers that hook then re-writes.
+#
+# This step only puts the verdict in the resume record, because "did the machine
+# hear me" has to be answerable after the fact. Two refusals to trust:
+#   * a STALE file. The status lives on tmpfs and survives until reboot, so an
+#     entry older than this wake is not a report about this wake -- only the last
+#     two minutes count.
+#   * a MISSING file, which is the normal case on a machine without the hook (a
+#     shared repo must not turn a normal wake into a failure) and is silent.
+if [ -f /run/hda-codec-guard.status ]; then
+    guard_age=$(( $(date +%s) - $(stat -c %Y /run/hda-codec-guard.status 2>/dev/null || echo 0) ))
+    if [ "$guard_age" -ge 0 ] && [ "$guard_age" -lt 120 ]; then
+        guard_note="$(timeout 2 cat /run/hda-codec-guard.status 2>/dev/null || true)"
+        [ -n "$guard_note" ] && record "       codec:   $guard_note"
+    fi
+fi
+
 # 2. Remember the sink volume/mute BEFORE the amp service runs.
 #
 # Re-programming the codec also resets the hardware "Speaker" control to the

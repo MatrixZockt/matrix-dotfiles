@@ -50,13 +50,23 @@ hl.config({
 --    split mid-path, every fragment fails to resolve, Aquamarine reports
 --    "Found no gpus to use", and the compositor aborts into safe mode.
 --
--- To actually let the dGPU idle, the variable has to be in the environment
+-- To actually let the dGPU idle, a variable has to be in the environment
 -- BEFORE Hyprland is exec'd -- i.e. in the login environment
 -- (~/.config/environment.d/ or "systemctl --user import-environment"), not
--- in this file. That needs a logout/login to take effect. Until then the
--- the discrete GPU sits in P8 drawing a few watts because the compositor holds an
--- FD on it; the internal panel is already driven by the Intel iGPU, so this
--- costs idle power, not correctness.
+-- in this file. That needs a logout/login to take effect.
+--
+-- SO THE LOGIN ENVIRONMENT CARRIES IT, 2026-12-10: the SIBLING file
+-- ~/.config/environment.d/95-nvidia-sleep.conf pins EGL, Vulkan and GLX to
+-- the Intel iGPU for the whole session. That file is not in this repo (it is
+-- written per machine and environment.d also holds runtime-written files such
+-- as the theme toggle's), so it is not linked here -- read it for the
+-- measurements. The short version: EGL enumerates NVIDIA FIRST on this
+-- machine (`eglinfo -B`), so any consumer that does not name a vendor loads
+-- libEGL_nvidia.so and opens /dev/nvidia*; with the EGL vendor pinned to
+-- Mesa, LD_DEBUG shows libEGL_nvidia.so is not loaded at all, which is what
+-- lets RTD3 (already enabled via /etc/modprobe.d/60-nvidia-pm.conf) engage.
+-- AQ_DRM_DEVICES on its own was measured NOT to be enough -- see point 1
+-- above -- which is why the pin is on the GL stack and not just the DRM node.
 
 -- ── X11 (XWayland) app scale ──────────────────────────────────────────────
 --

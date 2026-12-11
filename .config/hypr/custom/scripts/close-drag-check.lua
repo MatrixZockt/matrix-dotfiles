@@ -169,10 +169,41 @@ local function fail(msg)
     print("  FAIL " .. msg)
 end
 
-local function play(travel, atY, follows)
+-- ── Four fingers really ARE on the pad, for every case ──────────────────
+-- The close-drag reads the shell's evdev tracker
+-- ($XDG_RUNTIME_DIR/ii-touchpad-fingers.json) and refuses to commit when a
+-- fresh reading contradicts the gesture: one contact is a PALM, the phantom
+-- that used to close a window every ~45s. That is correct in the compositor,
+-- but it made this check depend on where the user's hand happened to be: an
+-- idle tracker reports {"fingers":1} (measured 2026-12-01), so every
+-- committing case failed with nine assertions and PASSED on the next run once
+-- the pad was untouched. A test that changes its answer with the user's hand
+-- is not a test.
+--
+-- Every case here describes a real four-finger push, so the tracker is told
+-- exactly that: four contacts, gesture active, fresh. Written on each play()
+-- because the tracker republishes on its own 2s heartbeat while a run is
+-- going, and a stale reading (older than 3s) reads as "unknown" -- which is
+-- permissive, not a refusal, so either way a case is not blocked by noise.
+local function announcePad(fingers)
+    local dir = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
+    local f = io.open(dir .. "/ii-touchpad-fingers.json", "w")
+    if not f then return end -- a read-only runtime dir: cases still run
+    fingers = fingers or 4
+    f:write('{"fingers":' .. tostring(fingers)
+        .. ',"active":' .. (fingers >= 3 and "true" or "false")
+        .. ',"ts":' .. tostring(os.time()) .. '}')
+    f:close()
+end
+
+local function play(travel, atY, follows, pad)
     DISPATCHES = {}
     CLOSED = false
     TIMERS = {}
+    -- `pad` is how many REAL contacts the tracker reports: 4 by default (a
+    -- deliberate push, which starts following almost at once), 0 for the
+    -- palm/noise cases, whose premise is that the four fingers are NOT there.
+    announcePad(pad == nil and 4 or pad)
     down.action.start({ phase = "start", type = "swipe", fingers = 4,
                         direction = "DOWN", cancelled = false, delta = { x = 0, y = 0 } })
     local left = travel
@@ -202,19 +233,30 @@ local function check(label, fn)
     fn()
 end
 
--- The screen is 2560x1600 at 1.5, so the commit rule (a quarter of the LOGICAL
--- screen) is 235 logical px, and this pad's dead travel is 6% of 1600 = 96.
+-- The screen is 2560x1600 at 1.5, so the commit rule (0.22 of the LOGICAL
+-- screen) is 235 logical px, and the dead travel is 6% of the LOGICAL height
+-- (64, or 21 when four real contacts confirm the push). Deltas arrive in
+-- logical px -- see closeDragDead() in custom/general.lua -- so nothing here is
+-- converted by the display scale.
 local function report(list)
     if #list == 0 then print("   (no dispatches)") end
     for _, d in ipairs(list) do print("   " .. d) end
 end
 
--- 1. UNDER the dead travel (96px on this panel) a fullscreen window must not
---    be touched at all: this is the phantom/palm case, and converting a
---    fullscreen app on noise is what the 2026-10-24 report was about.
-check("swipe UNDER the dead travel on a FULLSCREEN window (60px)", function()
+-- 1. UNDER the dead travel a fullscreen window must not be touched at all:
+--    this is the phantom/palm case, and converting a fullscreen app on noise is
+--    what the 2026-10-24 report was about.
+--
+--    The pad is told "no four contacts" here on purpose. The dead travel is no
+--    longer one number (2026-12-01): a CONFIRMED four-finger push may start
+--    following after 2% of the screen, and only the unconfirmed/noise path
+--    keeps 6%. 60px is under 6% of the logical height (64) and over 2% (21), so
+--    this case is the one that pins the noise behaviour: with four real fingers
+--    down the same 60px push is allowed to move the window a little, which is
+--    the fix for "it does not start to move until I retry".
+check("swipe UNDER the dead travel on a FULLSCREEN window, pad says no four fingers (60px)", function()
     ACTIVE = win({ fullscreen = 2, floating = false })
-    local list = play(60)
+    local list = play(60, nil, nil, 0)
     report(list)
     for _, d in ipairs(list) do
         if d:find("fullscreen") then fail("fullscreen toggled: " .. d) end
@@ -224,6 +266,24 @@ check("swipe UNDER the dead travel on a FULLSCREEN window (60px)", function()
         if d:find("window.close") then fail("closed by a short swipe: " .. d) end
     end
     print("   dispatches: " .. #list .. " (must be 0)")
+end)
+
+-- 1b. A CONFIRMED push starts moving at once (2026-12-01). Reported: "the 4
+--     finger swipe down sometimes doesnt start to move the app downwards ...
+--     have to retry a few times". The dead travel used to be 6% of the FRAME
+--     BUFFER (1600 -> 96 px) while the deltas are logical, so a normal push
+--     spent its first ~100 px doing nothing. With four real contacts down it
+--     is 2% of the LOGICAL height (21 px), so 80 px of finger travel -- well
+--     under the old dead zone -- already moves the window.
+check("CONFIRMED 80px push on a TILED window moves it (was inside the dead zone)", function()
+    ACTIVE = win({ fullscreen = 0, floating = false })
+    local list = play(80)
+    report(list)
+    local moved = false
+    for _, d in ipairs(list) do
+        if d:find("window%.move") then moved = true end
+    end
+    if not moved then fail("a confirmed 80px push did not move the window at all") end
 end)
 
 -- 2. PAST the dead travel (but under the quarter) a fullscreen window must
@@ -335,6 +395,80 @@ check("LONG swipe on a TILED WhatsApp Desktop (600px)", function()
     if not parked then fail("tray app was not parked on special:tray") end
     if closed then fail("tray app was closed instead of parked") end
     if not unfloated then fail("tray app was not un-floated before the park") end
+end)
+
+-- 5b. A tray app that is FULLSCREEN must go straight into the tray (2026-12-01).
+--     Reported: swiping a fullscreen WisprFlow down made it "open up
+--     completely as fullscreen and stay that way" -- the fullscreen detach
+--     (un-fullscreen, float, resize, pin) ran on the way in, so the app spent a
+--     frame or two as a floating desktop window and, if the reveal then
+--     happened, the vault was showing a fullscreen window. Both halves are
+--     wrong for a window that is about to be PARKED: it must not be detach-
+--     ed, and it must not arrive in the vault fullscreen. So: no un-fullscreen
+--     / float / resize dance (nothing to follow the fingers with -- the commit
+--     puts the window away), one un-fullscreen in the SAME burst as the park,
+--     and never a close.
+check("LONG swipe on a FULLSCREEN WhatsApp Desktop (600px)", function()
+    ACTIVE = win({ fullscreen = 2, floating = false, class = "WhatsApp Desktop" })
+    local list = play(600)
+    report(list)
+    local parked, closed, unfloated, refull, detached = false, false, false, false, false
+    for _, d in ipairs(list) do
+        if d:find("special:tray") then parked = true end
+        if d:find("window%.close") then closed = true end
+        if d:find("window%.float") and d:find("unset") then unfloated = true end
+        if d:find("window%.fullscreen") and d:find("unset") then refull = true end
+        -- The detach dance, as opposed to the single park-time unset: it also
+        -- floats and resizes the window to pin its geometry.
+        if d:find("window%.float") and d:find("set") then detached = true end
+        if d:find("window%.resize") then detached = true end
+    end
+    if not parked then fail("fullscreen tray app was not parked on special:tray") end
+    if closed then fail("fullscreen tray app was closed instead of parked") end
+    if detached then fail("a fullscreen tray app was detached on the way into the tray") end
+    if not refull then fail("the parked tray app was left fullscreen (the vault would show it) ") end
+end)
+
+-- 5c. ...and the same app under the commit point must not be touched at all.
+--     The detach is what made it flash out of fullscreen during an ordinary
+--     (non-committing) push, which is the visible half of the report.
+check("SHORT swipe on a FULLSCREEN WhatsApp Desktop (160px)", function()
+    ACTIVE = win({ fullscreen = 2, floating = false, class = "WhatsApp Desktop" })
+    local list = play(160)
+    report(list)
+    for _, d in ipairs(list) do
+        if d:find("window%.") then
+            fail("a fullscreen tray app was touched by a short swipe: " .. d)
+        end
+        if d:find("special:tray") then
+            fail("a fullscreen tray app was parked by a short swipe")
+        end
+    end
+    -- Nothing queued may toggle it either: it was never detached, so there is
+    -- no fullscreen to give back.
+    flush()
+    for _, d in ipairs(DISPATCHES) do
+        if d:find("window%.fullscreen") then
+            fail("a short swipe toggled fullscreen: " .. d)
+        end
+    end
+end)
+
+-- 5d. A fullscreen tray app commits on an ORDINARY push (2026-12-01). This is
+--     the units bug as the user met it: the non-arming path (a tray app keeps
+--     its fullscreen, so nothing ever arms) converted the travel by the display
+--     scale a SECOND time and subtracted the frame-buffer-sized dead zone, so
+--     a 300px push scored (300-96)*0.667 = 136 against a 235 threshold and did
+--     nothing. It is one subtraction in one unit now: 300-21 = 279 > 235.
+check("300px push on a FULLSCREEN WhatsApp Desktop parks it", function()
+    ACTIVE = win({ fullscreen = 2, floating = false, class = "WhatsApp Desktop" })
+    local list = play(300)
+    report(list)
+    local parked = false
+    for _, d in ipairs(list) do
+        if d:find("special:tray") then parked = true end
+    end
+    if not parked then fail("a 300px push on a fullscreen tray app did not park it") end
 end)
 
 -- 6. The branch is opt-in and nothing else changed: a non-tray class closes.
@@ -478,6 +612,12 @@ check("LONG swipe with a STALE popup state file", function()
     if asked then fail("a stale popup file still stole the swipe") end
     if not closed then fail("a stale popup file stopped the window close") end
 end)
+
+-- Put the pad's contact count back to "nothing on it" rather than leaving
+-- the forged four-finger reading behind: the compositor takes the file as
+-- evidence about real contacts, and handing it four fingers that are not
+-- there would switch the phantom guard off until the tracker's next heartbeat.
+announcePad(0)
 
 print("")
 if FAILED == 0 then

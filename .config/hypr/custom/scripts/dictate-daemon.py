@@ -18,17 +18,40 @@ THE GESTURE, and why it is instant
     * SUPER goes down          -> recording starts IMMEDIATELY (audio from the
                                  very first syllable, no waiting to find out
                                  whether this is a hold).
-    * any other key or click   -> cancelled: recorder killed, no pill, no text.
-                                 The chord goes to the compositor untouched,
-                                 which is the whole point of watching below it.
+    * any other key, a CLICK on a mouse, a WHEEL, or a multi-finger
+      touch                    -> cancelled: recorder killed, no pill, no text.
+                                 The chord or gesture goes to the compositor
+                                 untouched, which is the whole point of
+                                 watching below it.
     * still held, alone, after ARM_MS -> ARMED: the island's pill appears and
                                  starts moving with the microphone.
+      ARM_MS is the fallback, not the only way in: a hold of any length arms
+      as soon as the microphone hears a voice (SPEECH_LEVEL), so pressing
+      SUPER and talking shows the pill immediately instead of half a beat
+      after the person has already decided it did nothing.
     * SUPER released while armed      -> stop, transcribe, type the words.
 
     So the latency that matters (the first word) is zero, and the decision that
     matters (is this a chord or is this speech) is made while the user is still
     opening their mouth. A chord pressed slowly -- hold SUPER, think, press Q --
     arms the pill and then cancels it the instant Q arrives, typing nothing.
+
+    POINTERS ARE WATCHED TOO, and that is not decoration. SUPER on this desktop
+    is also the modifier for things that press no key: a four-finger swipe to
+    the next desktop, a click on the bottom pill, a scroll over the bar, a
+    SUPER+drag. The first version read only keyboards, so those holds looked
+    exactly like "SUPER held alone" -- the swipe armed the pill and, on
+    release, transcribed whatever the microphone had heard and pasted it into
+    the    desktop the swipe had just landed on. Reported 2026-11-25. The mouse
+    and the touchpad are read now; a wheel, three or more fingers on the pad,
+    or a click on a real MOUSE cancels the hold.
+
+    A press on the PAD does not cancel, and that distinction is load-bearing:
+    the first version cancelled on any BTN_LEFT, and a palm or a thumb resting
+    on this laptop's clickpad fires exactly that in the middle of a sentence.
+    Four holds on 2026-11-25 died that way, ~3-5s in with the microphone meter
+    at 0.6 -- real speech, thrown away. The pad and its "Mouse" sibling node
+    are therefore told apart by device NAME and their clicks are ignored.
 
 STATE FOR THE SHELL
     $XDG_RUNTIME_DIR/ii-dictate/status.json -- {"state": "...", "level": 0..1}
@@ -46,6 +69,7 @@ existing dictate.sh for the whisper/typing half.
 """
 
 import array
+import errno
 import json
 import math
 import os
@@ -65,11 +89,51 @@ STATUS = os.path.join(STATE, "status.json")
 LOG = os.path.join(STATE, "daemon.log")
 DICTATE = os.path.join(HOME, ".config/hypr/custom/scripts/dictate.sh")
 
-# Long enough that no tap can arm it (measured taps here are 60-120ms), short
-# enough that the pill is there before the first sentence is over.
-ARM_MS = int(os.environ.get("II_DICTATE_ARM_MS", "300"))
+# Long enough that an ordinary SUPER press is not a dictation.
+#
+# This was 300ms, which measured SUPER taps here (60-120ms) cleared comfortably.
+# What it did not survive is what the key is actually used for: pressing SUPER
+# to open the search panel, or holding it while reaching for a chord, sits the
+# key down for 300-650ms. daemon.log on 2026-11-25 shows four arming events in
+# twelve seconds, every one of them a 0.47-0.64s press with no speech in it --
+# "every time I press the super button it transcribes".
+#
+# 700ms is above every measured tap and still short enough that the pill is on
+# screen before the first sentence is over. The RECORDING is not delayed by it
+# (see Recorder: capture starts on the press), so a longer threshold costs no
+# audio -- it only moves the moment the hold is believed to be speech.
+ARM_MS = int(os.environ.get("II_DICTATE_ARM_MS", "700"))
 # A hold shorter than this is not worth sending to whisper even if armed.
 MIN_RECORD_S = float(os.environ.get("II_DICTATE_MIN_S", "0.35"))
+
+# ── Is anybody actually talking? ────────────────────────────────────────────
+#
+# One number answers both questions this daemon has to get right on a hold:
+# "show me the pill" and "was that speech at all".
+#
+# Reported 2026-11-26: "i keep the super button pressed and it does nothing".
+# The daemon log of those attempts is five holds of 0.3-0.5 s, every one of them
+# carrying nothing but room tone, and every one ending in "cancelled by key 31"
+# -- the first letter of the complaint they started TYPING because the screen
+# had shown them nothing. The 700 ms arm gate was the whole reason: a hold is
+# recorded from the press, but the pill only appears when the gate opens, so
+# the first second of every attempt looked exactly like a dead shortcut.
+#
+# So the gate keeps its job (a SUPER tap, and SUPER held while reaching for the
+# launcher, stay silent) and gains a second way through: SHORT of 700 ms the
+# pill appears as soon as the microphone hears a voice. Talk and you see it;
+# say nothing and nothing flashes. Measured here: room tone reads 0.09-0.17 on
+# this meter, ordinary speech 0.55-0.66, and a key click or a palm is one block
+# of something in between -- which is why it takes a few blocks, not one.
+SPEECH_LEVEL = float(os.environ.get("II_DICTATE_SPEECH_LEVEL", "0.32"))
+# 50 ms blocks of the capture: ~150 ms of voice arms early, and a take needs
+# ~250 ms of it somewhere to be worth transcribing. The second number is the
+# answer to a different bug: 0.9 s of nothing but a key click was sent to
+# whisper, which (with its vocabulary prompt) answered "Higgsfield" and pasted
+# it into the middle of a sentence. A take with no sustained speech in it is
+# now dropped here, before a byte is sent.
+SPEECH_BLOCKS_ARM = int(os.environ.get("II_DICTATE_SPEECH_BLOCKS_ARM", "3"))
+MIN_VOICED_BLOCKS = int(os.environ.get("II_DICTATE_MIN_VOICED", "4"))
 
 # How long the capture keeps running after the key comes up.
 #
@@ -168,8 +232,13 @@ def resolve_source(name):
 
 SOURCE = resolve_source(MIC)
 MOUSE_BUTTONS = set(range(0x110, 0x118))   # BTN_LEFT .. BTN_TASK
-EV_SYN, EV_KEY, EV_REL = 0, 1, 2
+BTN_FIRST, BTN_LAST = 0x100, 0x15f        # BTN_MISC .. BTN_? -- the whole range
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 REL_WHEEL, REL_HWHEEL = 8, 6
+# Multitouch, on a touchpad: the slot being written, where a contact starts and
+# ends, and where it is. A contact that has a tracking id is a finger DOWN.
+ABS_MT_SLOT, ABS_MT_TRACKING_ID = 0x2f, 0x39
+TOUCH_BITS = {ABS_MT_SLOT, ABS_MT_TRACKING_ID, 0x35, 0x36}   # + POSITION_X/Y
 
 
 def wav_container(pcm, rate=16000):
@@ -222,53 +291,127 @@ def say(*parts):
 
 
 # ── device discovery ────────────────────────────────────────────────────────
-# /proc/bus/input/devices carries each device's KEY bitmap; the bit for a key
-# tells us whether this device can produce it at all. Only devices that can
-# produce SUPER are opened, which excludes touchpads and power buttons.
-def key_bitmaps():
-    found = []
+# /proc/bus/input/devices carries each device's KEY/ABS/REL bitmaps; a bit says
+# whether this device can produce that code at all. Both halves of "SUPER held
+# alone" are read from here: keyboards (for SUPER and chords) and pointers
+# (for clicks, wheels and swipes).
+def device_blocks():
     try:
         text = open("/proc/bus/input/devices").read()
     except OSError:
-        return found
+        return []
+    blocks = []
     for block in text.split("\n\n"):
-        hand = keys = name = None
+        info = {"hand": [], "keys": [], "abs": [], "rel": [], "name": ""}
         for line in block.splitlines():
             if line.startswith("H: Handlers="):
-                hand = line.split("=", 1)[1].split()
+                info["hand"] = line.split("=", 1)[1].split()
             elif line.startswith("B: KEY="):
-                keys = line.split("=", 1)[1].split()
+                info["keys"] = line.split("=", 1)[1].split()
+            elif line.startswith("B: ABS="):
+                info["abs"] = line.split("=", 1)[1].split()
+            elif line.startswith("B: REL="):
+                info["rel"] = line.split("=", 1)[1].split()
             elif line.startswith("N: Name="):
-                name = line.split("=", 1)[1].strip().strip('"')
-        if not hand or not keys:
+                info["name"] = line.split("=", 1)[1].strip().strip('"')
+        blocks.append(info)
+    return blocks
+
+
+def bitmap(words):
+    """Decode one `B: KEY=`/`B: ABS=` word list into code numbers."""
+    bits = set()
+    for i, word in enumerate(reversed(words or [])):
+        try:
+            value = int(word, 16)
+        except ValueError:
             continue
-        # A device that exists only to INJECT keys is not the user pressing
-        # them. ydotool delivers a sentence as Ctrl+V through one of these, and
-        # wtype types it character by character through another, and both look
-        # exactly like a keyboard from here. That was fatal in practice: a
-        # sentence still being delivered while SUPER was already down for the
-        # next one arrived as a "chord", so the new recording was stopped --
-        # reported as the button being let go even while it was held. Skipping
-        # them also means a dictation can never be started or cancelled by our
-        # own typing. The real keyboard is still watched, so SUPER itself is
-        # unaffected.
-        if name and any(word in name.lower() for word in VIRTUAL_DEVICES):
-            say("ignoring virtual keyboard", name)
+        for b in range(64):
+            if value >> b & 1:
+                bits.add(i * 64 + b)
+    return bits
+
+
+def event_node(hand):
+    return next((h for h in (hand or []) if h.startswith("event")), None)
+
+
+def is_virtual(name):
+    # A device that exists only to INJECT events is not the user pressing them.
+    # ydotool delivers a sentence as Ctrl+V through one of these, and wtype
+    # types it character by character through another, and both look exactly
+    # like a keyboard from here. That was fatal in practice: a sentence still
+    # being delivered while SUPER was already down for the next one arrived as
+    # a "chord", so the new recording was stopped -- reported as the button
+    # being let go even while it was held. Skipping them also means a dictation
+    # can never be started or cancelled by our own typing. The real keyboard is
+    # still watched, so SUPER itself is unaffected.
+    return bool(name) and any(word in name.lower() for word in VIRTUAL_DEVICES)
+
+
+def key_bitmaps():
+    """Keyboards: only devices that can produce SUPER are opened."""
+    found = []
+    for info in device_blocks():
+        if not info["hand"] or not info["keys"]:
             continue
-        event = next((h for h in hand if h.startswith("event")), None)
+        if is_virtual(info["name"]):
+            say("ignoring virtual keyboard", info["name"])
+            continue
+        event = event_node(info["hand"])
         if not event:
             continue
-        bits = set()
-        for i, word in enumerate(reversed(keys)):
-            try:
-                value = int(word, 16)
-            except ValueError:
-                continue
-            for b in range(64):
-                if value >> b & 1:
-                    bits.add(i * 64 + b)
+        bits = bitmap(info["keys"])
         if bits & META_KEYS:
             found.append(("/dev/input/" + event, bits))
+    return found
+
+
+def trackpad_family(name):
+    """The name a touchpad SHARES with its mouse-emulation node.
+
+    A clickpad exposes two nodes with the same vendor prefix --
+    "... 06CB:CF0F Touchpad" (multitouch) and "... 06CB:CF0F Mouse" (relative
+    motion, BTN_LEFT). Only the first has ABS_MT bits, so matching on those
+    alone would call the second one a mouse and let a palm press there cancel
+    a dictation. Both are the pad; the name is what says so.
+    """
+    low = (name or "").lower()
+    for tail in (" touchpad", " mouse", " touchscreen"):
+        if low.endswith(tail):
+            return low[:-len(tail)]
+    return low
+
+
+def pointer_devices():
+    """Mice and touchpads: everything a click, a wheel or a swipe can come from.
+
+    Opening these is what lets a gesture cancel a hold -- see POINTERS in the
+    module docstring. Each entry is (path, kind, multitouch): kind is
+    "touchpad" for the pad AND its mouse-emulation node (a click there is a
+    palm resting on the machine, not a shortcut -- see the click rule in the
+    loop), "mouse" for anything else; multitouch says whether the node carries
+    ABS_MT contacts, which only the pad does, so a mouse can never look like a
+    three-finger swipe.
+    """
+    blocks = device_blocks()
+    pads = {trackpad_family(info["name"]) for info in blocks
+            if bitmap(info["abs"]) & TOUCH_BITS}
+    found = []
+    for info in blocks:
+        if not info["hand"] or is_virtual(info["name"]):
+            continue
+        keys, absb, relb = (bitmap(info["keys"]), bitmap(info["abs"]),
+                            bitmap(info["rel"]))
+        touch = bool(absb & TOUCH_BITS)
+        if not (keys & MOUSE_BUTTONS or touch
+                or relb & {REL_WHEEL, REL_HWHEEL}):
+            continue
+        event = event_node(info["hand"])
+        if event:
+            kind = ("touchpad" if trackpad_family(info["name"]) in pads
+                    else "mouse")
+            found.append(("/dev/input/" + event, kind, touch))
     return found
 
 
@@ -477,6 +620,9 @@ class Recorder(threading.Thread):
         self.worker.start()
         self.quiet_run = 0
         self.cut_loud = False
+        # 50 ms blocks of this hold that carried a VOICE (see SPEECH_LEVEL). What
+        # arms the pill early and what decides a take is worth sending.
+        self.voiced = 0
         # Wall clock after which a stopping run() may finally leave its read
         # loop. Set by stop(); see the drain note in run().
         self.drain_until = 0.0
@@ -542,6 +688,8 @@ class Recorder(threading.Thread):
             weight = RISE if shaped > self.level else FALL
             self.level = self.level * (1.0 - weight) + shaped * weight
             self.levels.append(self.level)
+            if self.level >= SPEECH_LEVEL:
+                self.voiced += 1
             set_level(self.level)
             self._maybe_cut(rms)
             # The backstop for a capture that will not end on its own (a
@@ -714,7 +862,45 @@ class Recorder(threading.Thread):
         return tail, parts, full
 
 
-def finish(raw_bytes, parts=None, full_bytes=None):
+# The sentence currently on its way out, if any: the `dictate.sh finish` process
+# spawned when SUPER came up. One slot, because only the newest one can still be
+# stopped -- an older one has already pasted or died.
+#
+# A chord needs this. Whisper is fast but not instant, and dictate.sh holds the
+# paste back while SUPER is down (CTRL + SUPER + V is the volume mixer here). So
+# the sequence "release SUPER, sentences starts transcribing, hold SUPER again,
+# press SUPER+Q" used to end with the sentence pasting into whatever the chord
+# had just focused -- the transcription happening *instead of* the keybind, which
+# is exactly the report. A chord cancels it now: the bound action is the only
+# thing that happens.
+INFLIGHT = {"proc": None}
+
+
+def abort_delivery(why):
+    """Stop a sentence that is still transcribing or waiting to paste.
+
+    Returns whether there was one to stop. Killing the script before its paste
+    step is what prevents the text; a paste that has already happened cannot be
+    taken back, and the caller still gets the honest answer that nothing was
+    stopped.
+    """
+    proc = INFLIGHT.get("proc")
+    if proc is None or proc.poll() is not None:
+        return False
+    try:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    except OSError:
+        pass
+    INFLIGHT["proc"] = None
+    say("cancelled the transcription (%s)" % why)
+    return True
+
+
+def finish(raw_bytes, parts=None, full_bytes=None, voiced=None):
     """Hand the captured audio to dictate.sh for wrapping, whisper and typing.
 
     `raw_bytes` is only what was NOT already transcribed (see Recorder), and
@@ -747,6 +933,13 @@ def finish(raw_bytes, parts=None, full_bytes=None):
         if len(raw_bytes) < 32000 * MIN_RECORD_S and not parts:
             say("too short (%.2fs), dropped" % (len(raw_bytes) / 32000.0))
             return
+        # Nothing was SAID. A key click, a palm, a chair -- all of it measures
+        # loud enough at some instant to beat dictate.sh's peak test, and whisper
+        # answers that with a word out of its own prompt. Silence is the honest
+        # answer here, so nothing is sent and nothing is typed.
+        if voiced is not None and voiced < MIN_VOICED_BLOCKS and not parts:
+            say("no speech in the take (%d voiced block(s)), dropped" % voiced)
+            return
         with open(raw_path, "wb") as f:
             f.write(wav_container(raw_bytes))
         args = ["bash", DICTATE, "finish", raw_path]
@@ -775,6 +968,7 @@ def finish(raw_bytes, parts=None, full_bytes=None):
             env["II_AUDIO_DB"] = "%.1f" % level
         proc = subprocess.Popen(args, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, env=env)
+        INFLIGHT["proc"] = proc
         deadline = time.time() + 120
         while proc.poll() is None:
             if time.time() > deadline:
@@ -785,6 +979,8 @@ def finish(raw_bytes, parts=None, full_bytes=None):
     except Exception as exc:
         say("finish failed:", exc)
     finally:
+        if INFLIGHT.get("proc") is not None and INFLIGHT.get("proc").poll() is not None:
+            INFLIGHT["proc"] = None
         for path in (raw_path, prefix_path, full_path):
             try:
                 os.unlink(path)
@@ -843,6 +1039,54 @@ def main():
         except OSError as exc:
             say("cannot open", path, exc)
 
+    # Pointers: read for their EVENTS only (reading an evdev node never takes
+    # it from the compositor). Without these, a SUPER+swipe/click/scroll looked
+    # exactly like SUPER held alone -- see POINTERS in the docstring.
+    pointer_fds = set()
+    touch_fds = set()
+    pad_fds = set()       # the pad and its mouse node: clicks there are palms
+    for path, kind, multitouch in pointer_devices():
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            say("cannot open pointer", path, exc)
+            continue
+        fds[fd] = path
+        pointer_fds.add(fd)
+        if kind == "touchpad":
+            pad_fds.add(fd)
+        if multitouch:
+            touch_fds.add(fd)
+    if pointer_fds:
+        say("watching pointers", ", ".join(sorted(fds[fd] for fd in pointer_fds)))
+
+    def drop_fd(fd, exc):
+        """Forget a device whose fd has died, instead of spinning on it.
+
+        A device that is unplugged (or whose node is replaced on replug) leaves
+        its fd permanently readable: select() returns it on every pass because
+        of POLLHUP/POLLERR, while every read() fails. Dropping the bytes and
+        looping looks harmless and is not -- measured 2026-12-10, this process
+        held fds for /dev/input/event4 and event8 after those nodes were gone,
+        and the loop below then ran flat out at 100% of one core for the whole
+        session (301 of 300 ticks over three seconds). Nothing in the log said
+        so, because the failure was silent by construction.
+
+        Closing the fd also removes it from select(), which is the actual fix:
+        the loop goes back to sleeping in select() until a real event arrives.
+        """
+        path = fds.pop(fd, None)
+        pointer_fds.discard(fd)
+        touch_fds.discard(fd)
+        pad_fds.discard(fd)
+        touch_slot.pop(fd, None)
+        touch_live.pop(fd, None)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        say("dropped dead device", path, exc)
+
     running = True
 
     def bye(*_a):
@@ -857,6 +1101,26 @@ def main():
     recorder = None       # Recorder while a candidate/armed hold is running
     cancelled = False     # this hold became a chord: never type anything
     armed_at = 0.0
+    # Touchpad contact tracking, per device: the slot the kernel is writing
+    # (`ABS_MT_SLOT`) and the slots with a live finger (`ABS_MT_TRACKING_ID`).
+    # Only ever looked at on a touchpad; a mouse has no such events.
+    touch_slot = {}
+    touch_live = {}
+
+    def cancel_hold(why):
+        """This hold is not speech: throw the audio away and say nothing."""
+        nonlocal recorder, cancelled, armed_at
+        if recorder is None:
+            return
+        cancelled = True
+        # The state changes BEFORE the join: stopping the recorder can wait on
+        # a chunk still in whisper, and the pill must not sit on a hold that is
+        # over. (The flag is reset when SUPER comes up -- see below.)
+        set_task("recording", False)
+        recorder.stop()
+        recorder = None
+        armed_at = 0.0
+        say("cancelled by", why)
 
     while running:
         try:
@@ -866,25 +1130,87 @@ def main():
         for fd in ready:
             try:
                 data = os.read(fd, 24 * 64)
-            except OSError:
-                data = b""
+            except OSError as exc:
+                # EAGAIN is not a failure: the fd is non-blocking and another
+                # reader took the data between select() and here. Anything else
+                # is a device that is gone, and retrying it forever is the
+                # 100%-of-a-core spin described in drop_fd().
+                if exc.errno == errno.EAGAIN:
+                    continue
+                drop_fd(fd, exc)
+                continue
             for off in range(0, len(data) - 23, 24):
                 _s, _us, etype, code, value = struct.unpack_from("llHHi", data, off)
+
+                # ── pointers: a click, a wheel, or a multi-finger contact ──
+                # Handled apart from the keyboard path on purpose. A touchpad
+                # sends BTN_TOUCH / BTN_TOOL_FINGER for every finger, and
+                # reading those as "some key was pressed" would cancel a
+                # dictation the moment a hand rested on the pad.
+                if fd in pointer_fds:
+                    if etype == EV_ABS and fd in touch_fds:
+                        if code == ABS_MT_SLOT:
+                            touch_slot[fd] = value
+                        elif code == ABS_MT_TRACKING_ID:
+                            live = touch_live.setdefault(fd, set())
+                            slot = touch_slot.get(fd, 0)
+                            if value == -1:
+                                live.discard(slot)
+                            else:
+                                live.add(slot)
+                            # Three or more fingers is a GESTURE on this
+                            # desktop (three: windows, four: desktops), not a
+                            # hand resting: one finger is allowed to sit on the
+                            # pad through a dictation.
+                            if len(live) >= 3:
+                                cancel_hold("gesture (%d fingers)" % len(live))
+                        continue
+                    if etype == EV_KEY and BTN_FIRST <= code <= BTN_LAST:
+                        # EVERY BTN_* code on a pointer node is a CONTACT, not a
+                        # key: BTN_TOUCH (330) and BTN_TOOL_FINGER (325) arrive
+                        # on the touchpad for every finger, and the clickpad's
+                        # "Mouse" personality sends BTN_TOUCH too.
+                        #
+                        # This branch must exist, and it is not just about the
+                        # cancel. These codes used to be dropped by a blanket
+                        # `continue`. When that was lifted so the Razer's keys
+                        # could be read (2026-11-26), they started falling
+                        # through to the KEYBOARD path -- where a pad code lands
+                        # in `down`, and arming needs `not (down - META_KEYS)`.
+                        # So one finger on the pad made every hold fail to arm:
+                        # reported as "i keep the super button pressed and it
+                        # does nothing". The log says it plainly -- 08:32:10 and
+                        # 08:57:35 "cancelled by key 330", and 08:26/08:31 "tap
+                        # or chord" with no "armed" line at all.
+                        #
+                        # A MOUSE click is the one BTN that still cancels, and
+                        # only off the pad. A press on the pad is not a gesture:
+                        # it is a palm or a thumb resting on a clickpad, and it
+                        # lands in the middle of a sentence. That rule used to
+                        # cancel on any click, and the log shows what it cost --
+                        # four holds on 2026-11-25 killed at 3-5 s with the meter
+                        # reading 0.6, i.e. someone talking. The gestures that
+                        # matter (a three/four-finger swipe) are caught above by
+                        # their contacts, and a scroll is caught below.
+                        if code in MOUSE_BUTTONS and value == 1 and fd not in pad_fds:
+                            cancel_hold("click on " + fds[fd])
+                        continue
+                    if etype == EV_REL and value != 0 and code in (REL_WHEEL, REL_HWHEEL):
+                        cancel_hold("scroll")
+                        continue
+                    # Anything else on one of these nodes is a KEYBOARD event:
+                    # the Razer keyboard also exposes a pointer node, and both
+                    # of its nodes are opened here. Falling through instead of
+                    # continue-ing is what keeps its keys visible -- a `continue`
+                    # here silently dropped every key from that node.
+
                 if etype == EV_REL:
-                    # A wheel turned with SUPER held is someone reaching for a
-                    # shortcut (scroll-to-volume and friends), not speech.
-                    # Pointer MOTION is deliberately not a cancel: a hand resting
-                    # on the touchpad must not silence the microphone.
-                    if recorder is not None and value != 0 and code in (REL_WHEEL, REL_HWHEEL):
-                        cancelled = True
-                        # The state changes BEFORE the join: stopping the
-                        # recorder can wait on a chunk still in whisper, and
-                        # the pill must not sit on a hold that is over.
-                        set_task("recording", False)
-                        recorder.stop()
-                        recorder = None
-                        armed_at = 0.0
-                        say("cancelled by scroll")
+                    # A wheel on a keyboard device (a media wheel) turned with
+                    # SUPER held is someone reaching for a shortcut, not
+                    # speech. Pointer MOTION is deliberately not a cancel: a
+                    # hand resting on the mouse must not silence the microphone.
+                    if value != 0 and code in (REL_WHEEL, REL_HWHEEL):
+                        cancel_hold("scroll")
                     continue
                 if etype != EV_KEY:
                     continue
@@ -903,6 +1229,12 @@ def main():
                             # Cleared here, before any audio is transcribed, so
                             # the tag can only ever be this dictation's.
                             clear_language()
+                            # A new hold starts with a clean touchpad: a
+                            # contact whose end this process never saw (it
+                            # opened the pad mid-gesture, an event overflow)
+                            # would otherwise sit in the set forever and make
+                            # every later hold look like a swipe.
+                            touch_live.clear()
                             recorder = Recorder()
                             recorder.start()
                             armed_at = 0.0
@@ -926,12 +1258,13 @@ def main():
                                 if delivering:
                                     set_task("transcribing", True)
                                 set_task("recording", False)
+                                voiced = recorder.voiced
                                 raw, parts, full = recorder.stop()
                                 recorder = None
                                 armed_at = 0.0
                                 if delivering:
                                     threading.Thread(target=finish,
-                                                     args=(raw, parts, full),
+                                                     args=(raw, parts, full, voiced),
                                                      daemon=True).start()
                                 else:
                                     say("tap or chord, discarded %d bytes" % len(raw))
@@ -951,27 +1284,40 @@ def main():
                 # can become text.
                 if value == 1:
                     down.add(code)
-                    if recorder is not None:
-                        # Any key or click at all, armed or not: the user is
-                        # doing something else with SUPER held. The compositor
-                        # handles the chord; this only stops the microphone.
-                        cancelled = True
-                        set_task("recording", False)
-                        recorder.stop()
-                        recorder = None
-                        armed_at = 0.0
-                        say("cancelled by", "click" if code in MOUSE_BUTTONS else "key", code)
+                    # A SUPER chord cancels the sentence as well as the hold.
+                    # `cancel_hold` below only owns the CURRENT capture; a
+                    # sentence from the previous hold can still be transcribing
+                    # or -- because dictate.sh waits for SUPER to come up before
+                    # pasting -- still queued. Left alone it lands after the
+                    # chord, in whatever the chord just focused, which reads as
+                    # "it transcribed instead of doing my keybind". Gated on
+                    # SUPER actually being down so ordinary typing after a
+                    # release never eats a sentence already on its way.
+                    if metas:
+                        abort_delivery("chord %d on %s" % (code, fds[fd]))
+                    # Any key at all, armed or not: the user is doing something
+                    # else with SUPER held. The compositor handles the chord;
+                    # this only stops the microphone. The DEVICE is named, for
+                    # the same reason clicks name it: "cancelled by key 31"
+                    # cannot be told apart from a keyboard whose keys arrive on
+                    # the pointer node, and that difference is the whole bug.
+                    cancel_hold("key %d on %s" % (code, fds[fd]))
                 elif value == 0:
                     down.discard(code)
 
-        # Arming: the key is still down, alone, and has been for long enough.
-        if (recorder is not None and armed_at == 0.0 and not cancelled
-                and metas and not (down - META_KEYS)
-                and (time.time() - recorder.started) * 1000 >= ARM_MS):
-            armed_at = time.time()
-            set_task("recording", True)
-            set_level(recorder.level)
-            say("armed after %d ms" % ARM_MS)
+        # Arming: the key is still down, alone, and either has been for long
+        # enough OR the microphone has heard a voice. The second half is what
+        # makes the pill answer a hold in the first 700 ms instead of after it
+        # -- see SPEECH_LEVEL for the report that added it.
+        if recorder is not None and armed_at == 0.0 and not cancelled and metas \
+                and not (down - META_KEYS):
+            held_ms = (time.time() - recorder.started) * 1000
+            if held_ms >= ARM_MS or recorder.voiced >= SPEECH_BLOCKS_ARM:
+                armed_at = time.time()
+                set_task("recording", True)
+                set_level(recorder.level)
+                why = " (speech)" if held_ms < ARM_MS else ""
+                say("armed after %d ms%s" % (held_ms, why))
 
     if recorder is not None:
         set_task("recording", False)

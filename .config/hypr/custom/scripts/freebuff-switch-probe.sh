@@ -11,11 +11,11 @@
 set -u
 DURATION="${1:-240}"
 OUT="${2:-/tmp/freebuff-switch-probe.tsv}"
-PROJ="${HOME}/.config/freebuff-desktop/projects"
+PROJ="${HOME}/.config/freebuff-desktop-0.0.192/projects"
 
 find_pid() { pgrep -f "$1" | head -1; }
 
-R=$(pgrep -f "type=renderer.*/tmp/.mount_Freebu" | while read -r p; do
+R=$(pgrep -f "type=renderer.*\(/tmp/.mount_Freebu\|/Freebuff-0\.0\.192/app-\)" | while read -r p; do
       awk '/VmRSS/{print $2, FILENAME}' "/proc/$p/status" 2>/dev/null
     done | sort -nr | head -1 | awk '{print $2}' | sed 's#/proc/##; s#/status##')
 O=$(pgrep -f "orchestrator.js" | head -1)

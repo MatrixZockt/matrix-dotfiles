@@ -286,6 +286,96 @@ hl.unbind("SUPER + C")
 hl.bind("SUPER + C", hl.dsp.global("quickshell:colorPicker"),
     { description = "Utilities: Pick color #RRGGBB >> clipboard" })
 
+-- ── A SUPER launch must not land behind a fullscreen app ─────────────────
+-- REQUESTED (2026-12-07): "keybinds with SUPER that open other windows like
+-- SUPER + ENTER or SUPER + E dont minimize the fullscreen desktop".
+--
+-- The SUPER menu already answers this: AppSearchOverlay/SearchWidget call
+-- GlobalStates.launchEntry(entry, true), which runs
+-- GlobalStates.stepAsideFullscreen() first -- and that function's own comment
+-- says it plainly, "Nothing else launches this way". A keybind never goes
+-- through the shell: hyprland/keybinds.lua fires `hl.dsp.exec_cmd(terminal)`
+-- straight at the compositor, so the window it opens maps UNDER the fullscreen
+-- client, which is drawn above everything else on its workspace. The press
+-- looks like it did nothing.
+--
+-- This is the compositor-side half of the same answer, added as a SECOND bind
+-- on each app chord rather than as a replacement of the launch bind. This fork
+-- fires every bind registered for a chord, not just the last one (measured: two
+-- binds on SUPER + ALT + F10 both ran from a single ydotool press), so the
+-- launch definition keeps its own options and behaviour untouched and this row
+-- only ever adds the step-aside. Remove this block and the keys are exactly as
+-- they were.
+--
+-- The three doors off a covering window are the shell's three, in the shell's
+-- order, because guessing wrong is a silent no-op (`fullscreen` with mode
+-- "unset" is accepted and does nothing -- see cover.lua):
+--   fs = 1            a maximized window       -> unset `maximized`
+--   client half ~= 0  the app's own fullscreen -> toggle `fullscreen`
+--                     (drops BOTH halves, so the window really attaches)
+--   otherwise         this desktop's COVER     -> toggle `fullscreen_state`
+--                     with both halves zero, which is this build's way out
+-- Window dispatchers act on the FOCUSED window on this build, so the covering
+-- window is focused before the door is picked.
+--
+-- Only the ACTIVE desktop is considered -- that is the window the user can see,
+-- and it is what the shell's version scopes to as well. A special workspace
+-- (id < 1) has no fullscreen window to step aside from.
+local function stepAsideFullscreen()
+    local act = hl.get_active_workspace()
+    local id = act and act.id
+    if not id or id < 1 then return end
+    local covering = nil
+    for _, w in ipairs(hl.get_windows() or {}) do
+        local ws = w.workspace
+        if ws and ws.id == id and (tonumber(w.fullscreen) or 0) ~= 0 then
+            covering = w
+            break
+        end
+    end
+    if not covering then return end
+    -- Tell the compositor's sweep (custom/general.lua, keepCovers) that this
+    -- demote was ASKED for. That sweep repairs a cover a newly opened window
+    -- pushed off the screen, and this is the one case where the push was the
+    -- point of the press -- without the mark, the launch would demote the
+    -- fullscreen app and the sweep would put it back a second later. The mark
+    -- prunes itself; nothing has to clear it.
+    if deliberateDemote and covering.address then
+        deliberateDemote[covering.address] = os.time()
+    end
+    hl.dispatch(hl.dsp.focus({ window = covering }))
+    local fs = tonumber(covering.fullscreen) or 0
+    local clientHalf = tonumber(covering.fullscreenClient) or 0
+    if fs == 1 then
+        hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" }))
+    elseif clientHalf ~= 0 then
+        hl.dispatch(hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
+    else
+        hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "toggle" }))
+    end
+end
+
+-- The app chords and nothing else: each one opens a window on the desktop, so
+-- each one can arrive behind a fullscreen app. Dialog/panel keys (SUPER + V for
+-- the clipboard, SUPER + C for the colour picker, the shell's own popups) are
+-- deliberately absent -- they are not desktop windows and must not reshape the
+-- layout. No description on purpose: these are the launch binds' second half,
+-- not a shortcut of their own, and the cheatsheet should keep listing one row
+-- per chord.
+for _, chord in ipairs({
+    "SUPER + Return",   -- terminal (App: Terminal)
+    "SUPER + T",        -- terminal
+    "SUPER + E",        -- file manager (the shell's Files popup)
+    "SUPER + W",        -- browser
+    "SUPER + X",        -- text editor
+    "SUPER + I",        -- settings app
+    "SUPER + SHIFT + W",                -- WhatsApp Desktop
+    "CTRL + SUPER + V",                 -- volume mixer
+    "CTRL + SUPER + SHIFT + ALT + W",   -- office software
+}) do
+    hl.bind(chord, function() stepAsideFullscreen() end)
+end
+
 -- Media keys: straight to wpctl/playerctl, permanently.
 --
 -- Same story as the brightness rebinds above: the base XF86 binds are
@@ -790,8 +880,29 @@ end
 --# Minimize and restore
 -- Hide the active window: it goes to a "minimized" workspace that is not shown.
 -- Restore with SUPER+SHIFT+H, which toggles that workspace back into view.
-hl.bind("SUPER + ALT + H", hl.dsp.window.move({ workspace = "special:minimized", follow = false }),
-    { description = "Window: Minimize (hide)" })
+--
+-- EXCEPT for the apps opted into "Minimize to tray" (settings > Bar > the
+-- per-app switches, or the one-click "All apps minimize to the tray"
+-- switch). For those the SAME gesture parks the window in the tray vault
+-- (special:tray) instead, so it is the tray icon that brings it back --
+-- which is what "minimize to tray" has to mean to be worth a switch. The
+-- test is isTrayAppMainWindow (custom/general.lua): it reads the per-app map
+-- AND the bulk flag out of config.json, and it excludes the app's child
+-- windows (a draft window of a mail client is not the app). Anything it does
+-- not recognise takes the normal hide, so a config without the setting
+-- behaves exactly as before.
+--
+-- hl.get_active_window() rather than a selector: the move dispatchers on
+-- this build ignore `address` and act on the focused window (see the note in
+-- custom/general.lua), and the active window is that window.
+hl.bind("SUPER + ALT + H", function()
+    local w = hl.get_active_window()
+    if w and isTrayAppMainWindow(w) then
+        hl.dispatch(hl.dsp.window.move({ workspace = "special:tray", follow = false }))
+        return
+    end
+    hl.dispatch(hl.dsp.window.move({ workspace = "special:minimized", follow = false }))
+end, { description = "Window: Minimize (to tray when enabled)" })
 hl.bind("SUPER + SHIFT + H",
     hl.dsp.workspace.toggle_special("minimized"),
     { description = "Window: Show minimized" })
@@ -1101,6 +1212,99 @@ hl.unbind("SUPER + ALT + Page_up")
 hl.unbind("CTRL + SUPER + SHIFT + Right")
 hl.unbind("CTRL + SUPER + SHIFT + Left")
 
+--#! Workspace
+-- ── Direct desktop keys TELEPORT; the swipe still glides ────────────────
+-- SUPER+<digit> is a direct jump to a desktop, not a trip through the ones in
+-- between, so it is played as one: the compositor's `workspaces` animation leaf
+-- is switched off, the desktop is simply the one on screen at the next frame,
+-- and the leaf is put back. Same ordering rule custom/general.lua learned for
+-- `windowsMove`: the leaf has to be off BEFORE the dispatch, because the switch
+-- reads it at the instant it starts -- disabling it afterwards is a no-op.
+--
+-- The four-finger swipe is deliberately untouched. It follows the fingers 1:1
+-- and its RELEASE glide is the very same `workspaces` leaf (custom/general.lua
+-- documents that pairing), so the leaf cannot just be left off: it is re-armed
+-- on a one-shot timer a few frames later. Inside that window a second digit is
+-- instant too, which is what a keyboard user wants -- you cannot start a pinch
+-- or swipe inside 150 ms of pressing a desktop number anyway.
+--
+-- The values restored here are the ones the config declares for this leaf --
+-- custom/general.lua, the last word on it: enabled, speed 9, `desksettle` (the
+-- ~120 ms settle the swipe's release glide uses). A different curve here would
+-- quietly change how the swipe lands, so these two lines must move together
+-- with that block.
+--
+-- Restored UNCONDITIONALLY, Performance mode included: that mode switches motion
+-- off through the `global` leaf (custom/performance.lua), which already wins
+-- over any leaf that is enabled, so handing this one back cannot re-animate a
+-- desktop that asked for none -- while a leaf left OFF here WOULD outlive the
+-- mode and kill the swipe's glide after it was switched back off.
+local function workspacesLeaf(on)
+    hl.animation({ leaf = "workspaces", enabled = on, speed = on and 9 or 1,
+        bezier = on and "desksettle" or nil, style = on and "slide" or nil })
+end
+
+-- A FRESH one-shot timer per step, and a table to keep each alive while it is
+-- pending. Both halves are load-bearing, each for a measured reason:
+--
+--   * reusing ONE timer and re-arming it with set_timeout/set_enabled does not
+--     work here -- a one-shot that already fired never runs again, so the leaf
+--     stayed off after the second keypress of the session (measured: leaf
+--     disabled, speed 1, long after the press).
+--   * restoring the leaf IMMEDIATELY after the dispatch does not work -- the
+--     focus dispatch is QUEUED and reads the leaf when it is finally processed,
+--     so the slide played anyway (measured against a deliberately slow leaf:
+--     the +250 ms frame differed by 147k px from the settled desktop, and two
+--     consecutive frames by 153k -- motion).
+--   * DISPATCHING IN THE SAME TICK as the leaf write does not work either. The
+--     leaf write does not land in that tick: polled at ~15 ms, the workspace
+--     had already changed at 68 ms with the leaf still enabled, and only the
+--     next sample found it off. So the write has to be given a frame to be
+--     applied, and the dispatch follows it.
+local pendingTimers = {}
+local function after(ms, fn)
+    local t
+    t = hl.timer(function()
+        pendingTimers[t] = nil
+        fn()
+    end, { timeout = ms, type = "oneshot" })
+    pendingTimers[t] = true
+end
+
+local function teleportTo(ws)
+    workspacesLeaf(false)
+    -- One frame (this machine runs at 60 Hz) between switch-off and the jump:
+    -- the delay is imperceptible next to the animation it replaces, and it is
+    -- what makes the switch read the leaf as off.
+    after(20, function()
+        hl.dispatch(hl.dsp.focus({ workspace = ws }))
+        -- And the leaf goes back a beat AFTER the jump has been processed, so
+        -- the next one starts from the declared state, never from "off".
+        after(150, function() workspacesLeaf(true) end)
+    end)
+end
+
+-- The base config defines all three families of digit binds (keysym, raw
+-- keycode for keyboard layouts that report the number row as other characters,
+-- and the keypad). Each is unbound first so this file's definition is the one
+-- the compositor answers -- the same shape the other overrides in this file
+-- use -- and all of them get the same instant switch.
+local function bindTeleport(chord, i)
+    hl.unbind(chord)
+    hl.bind(chord, function() teleportTo(workspace_in_group(i)) end,
+        { description = "Workspace: Focus " .. (i % 10) .. " (instant)" })
+end
+
+for i = 1, 10 do
+    bindTeleport("SUPER + " .. (i % 10), i)
+end
+for i, code in ipairs({ 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 }) do
+    bindTeleport("SUPER + code:" .. code, i)
+end
+for i, code in ipairs({ 87, 88, 89, 83, 84, 85, 79, 80, 81, 90 }) do
+    bindTeleport("SUPER + code:" .. code, i)
+end
+
 -- ── Every SUPER chord must silence the bare-SUPER action ──────────────
 --
 -- A bare SUPER tap opens the app search card ON RELEASE, and that release
@@ -1242,10 +1446,12 @@ hl.bind("SUPER + SHIFT + ALT + O",
 -- SUPER chord or never fire at all.
 --
 -- The detector therefore lives below the compositor: scripts/dictate-daemon.py
--- reads the keyboard devices directly and arms only when SUPER is held ALONE
--- past a threshold -- any other key cancels it, so SUPER+Q, SUPER+numbers,
--- SUPER+drag and SUPER+tap (search) are untouched. Nothing here for the
--- compositor to mis-handle, and no way for a chord to leave a recorder running.
+-- reads the keyboard AND the pointer devices directly and arms only when SUPER
+-- is held ALONE for a real hold -- any other key, a click, a wheel, or three
+-- or more fingers on the touchpad cancels it, so SUPER+Q, SUPER+numbers,
+-- SUPER+drag, a click on the bottom pill, a swipe to the next desktop and
+-- SUPER+tap (search) are untouched. Nothing here for the compositor to
+-- mis-handle, and no way for a chord or gesture to leave a recorder running.
 --
 -- Start it with execs.lua; the island's recording pill is in
 -- modules/ii/bar/NowBar.qml.

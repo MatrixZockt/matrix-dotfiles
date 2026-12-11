@@ -19,9 +19,42 @@ Output, one line, for the shell script:
     no-entry   the app is in the tree but has no editable field
     no-a11y    the app publishes no accessibility tree at all
 """
+import glob
 import json
+import os
+import socket
 import subprocess
 import sys
+
+
+# ── Ask the bus before GTK does ─────────────────────────────────────���───────
+#
+# Atspi's own startup path does not fail politely when there is no bus: it
+# calls g_error() and the process ABORTS (SIGABRT, exit 134, sometimes a core
+# file). The socket file is left behind when at-spi-bus-launcher dies, so its
+# presence proves nothing -- only a successful connect does. Every clipboard
+# paste and every dictation runs this helper, so probing first is the
+# difference between "no-a11y" in a log line and a crashing process each time.
+#
+# The `raise SystemExit(0)` is inside the guard on purpose: a helper whose job
+# is to describe the focused app must never turn the paste into a failure.
+def atspi_bus_answers() -> bool:
+    for path in glob.glob(f"/run/user/{os.getuid()}/at-spi/bus*"):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(0.2)
+        try:
+            sock.connect(path)
+            return True
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    return False
+
+
+if not atspi_bus_answers():
+    print("no-a11y")
+    raise SystemExit(0)
 
 try:
     import gi

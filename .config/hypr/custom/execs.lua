@@ -212,6 +212,19 @@ hl.exec_cmd("$HOME/.config/hypr/custom/scripts/panel-care.py on")
 -- $XDG_RUNTIME_DIR/ii-dictate/).
 -- The units are optional (extras/optional/systemd/user). Without them this is a
 -- no-op instead of two failed starts in the journal on every login.
+--
+-- ── BACK ON (2026-11-28, on request) ─────────────────────────────────────
+-- Dictation was unkeybound for a day on 2026-11-27 (daemon stopped, nudge
+-- commented out). It is switched back on here: the nudge below is live again
+-- and dictate-daemon.service is enabled, so hold-SUPER-alone records, stops on
+-- release, transcribes and types -- and the service comes back after a crash,
+-- an OOM kill or the next login without waiting for a reload.
+--
+-- To switch it off again: comment the two lines below, then
+--   systemctl --user disable --now dictate-daemon.service
+-- (disable, not just stop: enabled + stopped would come back at the next login).
+-- dictate-server.service can stay running either way -- it is only the whisper
+-- endpoint on 127.0.0.1:8917 and cannot be triggered on its own.
 hl.exec_cmd("[ -f \"$HOME/.config/systemd/user/dictate-server.service\" ] "
     .. "&& systemctl --user start dictate-server.service dictate-daemon.service")
 
@@ -229,3 +242,11 @@ hl.exec_cmd("[ -f \"$HOME/.config/systemd/user/dictate-server.service\" ] "
 -- Idempotent (`spare` exits when one already exists), so a config reload does
 -- not stack a second 130 MB process.
 hl.exec_cmd([[bash -c 'sleep 6; exec "$HOME/.config/quickshell/ii/scripts/launch/filemanager.sh" spare' &]])
+
+-- ── Agent turn notifications ────────────────────────────────────────────
+-- The Freebuff CLI has no notification setting and never calls notify-send,
+-- so a finished turn is silent; kitty and quickshell are both fine. This
+-- follows each chat log for the "Main prompt finished" line and notifies. It
+-- holds an exclusive lock and exits if a copy runs, so the per-reload parse
+-- below cannot stack watchers.
+hl.exec_cmd("$HOME/.local/bin/freebuff-notify")

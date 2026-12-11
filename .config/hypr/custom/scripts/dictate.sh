@@ -201,10 +201,34 @@ wait_for_super() {
     return 0
 }
 
+# ── A stuck key on the virtual device eats the chord ───────────────────────
+#
+# ydotool's key state belongs to the SESSION, not to the program that sent it
+# (fix-mouse.sh's header spells this out for the buttons). A press whose release
+# never went out -- a script killed halfway, a shell that reloaded mid-keystroke
+# -- leaves that key DOWN on the virtual keyboard, and from then on every chord
+# this desktop sends through it is: STUCK + Ctrl + V. The compositor sees a
+# SUPER/ALT/whatever chord, no window gets a paste, and `ydotool` still exits 0.
+#
+# That is the shape of the report on 2026-11-26 ("transcribe doesnt work
+# anymore"): the daemon heard the sentence, whisper returned it, the delivery
+# logged "delivered with paste" -- and the prompt box was untouched. The log's
+# own landed check is what made the difference visible: changed=3 on two tries.
+#
+# So every chord starts from a clean keyboard: one release for every keycode, in
+# ONE ydotool write. Measured at 5 ms on this machine, which is nothing next to
+# the paste it is protecting, and releasing a key that was not down is a no-op.
+release_virtual_keys() {
+    ydotool_ready || return 0
+    ydotool key --key-delay 0 $(seq 0 248 | sed 's/$/:0/') >/dev/null 2>&1
+    return 0
+}
+
 # $1 = "shift" for Ctrl+Shift+V (terminals paste with that, not Ctrl+V).
 paste_shortcut() {
     local mod="${1:-}"
     if ydotool_ready; then
+        release_virtual_keys
         if [ "$mod" = shift ]; then
             ydotool key "$KEY_CTRL:1" "$KEY_SHIFT:1" "$KEY_V:1" "$KEY_V:0" \
                 "$KEY_SHIFT:0" "$KEY_CTRL:0" 2>/dev/null && return 0
@@ -970,6 +994,14 @@ transcribe() { # transcribe <wav> -> prints the text
         got=1
     elif ! server_listening; then
         say "the warm server is not answering -- waiting for it instead of loading the model cold"
+        # START IT, don't just wait for it. Since 2026-12-11 the server is
+        # stopped after five minutes with no dictation (ii-dictate-idle), so the
+        # common case of "not listening" is not a crash or a slow start -- it is
+        # a server that is deliberately asleep, and waiting 25 s for a unit
+        # nobody asked to start ends in the whisper-cli fallback that costs 39 s
+        # (the 2026-11-18 report). `start` on an already-running unit is a no-op,
+        # and if it cannot start, the wait below and the cold path still stand.
+        systemctl --user start dictate-server.service >/dev/null 2>&1 || true
         local waited=0
         while [ "$waited" -lt 50 ] && ! server_listening; do
             sleep 0.5

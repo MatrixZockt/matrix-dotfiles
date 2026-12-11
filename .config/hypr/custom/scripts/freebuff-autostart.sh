@@ -56,7 +56,9 @@
 set -uo pipefail
 
 LOG=/tmp/freebuff-autostart.log
-LAUNCHER="$HOME/.local/bin/freebuff-desktop"
+# 0.0.192 is the only build left on this machine (the newest was removed
+# 2026-11-27), so this starts the versioned launcher that runs it.
+LAUNCHER="$HOME/.local/bin/freebuff-desktop-0.0.192"
 # The process pattern, matched with pgrep -f against the full command line.
 #
 # A literal dash, NOT `%-`. pgrep uses POSIX ERE, where `%-` is the two
@@ -66,10 +68,12 @@ LAUNCHER="$HOME/.local/bin/freebuff-desktop"
 # "not running" on every single check, including the ones that are supposed
 # to notice a successful launch.
 #
-# The `@codebuff` prefix is load-bearing too: a bare `freebuff-desktop`
-# would match THIS LAUNCHER's own command line, so pgrep would always report
-# "already running" and Freebuff would never launch at all.
-CLASS_PAT='@codebufffreebuff-desktop'
+# The path is load-bearing too: 0.0.192 runs from its extracted tree
+# (~/.config/Freebuff-0.0.192/app-0192), not from a /tmp AppImage mount, so its
+# main process carries that path. A bare `freebuff` would also match THIS
+# LAUNCHER's own command line, so pgrep would always report "already running"
+# and Freebuff would never launch at all.
+CLASS_PAT='Freebuff-0.0.192/app-0192/freebuff'
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
 

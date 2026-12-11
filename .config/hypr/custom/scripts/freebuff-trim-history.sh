@@ -48,7 +48,7 @@
 
 set -euo pipefail
 
-PROJ="${HOME}/.config/freebuff-desktop/projects"
+PROJ="${HOME}/.config/freebuff-desktop-0.0.192/projects"
 ARCHIVE="${HOME}/.cache/freebuff-history-archive"
 APPLY=0
 KEEP=300
@@ -67,7 +67,7 @@ while [ $# -gt 0 ]; do
 done
 
 # A dry run only reads, so the app may stay open for it. --apply must not.
-if [ "$APPLY" = 1 ] && { pgrep -x freebuff >/dev/null 2>&1 || pgrep -f "freebuff-desktop/orchestrator.js" >/dev/null 2>&1; }; then
+if [ "$APPLY" = 1 ] && { pgrep -x freebuff >/dev/null 2>&1 || pgrep -f "orchestrator.js" >/dev/null 2>&1; }; then
   echo "Freebuff Desktop is RUNNING. Close it first -- it keeps these stores open" >&2
   echo "in WAL mode, and trimming one underneath it can corrupt it." >&2
   exit 1

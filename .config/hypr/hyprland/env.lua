@@ -4,8 +4,50 @@ local home_dir = os.getenv("HOME")
 hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
 
 -- Applications
-local xdg_data_dirs_old = os.getenv("XDG_DATA_DIRS") or ""
-hl.env("XDG_DATA_DIRS", home_dir .. "/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:" .. xdg_data_dirs_old)
+--
+-- XDG_DATA_DIRS: flatpak's exports dirs ahead of the system ones, PREPENDED but
+-- only where they are not already present.
+--
+-- This file is re-evaluated on every reload (and a reload happens on every
+-- config save, on every `make reload`, and on every shell restart), while
+-- hl.env() writes into the RUNNING compositor's environment -- so the old
+-- `PREPEND .. os.getenv(...)` grew the variable every time instead of setting
+-- it. Measured on this machine before the fix: 241 entries and 6420
+-- characters, the same four directories appended sixty times over. Every app
+-- launched afterwards inherited that whole string and walked it for every icon,
+-- mime type and .desktop lookup -- the slow cold start behind "it didn't open"
+-- -- and the trailing empty element the appends left behind is a RELATIVE path
+-- to GLib, so a lookup could resolve data out of whatever directory the app was
+-- started in.
+--
+-- Dedupe, keeping first-occurrence order: the first reload prepends the flatpak
+-- dirs, every later one leaves the value alone, and a session where the
+-- variable was never set gets the standard /usr/local/share:/usr/share.
+local function data_dirs_with(...)
+    local seen, out = {}, {}
+    local function add(entry)
+        if entry ~= "" and not seen[entry] then
+            seen[entry] = true
+            out[#out + 1] = entry
+        end
+    end
+    for _, entry in ipairs({ ... }) do
+        add(entry)
+    end
+    for entry in (os.getenv("XDG_DATA_DIRS") or ""):gmatch("[^:]+") do
+        add(entry)
+    end
+    if #out == 0 then
+        out = { "/usr/local/share", "/usr/share" }
+    end
+    return table.concat(out, ":")
+end
+
+hl.env("XDG_DATA_DIRS", data_dirs_with(
+    home_dir .. "/.local/share/flatpak/exports/share",
+    "/var/lib/flatpak/exports/share",
+    "/usr/local/share",
+    "/usr/share"))
 
 -- Themes
 hl.env("QT_QPA_PLATFORM", "wayland;xcb")

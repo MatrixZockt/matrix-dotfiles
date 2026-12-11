@@ -4,7 +4,8 @@
 # WHAT THIS IS FOR
 # ----------------
 # Freebuff keeps one tiny file per device operation in
-#     ~/.config/freebuff-desktop/state.json.device-operations/
+#     ~/.config/freebuff-desktop-0.0.192/state.json.device-operations/
+#     (the 0.0.192 profile; the newest build's was removed 2026-11-27)
 # (64 bytes each, named <sha>.started). Nothing ever deletes them, so on this
 # box the directory had grown to 40 047 files / 164 MB allocated -- measured
 # 2026-11-20 -- at roughly +3 400 files per day. Allocation is 4 KB per file
@@ -47,7 +48,7 @@ set -uo pipefail
 
 DAYS=7
 DRY=0
-STATE="$HOME/.config/freebuff-desktop/state.json"
+STATE="$HOME/.config/freebuff-desktop-0.0.192/state.json"
 
 while (( $# )); do
     case "$1" in

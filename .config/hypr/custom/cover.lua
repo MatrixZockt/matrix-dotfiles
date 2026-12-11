@@ -427,11 +427,10 @@ function M.exit(w)
         -- Leave the expanded state first. TWO shapes of it, and they need
         -- different doors off the screen:
         --
-        --   * a window the APP put in fullscreen (or SUPER+ALT+F's spoof): the
-        --     client half has to be handed back explicitly, with the mode the
-        --     window actually has -- toggling "fullscreen" on a maximized
-        --     window would stack a real fullscreen on top of the maximize.
-        --     Unchanged from before this rewrite.
+        --   * a window the APP put in fullscreen (or SUPER+ALT+F's spoof): only
+        --     the client half is handed back, so the app leaves fullscreen while
+        --     the window keeps filling the monitor (the cover). See the note in
+        --     that branch -- it used to take both layers down at once.
         --
         --   * OUR cover: internal fullscreen with the client never told
         --     (fs == 2, fullscreenClient == 0). That is ONE dispatch, and the
@@ -443,8 +442,54 @@ function M.exit(w)
         --     nothing -- measured).
         if (w.fullscreen or 0) == 2 then
             if (w.fullscreenClient or 0) ~= 0 then
-                hl.dispatch(hl.dsp.window.fullscreen({
-                    mode = "fullscreen", action = "toggle", address = addr }))
+                -- The APP owns this fullscreen (its own fullscreen button, a
+                -- video's, the browser's). Leaving it used to be ONE toggle of
+                -- `fullscreen`, which drops the internal AND the client half in
+                -- the same dispatch: the page's fullscreen ended, the window
+                -- left fullscreen altogether, and the tile came back -- both
+                -- layers gone from one press (the reported "exiting the full
+                -- screen also exits the video and the app's full screen
+                -- mode").
+                --
+                -- One layer at a time instead. Handing back the CLIENT half
+                -- while the compositor keeps its expanded state lands exactly
+                -- on this module's own cover: the app leaves fullscreen (its
+                -- chrome is back, the video is back in the page) and the
+                -- window still fills the monitor -- the state SUPER+F creates
+                -- on its own. The next press is then the ordinary cover exit,
+                -- measured back into the tile.
+                --
+                -- The compositor's half is stated, not toggled, for the same
+                -- reason enter() states it: a window that has drifted must land
+                -- on the cover, not one step away from it.
+                --
+                -- The window is a cover now, so it is OURS from here on: the
+                -- memory that exit() restores from has to exist even for a
+                -- window this module never put on screen. Recorded from the
+                -- live window, exactly as enter() records it, and only when
+                -- there is none (a cover already held keeps its own -- that is
+                -- the geometry it has to land back in).
+                if not (M.remember and M.remember[addr]) then
+                    local live = liveWindow(addr) or w
+                    local lw, lh, mx, my = logicalMonitor(live)
+                    M.remember[addr] = {
+                        addr = addr,
+                        wasFloating = (live.floating and true) or false,
+                        fx = live.at and live.at.x or nil,
+                        fy = live.at and live.at.y or nil,
+                        fw = live.size and live.size.x or nil,
+                        fh = live.size and live.size.y or nil,
+                        mw = lw, mh = lh, mx = mx, my = my,
+                    }
+                end
+                focusAddr(addr)
+                hl.dispatch(hl.dsp.window.fullscreen_state({
+                    internal = 2, client = 0, action = "set" }))
+                -- Returned early on purpose: the restore below puts the window
+                -- back in its tile, which is the NEXT press's job. Doing it here
+                -- would undo the cover this branch just made.
+                trace("exit " .. tostring(addr) .. " -> cover (client half only)")
+                return true
             else
                 focusAddr(addr)
                 hl.dispatch(hl.dsp.window.fullscreen_state({

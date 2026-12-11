@@ -1,0 +1,17 @@
+# The one-shot sweep behind ii-orphan-reap.timer: kills headless browsers whose
+# launcher died before closing them. The reasoning, and the four conditions a
+# process must meet before it is touched, are in extras/bin/ii-orphan-reap.
+#
+# Type=oneshot because this is a finite pass over /proc, not a daemon: it lists,
+# decides, kills and exits. Nothing to supervise, nothing to restart.
+[Unit]
+Description=Kill headless browsers left behind by a dead launcher
+Documentation=file:%h/.local/bin/ii-orphan-reap
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ii-orphan-reap
+# It kills processes it can see on this machine and nothing else; no need to
+# compete with real work, and it runs for a few milliseconds.
+Nice=10
+IOSchedulingClass=idle

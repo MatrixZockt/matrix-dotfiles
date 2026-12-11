@@ -1,0 +1,37 @@
+# Runs the park push: every app that is not the one in front has its RAM
+# reclaimed into zram, and gets it back the moment it comes forward. memory.high
+# is a soft ceiling, not a freeze -- background audio, video and downloads keep
+# running while parked.
+#
+# The script, and why it lowers memory.high on the app's own app-*.scope rather
+# than freezing it or putting the pids in a slice of its own, are in
+# extras/bin/ii-parked-mem -- read that header before changing this.
+#
+# Restart=always because this is a poller over Hyprland state: a compositor
+# reload or a crash of this unit should cost one poll interval, not the feature.
+# TimeoutStopSec is generous because stop runs the restore path, and being killed
+# mid-restore is the one way a parked app could be left throttled.
+[Unit]
+Description=Push background apps' memory into zram when RAM runs short
+Documentation=file:%h/.local/bin/ii-parked-mem
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ii-parked-mem
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+# This is housekeeping for processes that are already idle; it must never
+# compete with the app the user is actually typing into.
+Nice=10
+IOSchedulingClass=idle
+# Two seconds, not five: an app now leaves the park the moment it comes to the
+# front, and five seconds of a still-capped window is five seconds of stutter on
+# the first click. Each tick is one hyprctl query plus a read of memory.stat per
+# app scope, which is microseconds of work against the sleep between them.
+Environment=II_PARKED_POLL=1
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,20 @@
+# Every five minutes, look for headless browsers whose launcher is gone.
+#
+# Five minutes, not one second: a browser that has lost its parent holds still, so
+# there is nothing to race. The cost of being slow is that a leak lives a few
+# minutes longer, against a sweep that would otherwise wake the machine constantly
+# for a condition that appears a handful of times a week.
+#
+# OnBootSec catches whatever a crash or a reboot left behind before this timer
+# existed, so a machine that comes up with debris is clean within two minutes.
+[Unit]
+Description=Periodically reap orphaned headless browsers
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=ii-orphan-reap.service
+
+[Install]
+WantedBy=timers.target

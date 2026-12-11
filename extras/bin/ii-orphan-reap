@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# ii-orphan-reap -- kill headless browsers whose launcher is already gone.
+#
+# WHY THIS EXISTS (2026-12-11)
+#   Nine copies of Playwright's chrome-headless-shell were found running with no
+#   window, no parent and nothing talking to them: 54 processes, ~560 MB of live
+#   memory and a fifth of a core, all of it started between 13:41 and 13:58 by
+#   screenshot/probe scripts in a dashboard project. Each scope was named
+#   app-org.chromium.Chromium-<pid>.scope and each main process reported PPID 1,
+#   which on a systemd box means "reparented to init" -- i.e. whoever started it
+#   had died.
+#
+#   That is what those tools do: they spawn chrome, do their work, and call
+#   chrome.kill() as the LAST line of the happy path, while every failure path
+#   is `catch (e) { process.exit(1) }`. A script that dies -- server not up, a
+#   navigation timeout, Ctrl-C -- therefore exits and leaves a whole browser
+#   behind, and nothing in the system ever notices. Forty-odd such scripts exist
+#   in that project alone, so fixing them one by one would be a losing game and
+#   the next script written would leak again. This is the one place that makes
+#   the leak self-correcting instead.
+#
+# WHAT IT KILLS, AND WHAT IT WILL NOT TOUCH
+#   A process is a candidate only if ALL of these hold:
+#
+#     1. it is a headless browser -- the command line contains --headless, or
+#        the executable's name does (chrome-headless-shell, headless_shell);
+#     2. it has been reparented to PID 1, so no launcher is waiting on it;
+#     3. it has been alive longer than II_ORPHAN_GRACE seconds (default 90);
+#     4. nothing is connected to it: no ESTABLISHED socket. A browser that is
+#        detached but still being driven over CDP by a live tool keeps its
+#        control connection, and is left alone because of this rule alone.
+#
+#   A browser whose parent is alive is never a candidate, however headless it
+#   is, so running these tools normally is unaffected. A normal (non-headless)
+#   browser is never a candidate either -- the desktop Brave, whatever it looks
+#   like, does not match rule 1.
+#
+#   SIGTERM first, so the browser can close its own sockets and unlink its
+#   temporary profile; SIGKILL only for what is still there after the wait.
+#
+#   ii-orphan-reap              reap (this is what the timer runs)
+#   ii-orphan-reap --dry-run    say what WOULD be killed, kill nothing
+#   ii-orphan-reap --status     list candidates without touching them
+#
+# II_ORPHAN_GRACE   seconds a parentless headless browser may exist (default 90)
+# II_ORPHAN_WAIT    seconds between SIGTERM and SIGKILL (default 5)
+set -u
+
+mode=reap
+for a in "$@"; do
+    case "$a" in
+        --dry-run) mode=dry ;;
+        --status)  mode=status ;;
+        -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "ii-orphan-reap: unknown argument: $a" >&2; exit 2 ;;
+    esac
+done
+
+GRACE="${II_ORPHAN_GRACE:-90}"
+WAIT="${II_ORPHAN_WAIT:-5}"
+
+say() { printf '%s\n' "$*"; }
+log() { command -v systemd-cat >/dev/null 2>&1 && printf '%s\n' "$*" | systemd-cat -t ii-orphan-reap -p info || true; }
+
+# ── Is this pid a browser we are allowed to consider? ───────────────────────
+is_headless_browser() {
+    local p=$1 exe cmd
+    exe="$(readlink "/proc/$p/exe" 2>/dev/null)" || return 1
+    [ -n "$exe" ] || return 1
+    case "${exe##*/}" in
+        *headless*) return 0 ;;
+    esac
+    cmd="$(tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null)" || return 1
+    case " $cmd " in
+        *" --headless"*|*" --headless=new"*) return 0 ;;
+    esac
+    return 1
+}
+
+# The launcher is gone when the kernel has reparented the process to init. On a
+# systemd machine that is PID 1 (systemd itself), which is why this is PPID 1 and
+# not "no parent".
+is_orphan() {
+    local p=$1 ppid
+    ppid="$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)" || return 1
+    [ "${ppid:-0}" = 1 ]
+}
+
+# `ss` prints one line per socket and, with -p, the owning processes. A browser
+# being driven over CDP holds an ESTABLISHED connection; an abandoned one holds
+# none. Refusing to touch anything with a peer is the guard that keeps this from
+# killing a browser that is merely detached rather than abandoned.
+has_peer() {
+    command -v ss >/dev/null 2>&1 || return 1
+    ss -tnp 2>/dev/null | grep -q "pid=$1,"
+}
+
+age_of() {
+    ps -o etimes= -p "$1" 2>/dev/null | tr -d ' '
+}
+
+candidates() {
+    local p comm
+    for d in /proc/[0-9]*; do
+        p=${d#/proc/}
+        [ "$p" = "$$" ] && continue
+        comm="$(cat "/proc/$p/comm" 2>/dev/null)" || continue
+        case "$comm" in
+            *chrome*|*chromium*|*headless*|*brave*) ;;
+            *) continue ;;
+        esac
+        is_orphan "$p" || continue
+        is_headless_browser "$p" || continue
+        local age; age="$(age_of "$p")"
+        [ -n "${age:-}" ] || continue
+        [ "$age" -ge "$GRACE" ] || continue
+        has_peer "$p" && continue
+        printf '%s\t%s\t%s\n' "$p" "$age" "$comm"
+    done
+}
+
+list="$(candidates)"
+
+if [ -z "$list" ]; then
+    [ "$mode" = status ] && say "no orphaned headless browser"
+    [ "$mode" = reap ] && log "nothing to reap"
+    exit 0
+fi
+
+if [ "$mode" = status ]; then
+    printf '%8s %8s  %s\n' PID AGE COMMAND
+    printf '%s\n' "$list" | while IFS=$'\t' read -r p age comm; do
+        printf '%8s %7ss  %s\n' "$p" "$age" "$comm"
+    done
+    exit 0
+fi
+
+if [ "$mode" = dry ]; then
+    printf '%s\n' "$list" | while IFS=$'\t' read -r p age comm; do
+        say "WOULD KILL $p ($comm, orphaned ${age}s)"
+    done
+    exit 0
+fi
+
+n=0
+printf '%s\n' "$list" | while IFS=$'\t' read -r p age comm; do
+    say "reaping $p ($comm, orphaned ${age}s)"
+done
+
+# Kill the mains first: a browser's own children exit when it does, because they
+# are watching the pipe that closes with it. What is left after that is mopped up
+# by the second pass below.
+pids="$(printf '%s\n' "$list" | cut -f1)"
+
+# Everything in the same cgroup as a candidate is part of that browser (its
+# zygote, gpu, renderer and crashpad helpers). Collected BEFORE the kill, because
+# once the main process is gone its children are reparented to init and there is
+# no longer any way to tell which browser they belonged to -- which is exactly
+# the bug this script exists to clean up, and it would be a poor joke to build it
+# into the cleanup itself.
+tree=""
+for p in $pids; do
+    cg="$(sed 's/^0:://' "/proc/$p/cgroup" 2>/dev/null)"
+    [ -n "$cg" ] || continue
+    for q in $(cat "/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null); do tree="$tree $q"; done
+done
+
+kill -TERM $pids 2>/dev/null || true
+
+deadline=$((SECONDS + WAIT))
+while [ "$SECONDS" -lt "$deadline" ]; do
+    alive=0
+    for p in $pids; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done
+    [ "$alive" = 0 ] && break
+    sleep 0.25
+done
+
+for p in $pids; do
+    kill -0 "$p" 2>/dev/null || continue
+    say "  $p ignored SIGTERM, killing"
+    kill -KILL "$p" 2>/dev/null || true
+done
+
+# Second pass: the helpers from the cgroups collected above. A browser's main
+# process takes its children with it when it goes, so this usually finds nothing;
+# it is here for the case where one of them outlived its parent, and it only ever
+# touches pids that were provably part of a browser we had already decided to reap.
+sleep 1
+for p in $tree; do
+    kill -0 "$p" 2>/dev/null || continue
+    kill -KILL "$p" 2>/dev/null || true
+done
+
+count="$(printf '%s\n' "$list" | wc -l)"
+log "reaped $count orphaned headless browser(s)"
+say "reaped $count orphaned headless browser(s)"

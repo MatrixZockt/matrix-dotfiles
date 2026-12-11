@@ -158,6 +158,31 @@ if [[ $REMOVABLE_POLKIT -eq 1 ]]; then
     echo "  polkit  removable-media rule installed (mount / umount / blockdev, no password)"
 fi
 
+# Touchpad quirks: the internal pad registers clicks with nothing on it, and
+# the click arrives as a real BTN_LEFT from the pad's own button, so no
+# compositor setting can drop it. libinput's ModelTouchpadPhantomClicks quirk
+# is the documented fix. Same silent-sudo shape as the rule above: an install
+# that is already unattended must not stop to ask, and the file can always be
+# deployed by hand from extras/etc/libinput/. A reboot is needed because
+# libinput reads quirks only when it initialises a device.
+TOUCHPAD_QUIRK=0
+if [[ -f "$REPO/extras/etc/libinput/local-overrides.quirks" && $DRY_RUN -eq 0 ]]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        TOUCHPAD_QUIRK=1
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        TOUCHPAD_QUIRK=1
+    else
+        echo "  (skipped: run 'sudo bash install.sh' or copy extras/etc/libinput/local-overrides.quirks to /etc/libinput/)"
+    fi
+fi
+if [[ $TOUCHPAD_QUIRK -eq 1 ]]; then
+    sudo_or=""
+    [ "$(id -u)" -ne 0 ] && sudo_or="sudo"
+    $sudo_or install -Dm 0644 "$REPO/extras/etc/libinput/local-overrides.quirks" \
+        /etc/libinput/local-overrides.quirks
+    echo "  libinput touchpad phantom-click quirk installed (reboot to apply)"
+fi
+
 # Account recovery: ii-recover goes to /usr/local/sbin, root-owned, and its store
 # directory /var/lib/ii-recovery is created root-owned too. Both are the security
 # property, not housekeeping: the helper is run as root (pkexec from the settings
@@ -210,6 +235,57 @@ if [[ -x /usr/local/sbin/razer-blade-speakers && $DRY_RUN -eq 0 ]]; then
             /usr/lib/systemd/system-sleep/50-razer-speakers
         echo "  speaker amp resume hook installed"
     fi
+fi
+
+# HDA codec guard: the ALC298 can come back from a suspend SILENT rather than
+# dead -- answering 0x0 to every verb -- and nothing in userspace notices until
+# `pipewire` blocks inside the kernel behind it. By then no restart, no SIGKILL
+# and no userspace reset reaches the card, and only a reboot brings sound back
+# (measured 2026-12-10). The helper asks the codec a question at resume and, when
+# it does not answer, resets the HDA controller's PCI function -- which works
+# only in that first window, before anything blocks on the bus.
+#
+# Root-owned for the same reason as ii-recover: it writes /sys/bus/pci and the
+# codec's hwdep node, neither of which the session can reach, and a helper the
+# session user could rewrite would be a way to unbind the audio device. It is
+# driven by a system-sleep hook rather than a unit, because system-sleep is the
+# only path that runs as root on every resume with no polkit prompt; the hook
+# sorts before 50-razer-speakers so a reset lands before the amp registers are
+# re-written. It has no boot-time role: a reboot is the one case a reset cannot
+# help with.
+CODEC_GUARD=0
+if [[ -f "$REPO/extras/sbin/hda-codec-guard" && $DRY_RUN -eq 0 ]]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        CODEC_GUARD=1
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        CODEC_GUARD=1
+    else
+        echo "  (skipped: run 'sudo bash install.sh', or copy extras/sbin/hda-codec-guard to"
+        echo "   /usr/local/sbin/ and extras/lib/systemd/system-sleep/50-hda-codec-guard to /usr/lib/systemd/system-sleep/)"
+    fi
+fi
+if [[ $CODEC_GUARD -eq 1 ]]; then
+    sudo_or=""
+    [ "$(id -u)" -ne 0 ] && sudo_or="sudo"
+    $sudo_or install -Dm 0755 "$REPO/extras/sbin/hda-codec-guard" \
+        /usr/local/sbin/hda-codec-guard
+    $sudo_or install -Dm 0755 "$REPO/extras/lib/systemd/system-sleep/50-hda-codec-guard" \
+        /usr/lib/systemd/system-sleep/50-hda-codec-guard
+    echo "  codec guard installed (resume hook)"
+
+    # ...and the boot-time half. The codec also fails to enumerate on a cold
+    # boot (2026-12-11: "hda codecs found, mask 4", only auto_null, "Dummy
+    # Output"): the sleep hook never runs for that, and nothing else at boot
+    # touches the PCI function, so the boot unit is what makes the repair
+    # automatic instead of a reboot. Enabled here because an installed unit that
+    # is not enabled does nothing at all -- the unit is oneshot and exits in
+    # milliseconds when the codec is healthy.
+    $sudo_or install -Dm 0644 "$REPO/extras/lib/systemd/system/hda-codec-boot-guard.service" \
+        /etc/systemd/system/hda-codec-boot-guard.service
+    $sudo_or systemctl daemon-reload
+    $sudo_or systemctl enable hda-codec-boot-guard.service >/dev/null 2>&1 \
+        && echo "  codec guard enabled at boot (hda-codec-boot-guard.service)" \
+        || echo "  (could not enable hda-codec-boot-guard.service -- enable it by hand)"
 fi
 
 # Lid state at resume: this laptop's firmware never reports the lid as open

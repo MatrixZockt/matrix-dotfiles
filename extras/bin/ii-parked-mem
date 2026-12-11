@@ -1,0 +1,479 @@
+#!/bin/bash
+# Keep every paused app's RAM on the shelf instead of in RAM.
+#
+# A window dragged to the tray is still a full process tree -- WhatsApp keeps two
+# renderers, a GPU process, a network service and its zygotes alive while nobody
+# is looking at it. Measured on 2026-12-11: WhatsApp 829 MB PSS / 1.53 GB RSS,
+# Discord 702 MB, and both were parked. That is RAM held for an app that is, by
+# the definition of parking it, not being used.
+#
+# WHAT IS "PARKED" HERE (changed 2026-12-11)
+#   It used to mean "a window on special:tray". It now means EVERY app that has
+#   its own cgroup and is not the one you are looking at: the app holding the
+#   focused window, and the apps with a window on the active workspace, are the
+#   only ones left alone. Everything else -- other desktops, the tray, apps with
+#   no window at all -- gets its memory pulled in.
+#
+#   "The app" is decided by EXECUTABLE, not by cgroup: one app can own two scopes
+#   (two launches, or a wrapper and its child), and capping the half the window
+#   is not in stalls the half that is. On 2026-12-11 that froze TradingView while
+#   it was in front of the user -- see exe_of() below. An exempt app's every
+#   scope is exempt.
+#
+#   This is safe for background work, and that is the whole reason it is allowed
+#   to be this broad: memory.high is NOT a freeze, a stop, a nice+ or a cgroup
+#   freezer. It is a soft memory ceiling. The app keeps running, keeps decoding
+#   audio, keeps downloading, keeps its TCP connections; when it touches a page
+#   that was swapped out, the kernel faults it back in. A YouTube tab on another
+#   desktop keeps playing. What it loses is the RAM it was holding "just in
+#   case", which is exactly what this is for. (Frozen apps would not -- which is
+#   why this never freezes anything.)
+#
+# HOW IT WORKS
+#   For each app-*.scope under app.slice, this lowers that cgroup's memory.high
+#   to 70% of the memory it can actually be forced to give up -- anon + shmem,
+#   NOT memory.current. That distinction is the fix for 2026-12-11: Thunderbird
+#   held 802 MB of memory.current but only 61 MB of anon, and the rest was page
+#   cache and 288 MB of shmem, so a cap at "half of current" (401 MB) never
+#   touched anything and the app sat at 398 MB looking untouched. Capping
+#   against live memory asks the kernel for the pages that are worth having.
+#
+#   Two passes, on two different clocks.
+#
+#   CACHE/SHMEM IS DROPPED ALWAYS. For every app that is not in front, once its
+#   cache passes II_PARKED_CACHE_MB, memory.reclaim is handed the `file` figure.
+#   That memory is a copy of something that already has a home on disk, so it
+#   costs a re-read and nothing else -- which is why it may run with RAM to
+#   spare, and why it is the pass that actually keeps RAM from looking clogged.
+#
+#   THE LIVE-MEMORY CEILING WAITS FOR A SHORTAGE. Parking anon only happens below
+#   II_PARKED_MIN_AVAIL_PCT (25%) of MemAvailable, because reclaiming anon does
+#   not create RAM -- it spends swap and buys it back on the next touch. With
+#   14 GB free the caps bought nothing and took memory pressure to 61% on
+#   2026-12-11, which is felt as everything hanging. No shortage, no cap: any
+#   line still held is handed straight back. II_PARKED_MIN_AVAIL_PCT=101 pins the
+#   ceiling on permanently, at the cost described above.
+#
+#   Floor 96 MB: below that there is nothing to win and the ceiling would only
+#   add bookkeeping. On release the previous memory.high is written back, so the
+#   app is never left throttled.
+#
+#   Measured on a 404 MB test process in a scope of its own: memory.high=100M
+#   took it to 99 MB and swap went 3 MB -> 308 MB, i.e. the RAM really did come
+#   back and zram really did absorb it.
+#
+# WHY SOME APPS ARE STILL SKIPPED, AND IT IS NOT A BUG
+#   Reclaiming needs a cgroup of its own. Apps started from the launcher get one
+#   (app.slice/app-<name>-<pid>.scope) and are covered. Apps autostarted by the
+#   shell before 2026-12-11 -- Thunderbird, Wispr Flow, WhatsApp, Brave -- are
+#   forked into session-5.scope, which logind creates as root:root: it holds the
+#   whole desktop, so a memory.high on it would throttle the desktop, and uid
+#   1000 cannot move a process out of it either (write to cgroup.procs returns
+#   EACCES). Those are reported as skipped. Restarting the app FROM THE LAUNCHER
+#   is what moves it into a scope of its own.
+#
+#   That is also worth knowing for its own sake: it means most of the desktop has
+#   no per-app memory accounting at all.
+#
+# WHAT IT WILL NOT DO
+#   * It never sets a limit on a cgroup holding anything else: it only touches
+#     app-*.scope, which systemd creates for exactly one command.
+#   * memory.high, never memory.max: MemoryMax would OOM-kill a parked app, and
+#     the machine closing things by itself is exactly what this setup forbids.
+#   * Nothing is killed, restarted, frozen or nicened.
+#   * Stopping the unit restores every memory.high it changed.
+#
+# CAVEAT THAT IS MINE, NOT THE KERNEL'S
+#   Discord in a voice call is fine, and so is a download. If an app you are
+#   WATCHING stutters -- a video on the desktop you are not focused on, say --
+#   add its window class to II_PARKED_SKIP rather than rewriting this.
+#
+#   ii-parked-mem                 run the poller (this is what the unit runs)
+#   ii-parked-mem --status        what is held, at what line, and what is skipped
+#   ii-parked-mem --restore       give every cgroup its old line back and exit
+#   ii-parked-mem --dry-run       say what it WOULD change, change nothing
+#
+# II_PARKED_SKIP       space separated window classes never to touch
+# II_PARKED_POLL       seconds between checks (default 3)
+# II_PARKED_FLOOR_MB   never cap a cgroup holding less live memory (default 96)
+# II_PARKED_RATIO      percent of live memory to keep (default 70)
+# II_PARKED_CACHE_MB   drop a background app's cache once it exceeds this many MB
+#                      (default 192; 0 disables the cache pass)
+# II_PARKED_CACHE_COOLDOWN  seconds before the same cgroup may be dropped again
+#                      (default 120 -- dropping faster just re-reads the same
+#                      files and charges the reclaim CPU to this unit)
+# II_PARKED_MIN_AVAIL_PCT  only park while MemAvailable is below this %% of RAM
+#                      (default 25; 101 = always park). Parking exists to
+#                      relieve a shortage; caps held on a machine with RAM to
+#                      spare only force pages to swap and swap them back, which
+#                      is thrash. The cache pass ignores this setting.
+set -u
+
+SKIP="${II_PARKED_SKIP:-}"
+POLL="${II_PARKED_POLL:-3}"
+FLOOR_MB="${II_PARKED_FLOOR_MB:-96}"
+RATIO="${II_PARKED_RATIO:-70}"
+MIN_AVAIL_PCT="${II_PARKED_MIN_AVAIL_PCT:-25}"
+CACHE_MB="${II_PARKED_CACHE_MB:-192}"
+CACHE_COOLDOWN="${II_PARKED_CACHE_COOLDOWN:-120}"
+CACHE_SCAN="${II_PARKED_CACHE_SCAN:-15}"
+
+dry=0
+mode=run
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run|-n) dry=1 ;;
+        --status)     mode=status ;;
+        --restore)    mode=restore ;;
+        # Up to the line before `set -u`, so a header that grows cannot get
+        # silently cut off the way a hardcoded last line number does.
+        -h|--help)    sed -n '2,/^set -u/{/^set -u/d;p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "ii-parked-mem: unknown argument '$arg'" >&2; exit 2 ;;
+    esac
+done
+
+say()  { printf '%s\n' "$*"; }
+note() { logger -t ii-parked-mem -- "$*" 2>/dev/null || true; }
+
+uid="$(id -u)"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/ii-parked"
+state="$state_dir/lines.tsv"     # cgroup path <TAB> memory.high to put back
+mkdir -p "$state_dir" 2>/dev/null || true
+
+# The one slice a launcher-started app lands in. A path to the filesystem view
+# and the cgroup-relative prefix that /proc/<pid>/cgroup reports.
+APP_SLICE="/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/app.slice"
+APP_REL="/user.slice/user-$uid.slice/user@$uid.service/app.slice"
+
+# ── Hyprland ───────────────────────────────────────────────────────────────────
+hypr_env() {
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then return 0; fi
+    local d
+    for d in "${XDG_RUNTIME_DIR:-/run/user/$uid}"/hypr/*; do
+        [ -d "$d" ] || continue
+        HYPRLAND_INSTANCE_SIGNATURE="$(basename "$d")"
+        export HYPRLAND_INSTANCE_SIGNATURE
+        return 0
+    done
+    return 1
+}
+
+# pid<TAB>class<TAB>workspace<TAB>focused for every mapped window.
+#
+# One hyprctl call, not three: the focused window is the client with
+# focusHistoryID 0, and its workspace is the workspace being looked at, so
+# `clients -j` already answers what activewindow and activeworkspace were each
+# asked separately. That was three hyprctl+python3 pairs per tick -- three
+# process spawns a second, on a poll that runs for the life of the session.
+clients() {
+    hypr_env || return 1
+    hyprctl clients -j 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for c in d:
+    p = c.get("pid") or 0
+    if p <= 1:
+        continue
+    print("%d\t%s\t%s\t%d" % (
+        p, c.get("class") or "", (c.get("workspace") or {}).get("name") or "",
+        1 if c.get("focusHistoryID") == 0 else 0))
+'
+}
+
+cg_of() { awk -F: '$1==0{print $3; exit}' /proc/"$1"/cgroup 2>/dev/null; }
+
+# The program a process is running. Used to recognise the SAME app across two
+# cgroups, which is not hypothetical: TradingView on 2026-12-11 had
+# app-TradingView-2590426.scope (300 MB, the window) and
+# app-tradingview-2590436.scope (63 MB, its helper), from two launches. Only the
+# window's scope was exempt, so the helper half stayed throttled and the app, in
+# front of the user, froze solid. Cgroup equality is not app identity; the
+#
+# Cached, because /proc/<pid>/exe cannot change for the life of a process and
+# this is asked of every process in every scope on every tick. The cache is
+# dropped wholesale when it grows past a few hundred entries, which is the
+# point at which it is probably holding dead pids rather than useful answers.
+declare -A exe_cache=()
+exe_of() {
+    local p="$1"
+    if [ -n "${exe_cache[$p]:-}" ]; then printf '%s' "${exe_cache[$p]}"; return 0; fi
+    local e; e="$(readlink -f "/proc/$p/exe" 2>/dev/null)"
+    [ -n "$e" ] || return 1
+    [ "${#exe_cache[@]}" -gt 400 ] && exe_cache=()
+    exe_cache["$p"]="$e"
+    printf '%s' "$e"
+}
+
+# "<live> <file>" for a cgroup, in bytes: live is anon+shmem (what a cap can
+# actually take back), file is the cache copy (what can be dropped for free).
+# One awk per scope per tick instead of three separate readers.
+stats_of() {
+    awk '/^anon /{a=$2} /^shmem /{s=$2} /^file /{f=$2}
+         END{printf "%d %d", (a+0)+(s+0), (f+0)}' "$1/memory.stat" 2>/dev/null
+}
+
+live_of() { local s; s="$(stats_of "$1")"; printf '%s' "${s%% *}"; }
+
+# The line to cap at: RATIO% of live memory, never below the floor.
+target_line() {  # bytes -> bytes
+    local live="$1" keep=$(( $1 * RATIO / 100 )) floor=$(( FLOOR_MB * 1048576 ))
+    [ "$keep" -lt "$floor" ] && keep=$floor
+    printf '%s' "$keep"
+}
+
+# ── state ──────────────────────────────────────────────────────────────────────
+state_has() { [ -f "$state" ] && awk -F'\t' -v p="$1" '$1==p{f=1} END{exit !f}' "$state"; }
+state_add() {
+    [ "$dry" = 1 ] && return 0
+    state_has "$1" && return 0
+    printf '%s\t%s\n' "$1" "$2" >> "$state"
+}
+state_drop() {
+    [ -f "$state" ] || return 0
+    [ "$dry" = 1 ] && return 0
+    awk -F'\t' -v p="$1" '$1!=p' "$state" > "$state.tmp" && mv -f "$state.tmp" "$state"
+}
+
+# Give every cgroup we touched its old line back. Used by --restore and on TERM,
+# so stopping the unit can never leave an app throttled.
+restore_all() {
+    local cg old fs n=0
+    [ -f "$state" ] || { say "nothing to restore"; return 0; }
+    while IFS=$'\t' read -r cg old; do
+        [ -n "${cg:-}" ] || continue
+        fs="/sys/fs/cgroup$cg"
+        if [ -d "$fs" ] && [ -w "$fs/memory.high" ]; then
+            if [ "$dry" = 1 ]; then
+                say "WOULD RESTORE $cg -> $old"
+            else
+                printf '%s' "$old" > "$fs/memory.high" 2>/dev/null && n=$((n + 1))
+            fi
+        fi
+        state_drop "$cg"
+    done < "$state"
+    say "restored $n cgroup(s)"
+    note "restored $n cgroup(s)"
+}
+
+show_status() {
+    local cg old fs live n=0
+    if [ -f "$state" ] && [ -s "$state" ]; then
+        while IFS=$'\t' read -r cg old; do
+            [ -n "${cg:-}" ] || continue
+            fs="/sys/fs/cgroup$cg"
+            if [ -d "$fs" ]; then
+                live=$(( $(live_of "$fs") / 1048576 ))
+                printf '%-52s live %4s MB  high %-10s was %s\n' "${cg##*/}" "$live" \
+                    "$(cat "$fs/memory.high" 2>/dev/null)" "$old"
+                n=$((n + 1))
+            else
+                printf '%-52s gone\n' "${cg##*/}"
+            fi
+        done < "$state"
+    fi
+    [ "$n" = 0 ] && say "no parked app is currently held"
+    printf 'swap used: %s MB of %s MB\n' \
+        "$(awk '/^SwapTotal/{t=$2} /^SwapFree/{f=$2} END{print int((t-f)/1024)}' /proc/meminfo)" \
+        "$(awk '/^SwapTotal/{print int($2/1024)}' /proc/meminfo)"
+}
+
+[ "$mode" = status ] && { show_status; exit 0; }
+[ "$mode" = restore ] && { restore_all; exit 0; }
+
+if [ "$dry" = 0 ]; then
+    exec 9>"${XDG_RUNTIME_DIR:-/run/user/$uid}/ii-parked-mem.lock" 2>/dev/null
+    if ! flock -n 9; then say "ii-parked-mem: already running"; exit 0; fi
+fi
+
+trap 'restore_all; exit 0' TERM INT
+
+# "$dry" is 0 when not dry, and 0 is a non-empty string, so it cannot be used
+# as a truth test -- that is how the first version announced "dry run" on every
+# real run.
+sfx=""
+[ "$dry" = 1 ] && sfx=", dry run"
+say "ii-parked-mem: every app but the one in front, at ${RATIO}% of live memory (floor ${FLOOR_MB} MB, poll ${POLL}s${sfx})"
+note "started (poll=$POLL floor=${FLOOR_MB}MB ratio=$RATIO dry=$dry)"
+
+skipped_reported=""
+# cgroup -> the SECONDS at which its cache was last dropped. Without this the
+# pass fires on every tick for an app that keeps reading files (a chat client
+# streaming, a browser tab), which is drop -> re-read -> drop, forever, and the
+# CPU for that reclaim is charged to this unit.
+declare -A last_drop=()
+
+while :; do
+    # Capacity decides what is DONE, not whether anything happens: cache is
+    # dropped on its own schedule whatever the free memory, while capping live
+    # memory waits for a shortage, because that one spends swap and gets it back
+    # on the next touch. 61% memory pressure on 2026-12-11 came from holding
+    # those caps while 14 GB was free.
+    avail_pct="$(awk '/^MemAvailable/{a=$2} /^MemTotal/{t=$2} END{if(t>0) printf "%d", a*100/t; else print 100}' /proc/meminfo)"
+    short=0
+    [ "$avail_pct" -lt "$MIN_AVAIL_PCT" ] && short=1
+
+    # When there is nothing to do -- no shortage, nothing held, and not a cache
+    # scan tick -- the only work is the one hyprctl that tells us that. Scanning
+    # fourteen scopes every second to discover they are all below the threshold
+    # cost a quarter of a core, measured, which is absurd for a daemon whose job
+    # is to be idle most of the time.
+    cache_scan=0
+    if [ "$SECONDS" -ge "${next_scan:-0}" ]; then
+        cache_scan=1
+        next_scan=$(( SECONDS + CACHE_SCAN ))
+    fi
+    held=0
+    [ -f "$state" ] && [ -s "$state" ] && held=1
+    if [ "$short" = 0 ] && [ "$held" = 0 ] && [ "$cache_scan" = 0 ]; then
+        sleep "$POLL"; continue
+    fi
+
+    map="$(clients)" || { sleep "$POLL"; continue; }
+
+    # What stays out of the park: the focused window's app, and every app with a
+    # window on the workspace being looked at (two windows side by side are both
+    # "in front", even though only one has the keyboard).
+    fp=0
+    active_ws=""
+    while IFS=$'\t' read -r pid _c ws foc; do
+        [ "${foc:-0}" = 1 ] || continue
+        fp="$pid"; active_ws="$ws"; break
+    done <<< "$map"
+    focused_cg=""
+    [ "${fp:-0}" -gt 1 ] && focused_cg="$(cg_of "$fp")"
+
+    declare -A cls_of=()
+    exempt=""
+    exempt_exe=""
+    while IFS=$'\t' read -r pid class ws _foc; do
+        [ -n "${pid:-}" ] || continue
+        cg="$(cg_of "$pid")"
+        [ -n "$cg" ] || continue
+        case " ${cls_of[$cg]:-} " in
+            *" $class "*) ;;
+            *) cls_of["$cg"]="${cls_of[$cg]:-} $class" ;;
+        esac
+        if [ "$cg" = "$focused_cg" ] || { [ -n "$active_ws" ] && [ "$ws" = "$active_ws" ]; }; then
+            case " $exempt " in *"|$cg|"*) ;; *) exempt="$exempt |$cg|" ;; esac
+            e="$(exe_of "$pid")"
+            [ -n "$e" ] && exempt_exe="$exempt_exe|$e|"
+        fi
+    done <<< "$map"
+
+    want=""
+    for fs in "$APP_SLICE"/app-*.scope; do
+        [ -d "$fs" ] || continue
+        name="${fs##*/}"
+        cg="$APP_REL/$name"
+
+        case " $exempt " in *"|$cg|"*) continue ;; esac
+
+        # The same program in another cgroup is still the app in front. Checked
+        # by executable rather than by name, because two launches of one app get
+        # two scopes with names that can differ in case (`TradingView` vs
+        # `tradingview`) and a class (`brave-browser`) that need not appear in
+        # the scope name at all (`app-org.chromium.Chromium-62303`).
+        busy=0
+        for p in $(cat "$fs/cgroup.procs" 2>/dev/null); do
+            e="$(exe_of "$p")"
+            [ -n "$e" ] || continue
+            case "$exempt_exe" in *"|$e|"*) busy=1; break ;; esac
+        done
+        [ "$busy" = 1 ] && continue
+
+        # II_PARKED_SKIP keeps a class out even when it is not in front.
+        skip=0
+        for k in ${cls_of[$cg]:-}; do
+            case " $SKIP " in *" $k "*) skip=1; break ;; esac
+        done
+        [ "$skip" = 1 ] && continue
+
+        # ── Cache and shmem: fair game at any time ──────────────────────────
+        #
+        # memory.stat's `file` includes shmem, and both are copies of state that
+        # already has a home -- on disk, or in swap after writeback -- so this
+        # costs a re-read and never changes what the app does. That is the whole
+        # reason it is allowed to run with RAM to spare: it does not spend swap
+        # on anything the app cannot get back without the app running.
+        #
+        # Asynchronous, because writing memory.reclaim blocks its writer
+        # (measured 1.5 s for 230 MB on this kernel) and this loop drives the
+        # park/unpark timing. Bounded by the figure it reads, and self-limiting:
+        # once the cache is gone there is nothing above the threshold until the
+        # app reads files again.
+        read -r live file_bytes <<< "$(stats_of "$fs")"
+        # No entry yet means "never dropped", not "dropped at zero": comparing
+        # against an empty baseline held the first drop back for a whole cooldown.
+        due=0
+        if [ -z "${last_drop[$cg]:-}" ] \
+           || [ $(( SECONDS - ${last_drop[$cg]} )) -ge "$CACHE_COOLDOWN" ]; then due=1; fi
+        if [ "$cache_scan" = 1 ] && [ "${file_bytes:-0}" -gt $(( CACHE_MB * 1048576 )) ] \
+           && [ "$due" = 1 ]; then
+            last_drop[$cg]=$SECONDS
+            if [ "$dry" = 1 ]; then
+                say "WOULD DROP $(( file_bytes / 1048576 )) MB of cache from $name"
+            else
+                ( printf '%s' "$file_bytes" > "$fs/memory.reclaim" ) >/dev/null 2>&1 &
+                say "dropped $(( file_bytes / 1048576 )) MB of cache from $name"
+                note "dropped $(( file_bytes / 1048576 ))MB cache from $cg"
+            fi
+        fi
+
+        [ "$short" = 1 ] || continue
+        want="$want |$cg|"
+
+        if [ ! -w "$fs/memory.high" ]; then
+            case "$skipped_reported" in
+                *"|$cg|"*) ;;
+                *) skipped_reported="$skipped_reported|$cg|"
+                   say "skip $name: not writable by this user"; note "skip $cg" ;;
+            esac
+            continue
+        fi
+        state_has "$cg" && continue
+
+        [ "${live:-0}" -gt $(( FLOOR_MB * 1048576 )) ] || continue
+        new="$(target_line "$live")"
+        old="$(cat "$fs/memory.high" 2>/dev/null || echo max)"
+        [ "$old" = "$new" ] && continue
+
+        if [ "$dry" = 1 ]; then
+            say "WOULD CAP $name at $(( new / 1048576 )) MB (live $(( live / 1048576 )) MB, high was $old)"
+            continue
+        fi
+        state_add "$cg" "$old"
+        if printf '%s' "$new" > "$fs/memory.high" 2>/dev/null; then
+            say "capped $name at $(( new / 1048576 )) MB (live was $(( live / 1048576 )) MB)"
+            note "capped $cg at $(( new / 1048576 ))MB (live $(( live / 1048576 ))MB)"
+        else
+            state_drop "$cg"
+        fi
+    done
+
+    # Out: anything we hold that came back to the front, or has gone.
+    if [ -f "$state" ] && [ -s "$state" ]; then
+        while IFS=$'\t' read -r cg old; do
+            [ -n "${cg:-}" ] || continue
+            case " $want " in *"|$cg|"*) continue ;; esac
+            fs="/sys/fs/cgroup$cg"
+            # --dry-run must not change anything, including here: this branch
+            # used to write the old line back even when it was only asked what
+            # it WOULD do.
+            if [ "$dry" = 1 ]; then
+                say "WOULD RELEASE ${cg##*/} (high back to $old)"
+                continue
+            fi
+            if [ -d "$fs" ] && [ -w "$fs/memory.high" ]; then
+                printf '%s' "$old" > "$fs/memory.high" 2>/dev/null || true
+                say "released ${cg##*/} (high back to $old)"
+                note "released $cg -> $old"
+            fi
+            state_drop "$cg"
+        done < "$state"
+    fi
+
+    sleep "$POLL"
+done

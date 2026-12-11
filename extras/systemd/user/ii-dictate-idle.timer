@@ -1,0 +1,15 @@
+[Unit]
+Description=Check whether the dictation server has been idle long enough to unload
+
+[Timer]
+# One minute is the unit of the counter in ii-dictate-idle: the script compares
+# CPU usage between two ticks, so a tick is one "idle minute". OnBootSec is later
+# than the server's own start, so the first tick has a real CPU reading to
+# compare against rather than an absent one.
+OnBootSec=4min
+OnUnitActiveSec=1min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

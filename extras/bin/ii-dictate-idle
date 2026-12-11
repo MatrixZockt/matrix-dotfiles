@@ -1,0 +1,99 @@
+#!/bin/bash
+# Unload the dictation model when nobody is dictating.
+#
+# dictate-server.service holds ggml-large-v3-turbo (q5_0) in RAM together with
+# its CUDA context so a dictation answers in ~0.2 s instead of spending a second
+# or two loading weights. Measured on 2026-12-11: 619 MB resident, held around
+# the clock, for a feature used a few times a day. That is the single largest
+# piece of RAM on this desktop that is doing nothing at all.
+#
+# The trade has to be made carefully, because the cost of getting it wrong is
+# already in dictate.sh's history: on 2026-11-18 a dictation that missed a
+# restarting server fell through to whisper-cli and took 39 s for 2.6 s of
+# audio. So this only STOPS the server; dictate.sh starts it again the moment a
+# dictation arrives and waits for the port (dictate.sh, the "not answering"
+# branch), which is ~2-4 s against that 39 s.
+#
+# HOW IDLE IS JUDGED: the unit's own CPUAccountingNSec. A warm server blocked in
+# accept() costs about 0.5 ms of CPU per second, so one minute of no dictation
+# advances the counter by tens of milliseconds, while a single request costs
+# 200-1000 ms. Comparing the counter between two ticks of a one-minute timer
+# therefore separates "served somebody" from "sat still" with no hooks in the
+# server and nothing to parse out of its log.
+#
+# It will not stop the server mid-request: a request in flight spends CPU inside
+# the measured window, so the tick that sees it resets the count.
+#
+#   ii-dictate-idle            one check (this is what the timer runs)
+#   ii-dictate-idle --status   what it currently thinks, changes nothing
+#
+# II_DICTATE_IDLE_MIN        ticks of stillness before stopping (default 5, and
+#                            a tick is one minute -- see the timer)
+# II_DICTATE_TOLERANCE_MS    CPU below this in one tick counts as idle (200)
+set -u
+
+UNIT=dictate-server.service
+IDLE_TICKS="${II_DICTATE_IDLE_MIN:-5}"
+TOL_MS="${II_DICTATE_TOLERANCE_MS:-200}"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/ii-dictate-idle"
+mkdir -p "$state_dir" 2>/dev/null || true
+last_file="$state_dir/last"
+count_file="$state_dir/count"
+
+say()  { printf '%s\n' "$*"; }
+note() { logger -t ii-dictate-idle -- "$*" 2>/dev/null || true; }
+
+check_only=0
+case "${1:-}" in
+    --status) check_only=1 ;;
+    # Up to the line before `set -u`: the old fixed range ran past the header
+    # and printed `set -u` and `UNIT=` as if they were part of the help.
+    -h|--help) sed -n '2,/^set -u/{/^set -u/d;p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    '') ;;
+    *) echo "ii-dictate-idle: unknown argument '$1'" >&2; exit 2 ;;
+esac
+
+if ! systemctl --user is-active --quiet "$UNIT"; then
+    [ "$check_only" = 1 ] && say "$UNIT is not running -- something else must start it"
+    printf '0' > "$count_file" 2>/dev/null || true
+    exit 0
+fi
+
+cpu="$(systemctl --user show -p CPUUsageNSec --value "$UNIT" 2>/dev/null)"
+case "$cpu" in ''|*[!0-9]*) say "no CPU accounting for $UNIT"; exit 0 ;; esac
+
+prev="$(cat "$last_file" 2>/dev/null || true)"
+count="$(cat "$count_file" 2>/dev/null || true)"
+case "$count" in ''|*[!0-9]*) count=0 ;; esac
+
+if [ -z "$prev" ] || [ "$cpu" -lt "$prev" ]; then
+    # No sample yet, or the counter went backwards: the unit was restarted, so
+    # this is a fresh server no matter what the old count said.
+    count=0
+    delta_ms=0
+else
+    delta_ms=$(( (cpu - prev) / 1000000 ))
+    if [ "$delta_ms" -lt "$TOL_MS" ]; then
+        count=$(( count + 1 ))
+    else
+        count=0
+    fi
+fi
+
+if [ "$check_only" = 1 ]; then
+    say "$UNIT: ${delta_ms} ms CPU since the last tick, idle ticks ${count}/${IDLE_TICKS}"
+    exit 0
+fi
+
+printf '%s' "$cpu" > "$last_file" 2>/dev/null || true
+printf '%s' "$count" > "$count_file" 2>/dev/null || true
+
+[ "$count" -ge "$IDLE_TICKS" ] || exit 0
+
+if systemctl --user stop "$UNIT" 2>/dev/null; then
+    printf '0' > "$count_file" 2>/dev/null || true
+    say "stopped $UNIT after ${count} idle minutes"
+    note "stopped $UNIT after ${count} idle ticks (delta ${delta_ms}ms)"
+else
+    say "could not stop $UNIT" >&2
+fi

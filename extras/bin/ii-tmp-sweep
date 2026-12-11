@@ -1,0 +1,155 @@
+#!/bin/bash
+# Sweep scratch out of /tmp.
+#
+# /tmp is a 16 GiB tmpfs on this machine, so a file sitting in it is RAM that no
+# process will hand back until the file is unlinked. On 2026-12-10 the desktop
+# was reading "18 GiB used, nothing open" and 1.6 GiB of that was bundler and
+# profiler scratch in /tmp, with more arriving hourly. This is the missing half
+# of ii-temp-cleanup, which only ever swept ~/Temp.
+#
+# It is a SEPARATE script and not a second caller of ii-temp-cleanup on purpose:
+# that one refuses /tmp outright, and it should keep refusing -- /tmp needs rules
+# ~/Temp does not, and quietly loosening a guard so one script can serve two
+# folders is how a mistyped variable starts moving the wrong things.
+#
+#   ii-tmp-sweep                 sweep entries unused for 24 hours
+#   ii-tmp-sweep --dry-run       say what WOULD go, trash nothing
+#   II_TMP_HOURS=3 ii-tmp-sweep  a different age (testing, or after a long build)
+#
+# WHAT GOES: a top-level entry whose newest clock -- atime, mtime or ctime, of
+# the entry itself and of everything inside it -- is older than the age limit.
+#
+# WHAT IS NEVER TOUCHED:
+#   * dot-entries. /tmp/.X11-unix, .ICE-unix and .org.chromium.* are live IPC
+#     state; a display server that loses its socket directory does not recover
+#     without a restart.
+#   * anything a process still holds open. Every /proc/*/fd is read once per run
+#     and an entry is skipped if any open path lives inside it. A socket is not a
+#     path, so entries CONTAINING a socket are skipped too -- that is what
+#     protects /tmp/pulse-* and a JVM's /tmp/hsperfdata_*.
+#   * names on the KEEP list below: systemd-private-* (a service's own
+#     PrivateTmp, and it deletes its own), snap.* and hsperfdata_*.
+#   * files belonging to another user, which this cannot remove anyway.
+#
+# WHERE IT GOES: the Trash, via the same `gio trash` the file manager uses, so a
+# swept file is restorable from ~/.local/share/Trash. If the trash refuses, the
+# entry stays and the log says FAILED. This script never falls back to deleting:
+# /tmp entries are other sessions' work as often as they are junk.
+#
+# COST: one find over /tmp and one pass over /proc/*/fd per run. The first
+# version re-walked each entry's subtree and re-grepped the open-file list per
+# entry and took minutes on a 950-entry /tmp; the aggregates below are why this
+# returns in about a second.
+set -u
+
+dir=/tmp
+hours="${II_TMP_HOURS:-24}"
+dry=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run|-n) dry=1 ;;
+        -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "ii-tmp-sweep: unknown argument '$arg'" >&2; exit 2 ;;
+    esac
+done
+
+say() { printf '%s\n' "$*"; }
+note() { logger -t ii-tmp-sweep -- "$*" 2>/dev/null || true; }
+
+command -v gio >/dev/null 2>&1 || {
+    say "ii-tmp-sweep: gio not found; cannot trash anything" >&2
+    exit 1
+}
+
+[ -d "$dir" ] || { say "ii-tmp-sweep: $dir is not a directory; nothing to do"; exit 0; }
+
+me="$(id -u)"
+now="$(date +%s)"
+cutoff=$(( now - hours * 3600 ))
+
+# One walk of /tmp: newest clock per top-level entry, and whether it holds a
+# socket. Second field of the output is 1 when a socket was seen.
+stats="$(
+    find "$dir" -mindepth 1 -maxdepth 5 -printf '%p\t%y\t%A@\t%T@\t%C@\n' 2>/dev/null |
+    awk -F'\t' '
+        {
+            p = $1; sub("^/tmp/", "", p)
+            if (p ~ /^\./) next
+            top = p; if (sub("/.*", "", top)) { }        # first path component
+            if (!(top in maxc)) maxc[top] = 0
+            if ($2 == "s") sock[top] = 1
+            for (i = 3; i <= 5; i++) {
+                t = $i; sub(/\..*/, "", t); t += 0
+                if (t > maxc[top]) maxc[top] = t
+            }
+        }
+        END { for (k in maxc) printf "%s\t%d\t%d\n", k, maxc[k], (k in sock ? 1 : 0) }
+    '
+)"
+
+# Paths any process still holds open, restricted to /tmp. Sockets show up as
+# "socket:[n]" here, not as paths -- hence the socket test above.
+open_paths="$(
+    find /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n' 2>/dev/null |
+    grep -F -- "$dir/"
+)"
+
+in_use() {
+    [ -n "$open_paths" ] || return 1
+    printf '%s\n' "$open_paths" | grep -qF -- "$1"
+}
+
+keep_name() {
+    case "${1##*/}" in
+        systemd-private-*|snap.*|hsperfdata_*) return 0 ;;
+    esac
+    return 1
+}
+
+gone=0
+freed_kb=0
+considered=0
+
+while IFS=$'\t' read -r name last has_sock; do
+    [ -n "${name:-}" ] || continue
+    entry="$dir/$name"
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    considered=$(( considered + 1 ))
+
+    keep_name "$entry" && { say "KEEP     $name  (protected name)"; continue; }
+
+    if [ "$last" -gt "$cutoff" ]; then
+        say "KEEP     $name  ($(( (now - last) / 3600 ))h old, under ${hours}h)"
+        continue
+    fi
+
+    owner="$(stat -c %u -- "$entry" 2>/dev/null || echo -1)"
+    [ "$owner" = "$me" ] || { say "KEEP     $name  (owned by uid $owner)"; continue; }
+
+    [ "$has_sock" = 1 ] && { say "KEEP     $name  (contains a socket)"; continue; }
+    in_use "$entry" && { say "KEEP     $name  (open by a process)"; continue; }
+
+    size_kb="$(du -sk -- "$entry" 2>/dev/null | awk '{print $1}')"
+    size_kb="${size_kb:-0}"
+    age_h=$(( (now - last) / 3600 ))
+
+    if [ "$dry" = 1 ]; then
+        say "WOULD GO $name  (${age_h}h old, $(( size_kb / 1024 )) MB)"
+        gone=$(( gone + 1 )); freed_kb=$(( freed_kb + size_kb ))
+        continue
+    fi
+
+    if gio trash -- "$entry" 2>/dev/null; then
+        say "TRASHED  $name  (${age_h}h old, $(( size_kb / 1024 )) MB)"
+        note "trashed $name (${age_h}h old, $(( size_kb / 1024 )) MB)"
+        gone=$(( gone + 1 )); freed_kb=$(( freed_kb + size_kb ))
+    else
+        say "FAILED   $name  (gio trash refused; left in place)" >&2
+        note "FAILED $name (gio trash refused)"
+    fi
+done <<< "$stats"
+
+verb="trashed"
+[ "$dry" = 1 ] && verb="would trash"
+say "ii-tmp-sweep: $verb $gone of $considered entries, $(( freed_kb / 1024 )) MB (age limit ${hours}h)"
+note "$verb $gone of $considered entries, $(( freed_kb / 1024 )) MB"

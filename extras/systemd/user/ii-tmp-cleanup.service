@@ -1,0 +1,23 @@
+[Unit]
+Description=/tmp sweep (RAM-backed here; entries unused for 24 hours go to the Trash)
+
+[Service]
+Type=oneshot
+# /tmp is a 16 GiB tmpfs on this machine, so everything left in it is a slice of
+# RAM that nothing gives back until the file is unlinked. Build scratch
+# (bundler/tsc/esbuild output, profiler dumps, screenshot trees) accumulates
+# there in the gigabytes within a day and is what "nothing is open but RAM is
+# 60%" actually was on 2026-12-10.
+#
+# ii-tmp-sweep, not ii-temp-cleanup: that script refuses /tmp by design, and
+# this one carries the stricter rules /tmp needs (open handles, sockets,
+# dot-entries). It trashes rather than deletes, so a swept entry is restorable
+# from ~/.local/share/Trash.
+#
+# 24 hours, not the 48 used for ~/Temp: scratch in /tmp is meant to be dead by
+# tomorrow, and the sweep only takes entries whose newest atime/mtime/ctime is
+# older than that. The age is the script's default.
+ExecStart=%h/.local/bin/ii-tmp-sweep
+# Eventually-consistent housekeeping: one journal line, never a unit stuck in
+# "failed" until someone notices.
+SuccessExitStatus=0

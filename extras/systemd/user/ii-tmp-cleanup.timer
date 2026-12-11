@@ -1,0 +1,15 @@
+[Unit]
+Description=Hourly sweep of /tmp (RAM-backed tmpfs)
+
+[Timer]
+# Hourly, because /tmp regrows in hours rather than days: the 24-hour age rule
+# is the guard rail, the hourly tick is what keeps the backlog small. Off-phase
+# with ii-temp-cleanup.timer (RandomizedDelaySec) so the two sweeps do not run
+# together.
+OnCalendar=hourly
+OnBootSec=10min
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

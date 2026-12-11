@@ -1,0 +1,9 @@
+[Unit]
+Description=Unload the dictation model once it has been idle
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ii-dictate-idle
+# A check that cannot run is not a failure worth a red unit: the next tick tries
+# again, and the server simply stays warm (which is the old behaviour anyway).
+SuccessExitStatus=0

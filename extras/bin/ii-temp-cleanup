@@ -1,35 +1,42 @@
 #!/bin/bash
-# Delete what has been sitting in the temporary folder for three days.
+# Move what has been sitting unused in the temporary folder to the Trash.
 #
-# The folder is ~/Temp -- the one pinned in the file manager's sidebar as the
-# place to drop something you do not intend to keep. "Temporary" only meant
-# "I will remember to clean this up", which never happens; this makes it true on
-# its own (REQUESTED 2026-11-15: "so every time I put the file after three days
-# it will be deleted").
+# The folder is ~/Temp -- the one in the file manager's sidebar as the place to
+# drop something you do not intend to keep. "Temporary" only meant "I will
+# remember to clean this up", which never happens; this makes it true on its own.
 #
-# Run by ii-temp-cleanup.timer once a day. Safe to run by hand at any time:
+# Run by ii-temp-cleanup.timer once an hour. Safe to run by hand at any time:
 #
-#   ii-temp-cleanup              sweep ~/Temp, deleting entries older than 3 days
-#   ii-temp-cleanup --dry-run    say what WOULD go, delete nothing
-#   II_TEMP_DIR=/some/dir ii-temp-cleanup    sweep another folder (the test path)
+#   ii-temp-cleanup                        sweep ~/Temp, trashing entries
+#                                          unused for 48 hours
+#   ii-temp-cleanup --dry-run              say what WOULD go, trash nothing
+#   II_TEMP_HOURS=6 ii-temp-cleanup        a different age (testing)
+#   II_TEMP_DIR=/some/dir ii-temp-cleanup  sweep another folder (the test path)
 #
-# WHAT "OLDER" MEANS: the entry's own mtime, not the newest file inside it. Write
-# to a file and its clock restarts; drag a file in and its clock restarts. A
-# folder is judged by when it was last changed itself, so a folder full of old
-# files can survive while its own timestamp is fresh -- that is the surprising
-# half of mtime, and the reason the log prints the timestamp it decided on.
+# WHAT GOES: an entry that has not been used for 48 hours. "Used" is the newest
+# of its three clocks -- atime (opened/read), mtime (written) and ctime (moved
+# here, renamed, chmodded) -- so copying a file in restarts its 48 hours just as
+# opening it does. For a folder the newest clock across everything INSIDE it
+# counts too: a project folder whose own mtime never moves while you edit a file
+# in it is still in use, and must not be swept out from under the edit.
+#
+# WHERE IT GOES: the recycle bin, not the bit bucket. `gio trash` is the same
+# call the file manager's own Delete uses, so a swept file can be restored from
+# ~/.local/share/Trash exactly like one deleted by hand. If the trash refuses
+# (no trash support, a broken gio), the entry stays where it is and the log says
+# FAILED -- this script never falls back to deleting.
 #
 # WHAT IS NEVER TOUCHED:
 #   * dot-entries -- ~/Temp/.claude and ~/Temp/.freebuff are tool state that
 #     happens to live there, not files a person put in a temporary folder.
-#     Deleting them would break whichever tool wrote them, three days later,
-#     with nothing in the folder to point at.
+#     Trashing them would break whichever tool wrote them, two days later, with
+#     nothing in the folder to point at.
 #   * anything outside the folder -- no symlink is followed, so a link to a
-#     real directory is removed as the link, never as what it points at.
+#     real directory is moved as the link, never as what it points at.
 set -u
 
 dir="${II_TEMP_DIR:-$HOME/Temp}"
-days="${II_TEMP_DAYS:-3}"
+hours="${II_TEMP_HOURS:-48}"
 dry=0
 [ "${1:-}" = "--dry-run" ] && dry=1
 
@@ -39,7 +46,7 @@ log="$log_dir/temp-cleanup.log"
 say() { printf '%s\n' "$*"; }
 note() {
     # The log is for "what happened while I was not looking", so it only needs
-    # to be readable: one line per sweep, one per deleted entry, trimmed when it
+    # to be readable: one line per sweep, one per moved entry, trimmed when it
     # grows past a few hundred KB.
     mkdir -p "$log_dir" 2>/dev/null
     printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$log" 2>/dev/null
@@ -51,9 +58,9 @@ if [ ! -d "$dir" ]; then
     exit 0
 fi
 
-# A guard, not a feature: this script deletes, so a mistyped II_TEMP_DIR must not
-# be able to point it at $HOME or at / . The real folder is always a directory
-# inside the home directory.
+# A guard, not a feature: this script MOVES files, so a mistyped II_TEMP_DIR
+# must not be able to point it at $HOME or at / . The real folder is always a
+# directory inside the home directory.
 case "$(readlink -f -- "$dir")" in
     "$(readlink -f -- "$HOME")"|"/"|"/home"|"/tmp")
         say "ii-temp-cleanup: refusing to sweep $dir" >&2
@@ -62,39 +69,80 @@ case "$(readlink -f -- "$dir")" in
         ;;
 esac
 
-minutes=$((days * 1440))
+if ! command -v gio >/dev/null 2>&1; then
+    # Deleting instead is not the same promise, and this script is named for the
+    # promise. Do nothing loudly rather than empty the folder for good.
+    say "ii-temp-cleanup: gio is missing; cannot move anything to the Trash" >&2
+    note "skip: gio missing, nothing moved"
+    exit 0
+fi
+
+# Newest of atime/mtime/ctime for one entry, recursing into a folder: opening a
+# file is using the folder it sits in, even though the folder's own timestamps
+# never move for an edit. Prints seconds since the epoch, or nothing on failure.
+last_use() {
+    if [ -d "$1" ] && [ ! -L "$1" ]; then
+        find "$1" -printf '%A@\n%T@\n%C@\n' 2>/dev/null |
+            awk 'BEGIN { m = 0 } { v = $1 + 0; if (v > m) m = v } END { if (m > 0) printf "%d", m }'
+    else
+        stat -c '%X %Y %Z' -- "$1" 2>/dev/null |
+            awk 'BEGIN { m = 0 } { for (i = 1; i <= NF; i++) { v = $i + 0; if (v > m) m = v } } END { if (m > 0) printf "%d", m }'
+    fi
+}
+
+now=$(date +%s)
+cutoff=$((now - hours * 3600))
 count=0
+failed=0
 freed=0
 
-# -maxdepth 1: the top level of the folder is what ages. An old folder takes its
-# contents with it, which is why -exec rm -rf is used rather than rm.
+# -maxdepth 1: the top level of the folder is what ages, and an old folder
+# takes everything in it along. Symlinks are entries like any other and are
+# moved as links -- last_use() never stats through one.
 while IFS= read -r -d '' entry; do
     name=${entry##*/}
-    when=$(date -r "$entry" '+%F %T' 2>/dev/null || echo '?')
+    ts=$(last_use "$entry")
+    if [ -z "$ts" ]; then
+        say "SKIPPED  $name  (could not read its timestamps)"
+        note "SKIPPED $name (no timestamps)"
+        continue
+    fi
+    [ "$ts" -ge "$cutoff" ] && continue
+
+    when=$(date -d "@$ts" '+%F %T' 2>/dev/null || echo '?')
     size=$(du -sb -- "$entry" 2>/dev/null | cut -f1)
     size=${size:-0}
     if [ "$dry" = 1 ]; then
-        say "would delete  $name  (last changed $when, $((size / 1048576)) MB)"
+        say "would trash  $name  (last used $when, $((size / 1048576)) MB)"
     else
-        if rm -rf -- "$entry" 2>/dev/null; then
-            say "deleted  $name  (last changed $when, $((size / 1048576)) MB)"
-            note "deleted $name (mtime $when, $size bytes)"
+        if gio trash -- "$entry" 2>/dev/null; then
+            say "trashed  $name  (last used $when, $((size / 1048576)) MB)"
+            note "trashed $name (last used $when, $size bytes)"
         else
-            say "FAILED   $name" >&2
-            note "FAILED  $name"
+            say "FAILED   $name  (gio trash refused; left in place)" >&2
+            note "FAILED  $name (gio trash refused)"
+            failed=$((failed + 1))
+            continue
         fi
     fi
     count=$((count + 1))
     freed=$((freed + size))
 done < <(find "$dir" -mindepth 1 -maxdepth 1 \
             -name '.*' -prune -o \
-            -mmin +"$minutes" -print0 2>/dev/null)
+            -print0 2>/dev/null)
 
-if [ "$count" = 0 ]; then
-    say "nothing in $dir is older than $days days"
-    [ "$dry" = 1 ] || note "swept $dir: nothing older than $days days"
+if [ "$count" = 0 ] && [ "$failed" = 0 ]; then
+    say "nothing in $dir has gone unused for $hours hours"
+    [ "$dry" = 1 ] || note "swept $dir: nothing unused for $hours hours"
 else
-    verb="deleted"; [ "$dry" = 1 ] && verb="would delete"
-    say "$verb $count entr$([ "$count" = 1 ] && echo y || echo ies), $((freed / 1048576)) MB"
-    [ "$dry" = 1 ] || note "swept $dir: deleted $count, freed $freed bytes"
+    if [ "$count" -gt 0 ]; then
+        verb="moved to the Trash"; [ "$dry" = 1 ] && verb="would move to the Trash"
+        say "$verb: $count entr$([ "$count" = 1 ] && echo y || echo ies), $((freed / 1048576)) MB"
+    fi
+    if [ "$failed" -gt 0 ]; then
+        # A failure is not "nothing to do": saying so hid the one thing the log
+        # exists to show.
+        say "$failed entr$([ "$failed" = 1 ] && echo y || echo ies) could not be moved and stayed in $dir" >&2
+    fi
+    [ "$dry" = 1 ] || note "swept $dir: trashed $count, failed $failed, $freed bytes"
 fi

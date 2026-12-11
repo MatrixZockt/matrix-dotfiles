@@ -1,5 +1,5 @@
 [Unit]
-Description=hypr desktop temporary folder sweep (~/Temp, older than 3 days)
+Description=hypr desktop temporary folder sweep (~/Temp, unused for 48 hours)
 
 [Service]
 Type=oneshot

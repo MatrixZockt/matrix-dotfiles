@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
@@ -364,6 +365,13 @@ Scope {
             root.activeTab = 0;
             root.selectedIndex = 0;
             fieldInput.text = "";
+            // Every open starts as the short menu it always was: the list is
+            // back to its peek, at the top of the alphabet, rather than
+            // wherever the last browse ended or as tall as it grew then.
+            root.allAppsResetting = true;
+            allAppsViewport.contentY = 0;
+            root.allAppsExpanded = false;
+            allAppsResetTimer.restart();
             // Claim the field on the SAME tick the overlay opens rather than
             // waiting for the first timer tick or for `onVisibleChanged`:
             // SUPER is released, this handler runs, and the keystrokes that
@@ -706,6 +714,65 @@ Scope {
     property int wheelStartId: -1
     property int wheelStep: 0
 
+    // ── All apps: the peek, and the scroll ────────────────────────────────
+    //
+    // Closed, the list is ONE row plus a sliver of the next
+    // (`allAppsViewport.allAppsPeek`): a small fraction of the catalogue, and
+    // the sliver is the whole hint that there is more. The first scroll opens
+    // it to its full height and only then does it travel. That order is the
+    // request: nothing about the menu grows until the hand has actually asked
+    // for more.
+    //
+    // The scrolling itself is StyledFlickable's, not a delta written by hand.
+    // That widget is the shell's ONE scroller: it already carries the gain
+    // that cancels the compositor's scroll_factor (the reason a raw pixel
+    // delta moved this list half as far as the same gesture moves a browser),
+    // the same 50px notch every other list uses, the eased mouse step and the
+    // touchpad coast. Re-implementing any of that here is how the last version
+    // ended up with a sensitivity of its own.
+    property bool allAppsExpanded: false
+
+    // True while the list is being put back to the top on open. The reset
+    // animates through `contentY` values above zero, and without this flag
+    // that animation would itself count as a scroll and re-open the list the
+    // instant the menu appeared.
+    property bool allAppsResetting: false
+
+    Timer {
+        id: allAppsResetTimer
+        interval: 320
+        onTriggered: root.allAppsResetting = false
+    }
+
+    function revealAllApps() {
+        if (!root.allAppsExpanded)
+            root.allAppsExpanded = true;
+    }
+
+    // Is this scroll the All apps list's, rather than the desktop switch's?
+    //
+    // Over that list, and only while it has more than the peek shows, the
+    // wheel is the list's: the catcher below hands it to the list and the
+    // desktop stays put. At the ends it is still the list's -- the scroll that
+    // reaches the bottom of the catalogue used to be the one that closed the
+    // menu and changed desktop, which is a surprising way to end a browse.
+    function wheelOverAllApps(event) {
+        if (root.typing || root.activeTab !== 0)
+            return false;
+        // More names than the peek shows, asked of the DATA rather than of the
+        // layout: an app count is true the moment the catalogue is known,
+        // while `implicitHeight` is only true once the card has been laid out.
+        if (root.allApps.length <= root.gridColumns)
+            return false;
+        // Anywhere on the card, not only on the list. The list is most of the
+        // card, and a scroll that lands on its header or its padding is the
+        // same gesture asking for the same thing; the catcher's margin around
+        // the card still belongs to the desktop switch.
+        const topLeft = card.mapToItem(clickCatcher, 0, 0);
+        return event.x >= topLeft.x && event.x <= topLeft.x + card.width
+            && event.y >= topLeft.y && event.y <= topLeft.y + card.height;
+    }
+
     function wheelOverlay(step: int): void {
         if (root.wheelStartId === -1)
             root.wheelStartId = Number(HyprlandData.activeWorkspace?.id ?? 0);
@@ -794,7 +861,10 @@ Scope {
             return;
         }
         AppUsage.record(entry);
-        GlobalStates.launchEntry(entry);
+        // `true`: a launch from the SUPER menu takes a fullscreen window out of
+        // fullscreen so the app it just started is actually visible (see
+        // GlobalStates.stepAsideFullscreen). Nothing else launches this way.
+        GlobalStates.launchEntry(entry, true);
     }
 
     // The default state is closed, so there is nothing to seed in the common
@@ -834,6 +904,22 @@ Scope {
         WlrLayershell.namespace: "quickshell:appSearchOverlay"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: root.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+        // ── SUPER closes the menu from the COMPOSITOR side ─────────────────
+        //
+        // This window holds the keyboard exclusively while it is open, so no
+        // key event for a bare SUPER press reaches QML at all (measured: a tap
+        // leaves `overviewMode` untouched, so neither this window's Keys nor
+        // the field's ever see it). What DOES still arrive is Hyprland's
+        // global-shortcut dispatch: the bare-SUPER press fires `workspaceNumber`
+        // -> GlobalStates.superPressEdge, which closes this card on the press.
+        //
+        // That worked; what broke it was the release. `searchToggleRelease`
+        // armed the tap candidate on its own press edge as well, on the same
+        // physical press, so it re-armed the flag superPressEdge had just
+        // cleared and the release toggled the card straight back open. The
+        // arming now lives only in superPressEdge (Overview.qml has the note),
+        // and one tap toggles exactly once.
 
         // A RESIDENT SURFACE MUST NOT BE A TARGET.
         //
@@ -929,6 +1015,18 @@ Scope {
             // scroll goes. Positive is "next desktop", the direction the
             // compositor's SUPER+scroll uses.
             onWheel: event => {
+                // The All apps list owns the wheel over itself, ends
+                // included -- see `wheelOverAllApps`. A scroll that lands on
+                // the card's header or padding is the same gesture asking for
+                // the same thing, so it is handed to the list's own scroller.
+                // (Over the list itself this handler never runs: the
+                // Flickable's wheel area accepts the event first.)
+                if (root.wheelOverAllApps(event)) {
+                    root.revealAllApps();
+                    allAppsViewport.handleWheel(event);
+                    event.accepted = true;
+                    return;
+                }
                 const pd = event.pixelDelta;
                 const hasPixels = pd && (pd.x !== 0 || pd.y !== 0);
                 const dy = hasPixels ? (event.inverted ? -pd.y : pd.y) : event.angleDelta.y / 120 * 40;
@@ -1532,26 +1630,95 @@ Scope {
                             }
                         }
 
-                        // A fixed-height peek at the full alphabetical list --
-                        // the card is a dropdown, not a window; reaching the
-                        // rest of the catalogue happens by typing.
-                        Item {
+                        // A peek that opens as you scroll.
+                        //
+                        // Two separate requests meet here. The catalogue has
+                        // to be reachable -- it used to be `gridColumns * 3`
+                        // tiles in a clipped box, so everything past the ninth
+                        // app needed its name typed. But a launcher is not a
+                        // window: at rest it should stay the short menu it has
+                        // always been, and only grow into the full list once
+                        // the user starts scrolling it.
+                        //
+                        // The scrolling is StyledFlickable's, so it has the
+                        // shell's one sensitivity instead of one of its own:
+                        // a touchpad's pixel delta scaled by the same gain
+                        // every other list uses, a mouse notch of the same
+                        // 50px, the same eased step and the same coast. (The
+                        // version before this handled the wheel by hand and
+                        // was reported as having a "horrible" sensitivity --
+                        // it was applying the raw, compositor-halved delta and
+                        // its own 64px notch, so it was neither)
+                        //
+                        // At rest it shows ONE row and a sliver of the next,
+                        // and it only grows once the hand has scrolled it
+                        // (`allAppsExpanded`, set from onContentYChanged).
+                        //
+                        // Heights: `allAppsMaxHeight` keeps a fully opened
+                        // card about 40px clear of both screen edges, measured
+                        // from the SCREEN rather than guessed -- `allAppsChrome`
+                        // is everything in the card that is not this list
+                        // (field, tabs, Frequent, headers, footer, margins).
+                        StyledFlickable {
+                            id: allAppsViewport
+                            readonly property real allAppsChrome: 470
+                            // One tile plus a slice of the next row's icons --
+                            // enough that the cut reads as "there is more", not
+                            // as a list that happens to end there.
+                            readonly property real allAppsPeek: root.tileHeight + 28
+                            readonly property real allAppsMaxHeight: Math.max(
+                                allAppsPeek, panel.height - allAppsChrome - 80)
                             Layout.fillWidth: true
                             Layout.leftMargin: root.pad
                             Layout.rightMargin: root.pad
                             Layout.bottomMargin: 14
-                            implicitHeight: 3 * root.tileHeight + 2 * root.gap // three rows of tiles
+                            implicitHeight: Math.min(allAppsColumn.implicitHeight,
+                                root.allAppsExpanded ? allAppsMaxHeight : allAppsPeek)
+                            contentWidth: width
+                            contentHeight: allAppsColumn.implicitHeight
+                            // The wheel is the only way in: a drag inside the
+                            // launcher is a press on a tile, not a scroll.
+                            interactive: false
                             clip: true
+
+                            // The opening is what makes it read as "there is
+                            // more here" instead of the card jumping a foot
+                            // taller the instant a notch lands.
+                            Behavior on implicitHeight {
+                                NumberAnimation {
+                                    duration: Math.round(200
+                                        * (Appearance.animationCurves.motionScale || 1))
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
+
+                            // The first movement of the list -- not the wheel
+                            // event itself -- is what opens it, so a scroll
+                            // that the list refuses (already at the top of the
+                            // alphabet) does not grow the menu for nothing.
+                            onContentYChanged: {
+                                if (!root.allAppsResetting && contentY > 0.5)
+                                    root.revealAllApps();
+                            }
+
+                            // A bar only once the list is open: over a
+                            // one-row peek it would claim more content than
+                            // the menu is showing.
+                            ScrollBar.vertical.policy: root.allAppsExpanded
+                                && allAppsViewport.contentHeight > allAppsViewport.height
+                                ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
 
                             GridLayout {
                                 id: allAppsColumn
-                                width: parent.width
+                                // A little room for the bar, so it never sits
+                                // on top of a label.
+                                width: allAppsViewport.width - 8
                                 columns: root.gridColumns
                                 columnSpacing: root.gap
                                 rowSpacing: root.gap
 
                                 Repeater {
-                                    model: root.allApps.slice(0, root.gridColumns * 3)
+                                    model: root.allApps
 
                                     delegate: RippleButton {
                                         id: allTile
@@ -1564,10 +1731,10 @@ Scope {
                                         altAction: mouse => root.openAppMenu(allTile.modelData, allTile, mouse)
 
                                         contentItem: ColumnLayout {
-                                                spacing: 6
-                                                IconImage {
-                                                    Layout.alignment: Qt.AlignHCenter
-                                                    implicitSize: 34
+                                            spacing: 6
+                                            IconImage {
+                                                Layout.alignment: Qt.AlignHCenter
+                                                implicitSize: 34
                                                 source: Quickshell.iconPath(allTile.modelData.icon, Quickshell.shellPath("assets/icons/fluent/app-generic.svg"))
                                             }
                                             Text {

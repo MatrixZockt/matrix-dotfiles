@@ -537,6 +537,372 @@ Scope {
                 // button or by leaving fullscreen. Clean toggle model:
                 // hover-dwell *summons* (transient), the pin *keeps*.
                 property bool fsPinned: false
+
+                // ── What a pin DOES, now that it is a real hold ──────────────
+                //
+                // Two things were wrong, and both had to go:
+                //
+                //   1. the enforcer cleared `fsPinned` 1.5s after the pointer
+                //      left, so nothing ever stayed pinned (see fsIdleWatch);
+                //   2. even held, the bar sat OVER the app, because a client
+                //      in true fullscreen is laid out over the whole monitor
+                //      and ignores a layer shell's reserved strip entirely.
+                //      Its exclusive zone is a request to the tiler, and a
+                //      fullscreen client is not tiled.
+                //
+                // So a pin that only drew the bar was always an overlay: the
+                // app's own top edge showing through the bar's gaps, and the
+                // bar's strip borrowed from the app instead of being its own.
+                // That is the "it doesn't create a space, it just shows on top"
+                // report, and the fix is that the pin ALWAYS moves the window
+                // down into the workarea, maximized -- the app still fills the
+                // screen, it just starts where the bar ends, so the strip behind
+                // the bar is the desktop's background and the app keeps every
+                // pixel it is given.
+                //
+                // ONE answer for both kinds of fullscreen, because the space is
+                // what was asked for. The difference is in what the app is TOLD:
+                // the compositor's half is maximize either way, and the client
+                // half drops to 0 for the duration, so a window the APP had
+                // fullscreened leaves that mode while it is pinned (a browser's
+                // page/video fullscreen ends; the window still fills the
+                // workarea) and gets the remembered half back on release.
+                //
+                // Keeping the client half at 2 does NOT hold: measured on Brave
+                // (fs=2, client=2, layout half 1) the browser dropped to fs=0
+                // client=0 within a second and took the video player with it --
+                // which is also why "reserve a strip over my fullscreen video"
+                // and "do not let the browser notice" cannot both be true.
+                //
+                // The bar is an Overlay-layer surface, so it draws above a
+                // fullscreen client either way (see WlrLayershell.layer below).
+                //
+                // The address is kept so releasing the pin puts THAT window
+                // back, and nothing else.
+                property string pinRestoreAddress: ""
+                // The client half the window had BEFORE the pin: 2 when the app
+                // was told it is fullscreen, 0 for a cover. It has to be
+                // REMEMBERED, not read back at release -- the pin sets
+                // client = 0 as part of maximizing a cover, so by then the window
+                // no longer reports what it was.
+                property int pinRestoreClient: 0
+                // Whether the pin actually CHANGED the window's fullscreen state.
+                // Always true while a pin is engaged now -- the pin's own
+                // maximize moves the window, whatever fullscreen it was in -- so
+                // there is always something to hand back on release. It stays a
+                // property because every release path reads it, and a refused
+                // pin (nothing fullscreen to hold) must not leave it set.
+                property bool pinWindowTouched: false
+                // A restore owed to a window that was on ANOTHER desktop when the
+                // pin was released. A dispatcher acts on the FOCUSED window, so
+                // putting that one back would first take the user to its desktop
+                // -- the one thing releasing a pin from here must not do. The
+                // restore is remembered instead and paid the moment that desktop
+                // is in front again (see pinRestorePoll).
+                property var pinRestorePending: null
+
+                // ── The pin belongs to ONE desktop ────────────────────────────
+                //
+                // A pin outlives a desktop switch on purpose (leave and come
+                // back and the bar is where it was left), but its LOOK -- the
+                // reserved strip and the "Full Screen" mark in the island -- is
+                // about the window underneath, and that window is on one desktop.
+                // Without this test the mark followed the user everywhere: the
+                // island still claimed "Full Screen" on a desktop with nothing
+                // fullscreen on it, because `GlobalStates.pinnedFullscreen` is set
+                // globally the moment a pin is engaged anywhere.
+                //
+                // `wsIdNow` is the same authority the bar's per-desktop state
+                // uses, so "which desktop is in front" is answered once in this
+                // file.
+                readonly property bool pinOnThisDesktop: {
+                    const rev = barRoot.fsRevision
+                    if (!barRoot.fsPinned)
+                        return false
+                    const w = barRoot.windowByAddress(barRoot.pinRestoreAddress)
+                    if (w === null)
+                        return true
+                    return Number(w?.workspace?.id) === barRoot.wsIdNow
+                }
+                // The mark the island reads, published globally because it is
+                // shell state and the island is not a child of this bar.
+                //
+                // A BINDING, not writes from the engage/release paths: those
+                // fire on events, and a missed one leaves the mark standing on
+                // every desktop after it -- which is how it ended up claiming
+                // "Full Screen" over a plain desktop. A binding re-evaluates
+                // whenever any input to `pinOnThisDesktop` changes, including
+                // the window list it is derived from.
+                Binding {
+                    target: GlobalStates
+                    property: "pinnedFullscreen"
+                    value: barRoot.pinOnThisDesktop
+                }
+
+                // The fullscreen window on this monitor's active workspace, or
+                // null. Same authority and same tests as `fullscreenOnMonitor`
+                // above -- that predicate is now literally "this is not null".
+                function fsWindow() {
+                    // Read first so the binding stays warm (see fsRevision).
+                    const rev = barRoot.fsRevision
+                    const mon = Hyprland.monitorFor(barLoader.modelData)
+                    const activeWs = Number(mon?.activeWorkspace?.id)
+                    const list = HyprlandData.windowList ?? []
+                    for (let i = 0; i < list.length; i++) {
+                        const c = list[i]
+                        if (Number(c?.fullscreen) !== 2) continue
+                        if (c?.hidden) continue
+                        if (Number(c?.workspace?.id) !== activeWs) continue
+                        return c
+                    }
+                    return null
+                }
+                // ── The two halves of the pin, in compositor state ────────
+                //
+                // PIN: the same window, moved to MAXIMIZE, with the client half
+                // dropped. That is exactly "the app still fills the screen, it
+                // just starts where the bar ends" -- the bar keeps its reserved
+                // strip because a maximized window is laid out INSIDE the
+                // workarea, which is the whole point. Measured on this machine:
+                // a cover (fs=2, client=0) lands at [5,50] 1697x1012 fs=1
+                // client=0.
+                //
+                // RELEASE: back to real fullscreen, with the client half it had.
+                // Measured back to [0,0] 1707x1067 fs=2 client=0.
+                //
+                // Both are ONE `fullscreen_state` after a focus, because on
+                // this build the window dispatchers act on the FOCUSED window
+                // and ignore `address` (documented in custom/cover.lua). The
+                // focus is ours to take: the pin is pressed on a bar drawn over
+                // this exact window, and the release acts on the same one.
+                function pinMaximize(addr) {
+                    if (!addr)
+                        return
+                    Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`)
+                    Hyprland.dispatch(`hl.dsp.window.fullscreen_state({ internal = 1, client = 0, action = "set" })`)
+                }
+                function pinRestore(addr, client) {
+                    if (!addr)
+                        return
+                    Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`)
+                    // `client = 2` for a window that WAS told it is fullscreen,
+                    // 0 for a cover, which never was.
+                    Hyprland.dispatch(`hl.dsp.window.fullscreen_state({ internal = 2, client = ${client !== 0 ? 2 : 0}, action = "set" })`)
+                }
+                function windowByAddress(addr) {
+                    if (!addr)
+                        return null
+                    const list = HyprlandData.windowList ?? []
+                    for (let i = 0; i < list.length; i++)
+                        if (String(list[i]?.address ?? "") === addr)
+                            return list[i]
+                    return null
+                }
+                // A pin whose window CLOSED must not linger: it would hold the
+                // bar's Fullscreen face over a desktop that has nothing on it.
+                // Empty address = the pin was pressed with no fullscreen window;
+                // that is not "dead", it simply has nothing to hold.
+                //
+                // The window's DESKTOP is deliberately NOT part of this test any
+                // more. Switching desktop is a move between virtual desktops, not
+                // a release of the pin: the bar stays pinned where the user put
+                // it, and is still pinned on the way back. Before this, the
+                // switch alone cleared the pin -- the bar slid away and the app
+                // was left un-fullscreened with nothing saying why.
+                //
+                // A window that leaves fullscreen on its own (Esc in the video,
+                // the app's own toggle) ends the pin too: the chip must not keep
+                // claiming "Full Screen" over a plain window. The pinned state
+                // of a TOUCHED window is fs=1, so only fs=0 counts as leaving --
+                // reading "not 2" there would release the pin on the frame its
+                // own maximize landed. An untouched window is the opposite: it is
+                // held only while it is still in the app's fullscreen.
+                readonly property bool pinWindowAlive: {
+                    const rev = barRoot.fsRevision
+                    if (barRoot.pinRestoreAddress.length === 0)
+                        return true
+                    const c = barRoot.windowByAddress(barRoot.pinRestoreAddress)
+                    if (c === null)
+                        return false
+                    const fs = Number(c?.fullscreen ?? 0)
+                    return barRoot.pinWindowTouched ? fs !== 0 : fs === 2
+                }
+                // ── Has the window taken its fullscreen back? ────────────────
+                //
+                // The pin's SHAPE is a maximize inside the workarea (fs=1), so a
+                // pinned window that reads fs=2 again has the whole screen and
+                // there is no strip left for the pin to hold. Leaving the pin
+                // standing there is the "continuous black band with the Full
+                // Screen chip" report: the bar stays visible over a window that
+                // fills the screen, and the backdrop paints the entire strip in
+                // one tone because there is nothing but the app underneath.
+                //
+                // It happens without anyone touching the pin: an Electron app
+                // re-asserts its own fullscreen after the maximize, and SUPER+F
+                // on a pinned window asks for exactly this. `pinWindowAlive`
+                // accepts fs=2 for a touched window (it has to -- see its note on
+                // the frame the maximize lands on), so it cannot answer this.
+                //
+                // A SETTLE, not an immediate release: `fsPinned` goes true a beat
+                // before `pinMaximize` has reached the compositor, and until it
+                // lands the window is still fs=2. Releasing on that frame would
+                // make the pin button do nothing at all.
+                readonly property bool pinScreenTakenBack: {
+                    const rev = barRoot.fsRevision
+                    if (!barRoot.fsPinned || !barRoot.pinWindowTouched)
+                        return false
+                    if (barRoot.pinRestoreAddress.length === 0)
+                        return false
+                    const c = barRoot.windowByAddress(barRoot.pinRestoreAddress)
+                    return c !== null && Number(c?.fullscreen ?? 0) === 2
+                }
+                onPinScreenTakenBackChanged: {
+                    if (barRoot.pinScreenTakenBack)
+                        pinTakenBack.restart()
+                    else
+                        pinTakenBack.stop()
+                }
+                Timer {
+                    id: pinTakenBack
+                    interval: 260
+                    repeat: false
+                    // Releasing is all that is owed: the window is already
+                    // fullscreen, so the release path finds fs != 1 and leaves
+                    // it exactly as the app wanted it.
+                    onTriggered: {
+                        if (barRoot.pinScreenTakenBack)
+                            barRoot.fsPinned = false
+                    }
+                }
+                // Released one beat later, never inside the binding's own
+                // evaluation: `pinWindowAlive` reads `pinRestoreAddress`, and
+                // clearing the pin from its own notification writes that
+                // property back -- Qt sees the read-after-write and reports a
+                // binding loop (it did, on the first run).
+                onPinWindowAliveChanged: {
+                    if (barRoot.fsPinned && !barRoot.pinWindowAlive)
+                        pinAliveRelease.restart()
+                }
+                Timer {
+                    id: pinAliveRelease
+                    interval: 0
+                    repeat: false
+                    onTriggered: {
+                        if (barRoot.fsPinned && !barRoot.pinWindowAlive)
+                            barRoot.fsPinned = false
+                    }
+                }
+                // Refusal, one beat later for the same reason as above: the
+                // handler must not write `fsPinned` from inside its own change
+                // notification.
+                Timer {
+                    id: pinRefuse
+                    interval: 0
+                    repeat: false
+                    onTriggered: barRoot.fsPinned = false
+                }
+                // Pays a restore that was owed to another desktop (see
+                // pinRestorePending). Idle unless one is owed, so the ordinary
+                // pin costs nothing; the compositor's window list is the
+                // authority for "that desktop is in front now".
+                Timer {
+                    id: pinRestorePoll
+                    interval: 300
+                    repeat: true
+                    running: barRoot.pinRestorePending !== null
+                    onTriggered: {
+                        const p = barRoot.pinRestorePending
+                        if (!p)
+                            return
+                        const w = barRoot.windowByAddress(p.address)
+                        // Gone, out of fullscreen for good (Esc in the video),
+                        // or already real-fullscreen again (SUPER+F while
+                        // pinned): in every one of those there is nothing left
+                        // to put back. Only the pinned shape -- layout half 1 --
+                        // is ours to restore.
+                        if (w === null || Number(w?.fullscreen ?? 0) !== 1) {
+                            barRoot.pinRestorePending = null
+                            return
+                        }
+                        const mon = Hyprland.monitorFor(barLoader.modelData)
+                        if (Number(w?.workspace?.id) !== Number(mon?.activeWorkspace?.id))
+                            return
+                        barRoot.pinRestorePending = null
+                        barRoot.pinRestore(p.address, Number(p.client ?? 0))
+                        HyprlandData.recheckSilentGeometry()
+                    }
+                }
+
+                onFsPinnedChanged: {
+                    if (barRoot.fsPinned) {
+                        const w = barRoot.fsWindow()
+                        const addr = w ? String(w.address ?? "") : ""
+                        // Nothing fullscreen to hold: refuse. The button only
+                        // exists over a fullscreen window, but the IPC and a
+                        // stale click can still ask, and a pin with no window
+                        // behind it would make the island claim "Full Screen"
+                        // over a desktop that has none -- the one thing this
+                        // indicator must never do.
+                        if (w === null) {
+                            pinRefuse.restart()
+                            return
+                        }
+                        // This pin owns the bar now: a restore still owed by an
+                        // earlier one has lost its window.
+                        barRoot.pinRestorePending = null
+                        barRoot.pinRestoreClient = w ? Number(w.fullscreenClient ?? 0) : 0
+                        // ALWAYS touched now: the pin's own maximize moves the
+                        // window whatever kind of fullscreen it was in, so there
+                        // is always something to hand back.
+                        barRoot.pinWindowTouched = true
+                        barRoot.pinRestoreAddress = addr
+                        // Down into the workarea, maximized: the app keeps the
+                        // screen minus the bar's strip, and the strip behind the
+                        // bar is the desktop's own background rather than the
+                        // app's top edge.
+                        if (addr.length > 0 && w)
+                            barRoot.pinMaximize(String(w.address))
+                        // The window list is event-driven and this changes
+                        // geometry without a pointer anywhere near it, so ask
+                        // for the re-read now rather than on the next
+                        // unrelated event.
+                        HyprlandData.recheckSilentGeometry()
+                    } else {
+                        const addr = barRoot.pinRestoreAddress
+                        const touched = barRoot.pinWindowTouched
+                        barRoot.pinRestoreAddress = ""
+                        barRoot.pinWindowTouched = false
+                        // Nothing was changed (a refused pin, or one that never
+                        // got its maximize away): the bar simply leaves with the
+                        // pin.
+                        if (addr.length === 0 || !touched)
+                            return
+                        const w = barRoot.windowByAddress(addr)
+                        // Only the pinned shape is ours to restore: layout half
+                        // 1, the maximize the pin itself asked for. Anything
+                        // else is the window's own answer and must not be
+                        // undone here -- real fullscreen again (SUPER+F pressed
+                        // while pinned), or out of fullscreen entirely (Esc in
+                        // the video), which forcing back would be a worse bug
+                        // than the one this replaces.
+                        if (w === null || Number(w?.fullscreen ?? 0) !== 1)
+                            return
+                        // On another desktop (the pin now survives a switch):
+                        // restoring means focusing the window, and focusing
+                        // would take the user there. Owed, not done -- see
+                        // pinRestorePoll.
+                        const mon = Hyprland.monitorFor(barLoader.modelData)
+                        if (Number(w?.workspace?.id) !== Number(mon?.activeWorkspace?.id)) {
+                            barRoot.pinRestorePending = { address: addr, client: barRoot.pinRestoreClient }
+                            barRoot.pinRestoreClient = 0
+                            return
+                        }
+                        barRoot.pinRestore(addr, barRoot.pinRestoreClient)
+                        barRoot.pinRestoreClient = 0
+                        HyprlandData.recheckSilentGeometry()
+                    }
+                }
+
                 // The strip that stays interactive while the bar is slid out --
                 // the only thing that can bring it back, so it is wider than the
                 // 2px hover band the rest of the time.
@@ -689,7 +1055,7 @@ Scope {
                 readonly property bool fsOutsideWatch: barRoot.hiddenByFullscreen
                     && !barRoot.hideBySlide
                     && !barRoot.pointerInBar
-                    && !barRoot.fsPinned
+                    && !barRoot.pinOnThisDesktop
                 onFsOutsideWatchChanged: {
                     const m = Object.assign({}, bar.fsWatch)
                     if ((m[barLoader.modelData.name] ?? false) === barRoot.fsOutsideWatch)
@@ -865,7 +1231,12 @@ Scope {
                         barRoot.clearFullscreenHover();
                         barRoot.clearEdgePress();
                         barRoot.fsShow = false;
-                        barRoot.fsPinned = false;
+                        // fsPinned is NOT cleared here. That line was the whole
+                        // reason the pin "did not work": this enforcer runs on
+                        // a 100ms clock and cleared the pin 1.5s after the
+                        // pointer left the bar, so the pin could never outlive
+                        // a hand. A pin is a deliberate statement -- only the
+                        // pin button (or its window going away) ends it.
                         barRoot.gapHolding = false;
                         barRoot.gapSpent = false;
                         barRoot.postSwipe = false;
@@ -916,7 +1287,7 @@ Scope {
                 // back the pointer is over it anyway, so this reads as the bar
                 // staying up for as long as the pointer rests on it.
                 readonly property bool hoverReveals: barRoot.hiddenByFullscreen
-                    ? (barRoot.fsShow || barRoot.fsPinned)
+                    ? (barRoot.fsShow || barRoot.pinOnThisDesktop)
                     : barRoot.edgePressOpened
                 // ── A press sends the bar away ────────────────────────────────
                 //
@@ -957,8 +1328,14 @@ Scope {
                         barRoot.slideShift = 0;
                     }
                 }
+                // `fsPinned` is in here on its own, not only through
+                // `hoverReveals`: engaging the pin takes the window OUT of
+                // fullscreen (see onFsPinnedChanged), which makes
+                // `hiddenByFullscreen` false -- the non-fullscreen branch of
+                // `hoverReveals` then reads `edgePressOpened`, and the bar
+                // would drop the instant it had made room for itself.
                 property bool mustShow: hoverReveals || superShow
-                    || barRoot.holdingForPointer
+                    || barRoot.holdingForPointer || barRoot.pinOnThisDesktop
                 // ═══ Per-desktop bar state (asked for 2026-10-02) ═════════
                 //
                 // "Every desktop has its own top bar status": a desktop with a
@@ -1005,6 +1382,13 @@ Scope {
                         || barRoot.coverByGeometry
                         || (GlobalStates.barCoverRequested && barRoot.coverAlive))
                     && !barRoot.keepOverFullscreen
+                    // A PIN IS "THE BAR SHOWS" -- on the desktop the pinned
+                    // window is on. Engaging it is what took the window out of
+                    // fullscreen (see onFsPinnedChanged), so on that desktop this
+                    // is already false; on any OTHER desktop `fsPinned` says
+                    // nothing about what is in front, which is why this reads
+                    // `pinOnThisDesktop` and not the pin itself.
+                    && !barRoot.pinOnThisDesktop
                 // A fullscreen window only gets to hide the bar when the setting
                 // says so (see keepOverFullscreen above).
                 //
@@ -1015,9 +1399,10 @@ Scope {
                 // its edge-reveal are the fullscreen behaviour in every
                 // respect -- there is no second code path that could drift.
                 readonly property bool hiddenByFullscreen:
-                    (barRoot.wsMemoryWs === barRoot.wsIdNow && barRoot.wsIdNow >= 1)
-                        ? barRoot.wsMemoryHidden
-                        : barRoot.wsLiveHidden
+                    !barRoot.pinOnThisDesktop
+                        && ((barRoot.wsMemoryWs === barRoot.wsIdNow && barRoot.wsIdNow >= 1)
+                            ? barRoot.wsMemoryHidden
+                            : barRoot.wsLiveHidden)
                 // How long a switch stays silent. Long enough for the
                 // compositor to settle the toplevel flags AND for
                 // `hyprctl clients -j` to come back describing the NEW desktop
@@ -1176,6 +1561,10 @@ Scope {
                     }
                 }
                 onWsIdNowChanged: {
+                    // (The pinned look follows the pinned WINDOW, not the pin:
+                    // see pinOnThisDesktop and the Binding above -- switching
+                    // away from its desktop must not leave the island claiming
+                    // "Full Screen" here.)
                     // Special workspaces (the tray vault, id < 1) are not
                     // desktops and get no memory.
                     if (barRoot.wsIdNow < 1)
@@ -1452,7 +1841,16 @@ Scope {
                     // reset together, which makes "pin -> unfullscreen ->
                     // fullscreen" behave exactly like a fresh session.
                     if (!barRoot.hiddenByFullscreen) {
-                        barRoot.fsPinned = false;
+                        // ── This edge can be the PIN ITSELF ────────────────
+                        // Engaging the pin takes the window out of fullscreen,
+                        // so this falling edge fires a frame later with an
+                        // active pin behind it. Clearing the pin here would
+                        // release it, restore fullscreen, raise the edge again
+                        // -- a toggle loop. So a pin with a window behind it
+                        // survives this edge; a pin with nothing behind it (or
+                        // no pin at all) ends here as it always did.
+                        if (barRoot.pinRestoreAddress.length === 0)
+                            barRoot.fsPinned = false;
                         barRoot.clearFullscreenHover();
                         barRoot.fsShow = false;
                         // Nothing to veto now that the bar is not being held
@@ -1479,6 +1877,27 @@ Scope {
                     // leaves on the same frame the app does. See
                     // `fsPrewasInBar`.
                     barRoot.fsPrewasInBar = barRoot.pointerInBar;
+                    // A pin cannot outlive the bar going under: if the pinned
+                    // window is fullscreen again (SUPER+F while pinned), the
+                    // pin's job is done and its address must not be toggled
+                    // back later. Clear the address first so the release path
+                    // has nothing to restore.
+                    //
+                    // The test is the PINNED WINDOW's own fullscreen, not this
+                    // edge by itself. This branch also runs when the user moves
+                    // to a DIFFERENT desktop that happens to have a fullscreen
+                    // window (a video, a game): keyed on the edge alone, that
+                    // switch ended the pin -- the window was left maximized
+                    // with no pin to release and no strip saying why -- which is
+                    // the "the pin does not belong to my desktop" the fix above
+                    // was meant to prevent. Only the pin's own window going
+                    // fullscreen again can spend it.
+                    const pinW = barRoot.windowByAddress(barRoot.pinRestoreAddress)
+                    if (barRoot.fsPinned && pinW !== null
+                        && Number(pinW.fullscreen) === 2) {
+                        barRoot.pinRestoreAddress = "";
+                        barRoot.fsPinned = false;
+                    }
                     // Drop any countdown inherited from before, so the veto is
                     // the only thing in force rather than the veto plus a
                     // half-spent hold.
@@ -1638,6 +2057,28 @@ Scope {
                             : 0;
                         return;
                     }
+                    // ── A SUPER SUMMON ARRIVES, IT DOES NOT TRAVEL ──────────
+                    //
+                    // Holding SUPER is a question -- "what can I do?" -- and
+                    // the bar is the answer, so it cannot be a 400 ms entrance.
+                    // It was: elementMoveEnter is 400 ms of emphasizedDecel (a
+                    // curve for something that arrives once and stays put),
+                    // stacked on the 140 ms show-when-pressing-SUPER delay, so
+                    // the numbers and the app hints only finished settling half
+                    // a second after the key went down.
+                    //
+                    // The delay stays, and it is not the problem: it is what
+                    // keeps a quick chord (SUPER+Q) from flashing the bar. The
+                    // travel is the problem, so it is the travel that goes --
+                    // the bar is in place the frame it is summoned, and every
+                    // other reveal (pointer hover, fullscreen edge) keeps its
+                    // animation, because those are panels being pulled out
+                    // rather than an answer to a held key.
+                    if (!barRoot.hideBySlide && barRoot.superShow) {
+                        slideAnim.stop();
+                        barRoot.slideShift = 0;
+                        return;
+                    }
                     const spec = barRoot.hideBySlide
                         ? Appearance.animation.elementMoveExit
                         : Appearance.animation.elementMoveEnter;
@@ -1787,7 +2228,7 @@ Scope {
                                 // may start a new grace for a bar that is not
                                 // there (that is what made an earlier version
                                 // keep it down forever).
-                                if (!barRoot.fsPinned
+                                if (!barRoot.pinOnThisDesktop
                                     && barRoot.probeY > Appearance.sizes.barHeight + 2
                                     && !barRoot.hideBySlide
                                     && barRoot.fsAwaySince <= 0) {
@@ -1899,9 +2340,9 @@ Scope {
                     interval: 200
                     repeat: true
                     running: barRoot.hiddenByFullscreen && barRoot.fsShow
-                        && !barRoot.pointerInBar && !barRoot.fsPinned
+                        && !barRoot.pointerInBar && !barRoot.pinOnThisDesktop
                     onTriggered: {
-                        if (barRoot.pointerInBar || barRoot.fsPinned)
+                        if (barRoot.pointerInBar || barRoot.pinOnThisDesktop)
                             return;
                         if (!barRoot.hiddenByFullscreen || !barRoot.fsShow)
                             return;
@@ -2782,6 +3223,20 @@ Scope {
                         function dismissReveal(): void {
                             barRoot.dismissReveal();
                         }
+                        // Diagnostic for the pin's own bookkeeping -- which
+                        // window it holds, which desktop that window is on, and
+                        // whether the look is therefore this desktop's to show:
+                        //   qs -c ii ipc call bar pinState
+                        function pinState(): string {
+                            const w = barRoot.windowByAddress(barRoot.pinRestoreAddress)
+                            return `pinned=${barRoot.fsPinned}`
+                                + ` addr=${barRoot.pinRestoreAddress || "-"}`
+                                + ` wsIdNow=${barRoot.wsIdNow}`
+                                + ` winWs=${w === null ? "-" : Number(w?.workspace?.id)}`
+                                + ` onThisDesktop=${barRoot.pinOnThisDesktop}`
+                                + ` mark=${barContent.pinnedHere}`
+                                + ` alive=${barRoot.pinWindowAlive}`;
+                        }
                         // Diagnostic for the grace period and the catcher:
                         //   qs -c ii ipc call bar fsState
                         function fsState(): string {
@@ -2834,11 +3289,36 @@ Scope {
                         onPressed: barRoot.dismissForPress()
                     }
 
+                    // The strip over a fullscreen window is TRANSPARENT, and
+                    // deliberately so.
+                    //
+                    // It used to carry a full-width backdrop (the wallpaper's
+                    // dominant tone under the bar's glass) for the case where a
+                    // strip cannot be reserved -- an app that owns its own
+                    // fullscreen, where resizing the window makes Chromium leave
+                    // fullscreen outright. That band was worse than the problem
+                    // it solved: the two layers together produced one flat
+                    // field across the whole width, so the islands stopped
+                    // reading as islands and the bar looked like a solid bar
+                    // pasted over the app. Measured on a dark wallpaper: every
+                    // gap and every stretch beside the islands the same tone.
+                    //
+                    // A pinned window no longer needs it either -- `pinMaximize`
+                    // moves the window into the workarea, so the strip above it
+                    // is real desktop. What is left is the transient reveal
+                    // over a fullscreen app, where the honest picture is the
+                    // app's own top edge through the gaps: the bar keeps its
+                    // usual glass islands and the spacing between them.
                     BarContent {
                         id: barContent
-                        // The fullscreen pin: BarContent's pin button flips
-                        // this through the two aliases below.
-                        property bool fsPinned: barRoot.fsPinned
+                        // The fullscreen pin, as THIS desktop sees it: the button
+                        // only exists where the pinned window is (see
+                        // pinOnThisDesktop), so it cannot appear -- or be pressed
+                        // -- on a desktop the pin does not belong to.
+                        property bool fsPinned: barRoot.pinOnThisDesktop
+                        // ...and the same answer for the island's "Full Screen"
+                        // mark, which lives in BarContent's own file.
+                        pinnedHere: barRoot.pinOnThisDesktop
 
                         property bool overFullscreen: barRoot.hiddenByFullscreen
                         function togglePin() { barRoot.fsPinned = !barRoot.fsPinned; }
@@ -3238,6 +3718,14 @@ Scope {
         function pin(on: string): void {
             const proxy = bar.gapAsker;
             if (proxy) proxy.pin(on === "true" || on === "1");
+        }
+        // The pin's own bookkeeping, through the same proxy: which window it
+        // holds, which desktop that window is on, and whether the pinned look
+        // therefore belongs to this desktop.
+        //   qs -c ii ipc call bar pinState
+        function pinState(): string {
+            const proxy = bar.gapAsker;
+            return proxy && proxy.pinState ? proxy.pinState() : "no bar";
         }
         // The top-edge press, through the same proxy (barRoot is panel-local).
         //   qs -c ii ipc call bar edgePress

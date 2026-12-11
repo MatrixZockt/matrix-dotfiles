@@ -901,6 +901,7 @@ Scope {
         { m: root.modeAi, label: Translation.tr("Local AI"), icon: "memory" },
         { m: root.modeTrading, label: Translation.tr("Trading"), icon: "candlestick_chart" }
     ]
+
     // ── The timer's own length editor ──────────────────────────────────
     //
     // The length is edited ON the timer's digits, in the pomodoro half. It
@@ -4924,9 +4925,26 @@ Scope {
                                                                         StyledText {
                                                                             Layout.fillWidth: true
                                                                             visible: !LlamaService.online && !LlamaService.loading
+                                                                                    && !LlamaService.portConflict
                                                                             text: Translation.tr("Nothing is serving yet. Press play on a model to start the server.")
                                                                             font.pixelSize: Appearance.font.pixelSize.smaller
                                                                             color: Appearance.colors.colSubtext
+                                                                            wrapMode: Text.WordWrap
+                                                                        }
+
+                                                                        // WHY THE RUN BUTTON WOULD NOTHING: something else owns
+                                                                        // the port. This is stated instead of leaving the panel
+                                                                        // reading "stopped" beside a Run button that silently
+                                                                        // refuses -- the refusal has a cause, and the cause has a
+                                                                        // fix one window away (Launch settings -> Port).
+                                                                        StyledText {
+                                                                            Layout.fillWidth: true
+                                                                            visible: LlamaService.portConflict
+                                                                            text: Translation.tr("Port %1 is used by %2. Change the port in Launch settings, or stop that service.")
+                                                                                .arg(String(LlamaService.port))
+                                                                                .arg(LlamaService.portHolder)
+                                                                            font.pixelSize: Appearance.font.pixelSize.smaller
+                                                                            color: Appearance.colors.colError
                                                                             wrapMode: Text.WordWrap
                                                                         }
 

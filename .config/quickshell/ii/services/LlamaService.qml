@@ -259,20 +259,39 @@ Singleton {
     // 4.7 GB, KV cache q4_0):
     //
     //     -ngl 99 -c 65536  ->  cudaMalloc failed allocating 2592 MiB (dies)
-    //     -ngl 99 -c 40960  ->  loads, 7255 MiB used, 635 MiB left  (the
-    //                           model's trained max; tight, nothing spare)
-    //     -ngl 99 -c 32768  ->  loads, 6887 MiB used, 1002 MiB left  (chosen)
+    //     -ngl 99 -c 40960  ->  loads, 7255 MiB used, 635 MiB left
+    //     -ngl 99 -c 32768  ->  loads at 6887 MiB, then DIES on a 29.5k-token
+    //                           prompt ("failed to fit params to free device
+    //                           memory", n_gpu_layers pinned at 99)
+    //     -ngl 99 -c 16384  ->  6404 MiB total with the desktop up, 996 tok/s
+    //                           prompt, 23.0 tok/s generation (chosen)
     //
-    // 65536 was the old default and it is exactly the case that crash-looped.
-    // 32768 keeps ~1 GB free for the desktop and needs no YaRN rope scaling
-    // (it stays under Qwen3's 40960-token trained window). Raising Context is
-    // still allowed -- the launcher caps the flag at 40960, where the KV cache
-    // stops fitting -- but anything above 32768 spends the spare headroom.
-    property int propCtx: 32768
+    // 16384 is the chosen default (2026-12-01). It is not a quality
+    // preference: the KV cache lives on the GPU again, and that is what
+    // makes generation 2.3x faster than the old 32k-with-KV-in-RAM setup
+    // (23.0 vs 9.8 tok/s at the same 13.8k context; 5.5 tok/s at 29k). The
+    // old 32768 default only worked because the launcher added `-nkvo`, which
+    // is exactly the flag that made long conversations crawl. Raising Context
+    // is still allowed -- the launcher caps the flag at 40960 -- but anything
+    // above 16384 with the KV cache on the card does not fit: it loads and
+    // then dies mid-conversation, which is worse than being slow.
+    property int propCtx: 16384
     property int propNgl: 99
     property int propParallel: 1
     property string propHost: "127.0.0.1"
-    property int propPort: 8001
+    // 8090, NOT 8001 (2026-12-03). 8001 was llama.cpp's own default and this
+    // panel inherited it -- but ACE-Step 1.5's REST server lives on 8001 too
+    // (its documented launch line is `ACESTEP_INIT_LLM=false uv run acestep-api`,
+    // REST on :8001), and it starts with the desktop. Two servers cannot share
+    // a port, so with 8001 the llama unit could never bind: systemd started it,
+    // llama.cpp exited on "address already in use", and the panel -- which used
+    // a bare /health 200 as its liveness test -- read ACE-Step's answer as its
+    // own model and showed "running" with a Stop button for a process that
+    // never came up. 8090 is free on this machine and belongs to this panel.
+    //
+    // The port is still editable below; the point is only that the DEFAULT must
+    // not be a port another service already owns.
+    property int propPort: 8090
     property bool propJinja: true
     property bool propFlashAttn: true
 
@@ -290,11 +309,11 @@ Singleton {
     // the only value the slider will ever land on -- a drag over context has
     // to produce 32768 or 36864, never 33127.
     readonly property var launchParams: [
-        { key: "ctx",       label: "Context",         flag: "-c",          kind: "int",  value: root.propCtx,       def: 32768,    min: 512,      max: 40960,   step: 4096 },
+        { key: "ctx",       label: "Context",         flag: "-c",          kind: "int",  value: root.propCtx,       def: 16384,    min: 512,      max: 40960,   step: 4096 },
         { key: "ngl",       label: "GPU layers",      flag: "-ngl",        kind: "int",  value: root.propNgl,       def: 99,       min: 0,        max: 999,     step: 1 },
         { key: "parallel",  label: "Parallel slots",  flag: "--parallel",  kind: "int",  value: root.propParallel,  def: 1,        min: 1,        max: 64,      step: 1 },
         { key: "host",      label: "Host",            flag: "--host",      kind: "text", value: root.propHost,      def: "127.0.0.1" },
-        { key: "port",      label: "Port",            flag: "--port",      kind: "int",  value: root.propPort,      def: 8001,      min: 1,        max: 65535 },
+        { key: "port",      label: "Port",            flag: "--port",      kind: "int",  value: root.propPort,      def: 8090,      min: 1,        max: 65535 },
         { key: "jinja",     label: "Jinja template",  flag: "--jinja",     kind: "bool", value: root.propJinja,     def: true },
         { key: "flashAttn", label: "Flash attention", flag: "--flash-attn", kind: "bool", value: root.propFlashAttn, def: true, boolArg: "--flash-attn on" },
     ]
@@ -391,11 +410,11 @@ Singleton {
 
     // Put every row back to the defaults above.
     function resetParams() {
-        root.propCtx = 32768;
+        root.propCtx = 16384;
         root.propNgl = 99;
         root.propParallel = 1;
         root.propHost = "127.0.0.1";
-        root.propPort = 8001;
+        root.propPort = 8090;
         root.propJinja = true;
         root.propFlashAttn = true;
         root.saveParams();
@@ -531,22 +550,39 @@ Singleton {
         id: http
         function get(url, onOk, onFail) {
             const xhr = new XMLHttpRequest();
+            // A port can be bound by something that never answers HTTP (a raw
+            // TCP listener). Without a timeout the probe never resolves and
+            // the panel stops producing verdicts instead of saying "offline".
+            let done = false;
             xhr.open("GET", url);
-            xhr.onreadystatechange = function() {
-                if (xhr.readyState !== XMLHttpRequest.DONE)
+            xhr.timeout = 2500;
+            xhr.ontimeout = function() {
+                if (done)
                     return;
-                // llama.cpp answers a dead port with status 0 and an empty
-                // body. Treating that as "offline" is the whole point of the
-                // health check, so it is not an error path -- it is an answer.
+                done = true;
+                onFail(0, "timeout");
+            };
+            xhr.onreadystatechange = function() {
+                if (xhr.readyState !== XMLHttpRequest.DONE || done)
+                    return;
+                done = true;
+                // `onFail` is handed the STATUS, not a meaningless null. The
+                // difference is load-bearing now: status 0 means nothing is
+                // listening (the normal state while the weights load), while
+                // 404/405/500 mean SOMETHING ELSE answers on our port -- and
+                // that used to be indistinguishable from our own server.
                 if (xhr.status === 200) {
                     try { onOk(xhr.responseText ?? ""); }
-                    catch (e) { onFail("unreadable response"); }
+                    catch (e) { onFail(-1, ""); }
                 } else {
-                    onFail(null);
+                    // The BODY comes along too: llama.cpp says "503 Loading
+                    // model" for the whole boot, and that body is the only
+                    // thing that tells a loading server apart from a squatter.
+                    onFail(xhr.status, xhr.responseText ?? "");
                 }
             };
             try { xhr.send(); }
-            catch (e) { onFail(null); }
+            catch (e) { onFail(0, ""); }
         }
     }
 
@@ -567,14 +603,11 @@ Singleton {
         root.tabOwner = owner;
         root.tabVisible = true;
         // A panel that opens onto a server somebody else started (a terminal,
-        // a unit) knows NOTHING about it yet -- and because liveness polling
-        // runs whether or not anyone is watching, `online` was already true by
-        // the time this tab appeared. The "read props on the offline->online
-        // edge" branch inside poll() therefore never fired for it, and the
-        // panel came up reading "running" with an empty model name, no slots
-        // and no context. Claiming is the moment to fill that in.
-        if (root.online && root.modelPath.length === 0) {
-            root.readProps();
+        // a unit) knows NOTHING about it yet. Probing identity here fills that
+        // in at the moment of asking, and the per-slot/metrics readings are
+        // then asked for explicitly -- identity alone does not populate them.
+        root.probeIdentity();
+        if (root.online) {
             root.readSlots();
             root.readMetrics();
             root.readLog();
@@ -616,74 +649,20 @@ Singleton {
         // So liveness is polled unconditionally, and only the EXPENSIVE parts
         // are conditional: `/metrics` and `/slots` and the `nvidia-smi` spawn
         // are gated on `tabVisible` below, because those are the things worth
-        // avoiding when nobody is looking. `/health` is one localhost request
+        // avoiding when nobody is looking. `/props` is one localhost request
         // every few seconds -- it is what makes "is it up" true rather than
-        // remembered.
+        // remembered, and by shape rather than by a status code.
         onTriggered: root.poll()
     }
 
     function poll() {
-        http.get(root.base + "/health", (body) => {
-            if (!root.online) {
-                // First successful contact after being down: pull the
-                // slower-changing facts once, rather than making the panel
-                // wait a tick to learn what is loaded.
-                root.readProps();
-                root.readLog();
-            }
-            root.online = true;
-            root.loading = false;
-            root.lastError = "";
-            // The detail endpoints are only worth reading for a panel that
-            // is on screen; liveness above is not.
-            if (root.tabVisible) {
-                root.readSlots();
-                root.readMetrics();
-            }
-        }, () => {
-            root.online = false;
-            // A FAILED HEALTH CHECK IS NOT A FAILED START, and this line used
-            // to treat it as one (`root.loading = false;`). llama.cpp prints
-            // "listening on http://..." only once the model is loaded, so
-            // every poll between `systemctl start` and "model loaded" gets a
-            // refused connection -- and the first of them lands within a
-            // fraction of a second, because startSystemdProc polls as soon as
-            // systemctl returns. The flag was therefore cancelled about a
-            // second into a boot that takes ~4s for the local 8B and minutes
-            // for anything bigger (measured 2026-10-11: process start
-            // 10:39:18, "listening" 10:39:22), so both the island and the
-            // popup read "stopped" while 7.5GB was going into VRAM. The press
-            // that state invites is a second Run on a server that is already
-            // coming up -- which `toggle()` then answers with a STOP.
-            //
-            // A start that genuinely never answers must still stop claiming to
-            // be one, so the deadline ends it. Only the deadline does: a stop
-            // clears the flag itself, and so does a systemctl start that
-            // reports FAIL.
-            if (root.loading && root.loadStartedMs > 0
-                    && Date.now() - root.loadStartedMs > root.loadDeadlineMs) {
-                const waited = Math.round(root.loadDeadlineMs / 1000);
-                root.loading = false;
-                root.lastError = Translation.tr("llama-server did not answer within %1s")
-                    .arg(waited);
-                root._appendLog(`timeout  no /health after ${waited}s -- giving up`);
-            }
-            root.slots = [];
-            root.genTokensPerSec = 0;
-            root.promptTokensPerSec = 0;
-            root._havePrev = false;
-            root._haveDecoded = false;
-            // Everything derived from a running server is cleared HERE, on the
-            // offline edge, rather than being left to be overwritten by the
-            // next successful poll. The offline pane crossfades in over ~200ms
-            // and anything not cleared is still on screen underneath it --
-            // VRAM, uptime and pid are all keyed on a process that is gone.
-            root.vramMiB = 0;
-            root.uptimeSeconds = 0;
-            root._pid = 0;
-            root._liveDecoded = 0;
-            root._lastDecodedAt = 0;
-        });
+        // The unit's own verdict runs alongside the probe, so "starting…" is
+        // systemd's answer rather than a flag this file sets and forgets.
+        // Only while it can change the answer: with the model verifiably up,
+        // spawning systemctl every 1.2 s during generation buys nothing.
+        if (!root.online || root.loading)
+            root.readUnitState();
+        root.probeIdentity();
         // pid + VRAM + uptime, whenever a panel is watching. One nvidia-smi
         // and one pgrep together; gated on tabVisible because that is a
         // process spawn and the card is opened by nvidia-smi, which is not
@@ -692,20 +671,243 @@ Singleton {
             root.readVram();
     }
 
-    function readProps() {
+    // ══════════════════════════════════════════════════════════════════════
+    // Liveness: WHO answers, not just THAT something answers
+    // ══════════════════════════════════════════════════════════════════════
+    // This replaces `GET /health` as the liveness test, and that replacement is
+    // the bug fix. `/health` is a path several unrelated servers implement, so
+    // ANY of them answering 200 made this panel claim its model was up.
+    // ACE-Step's REST API was already bound to 127.0.0.1:8001 -- the port this
+    // panel polled -- and it starts with the desktop, so the island read
+    // "Qwen3-8B running" permanently, with a Stop button that called
+    // `systemctl stop` on a unit that was already inactive. Both halves of the
+    // lie came from the same missing check.
+    //
+    // /props is llama.cpp's own shape and nothing else serves it: `model_path`
+    // is a string, `total_slots` a number, `build_info` present. A stranger on
+    // the port either 404s there or answers with something that is not that --
+    // and both mean "this is not our model", which is now said out loud
+    // instead of being rendered as "running".
+    property string portHolder: ""     // what IS on the port, when it is not ours
+    readonly property bool portConflict: root.portHolder.length > 0
+    // The unit's ActiveState, straight from systemd (see readUnitState).
+    property string unitState: ""
+    readonly property bool unitUp: root.unitState === "active"
+        || root.unitState === "activating"
+
+    function probeIdentity() {
         http.get(root.base + "/props", (body) => {
-            const d = JSON.parse(body);
-            root.totalSlots = d.total_slots ?? 0;
-            root.modelPath = d.model_path ?? "";
-            root.modelQuant = d.model_ftype ?? "";
-            root.buildInfo = d.build_info ?? "";
-            root.sleeping = d.is_sleeping ?? false;
-            // The alias is the full path; the NAME is the basename without the
-            // extension, which is how the model is actually known.
-            root.modelName = root.modelPath.length > 0
-                ? root.modelPath.split("/").pop().replace(/\.gguf$/i, "")
-                : "";
-        }, () => {});
+            let d = null;
+            try { d = JSON.parse(body); } catch (e) { d = null; }
+            if (!d || typeof d.model_path !== "string") {
+                root._foreign("a service that is not llama.cpp");
+                return;
+            }
+            root._adopt(d);
+        }, (status, text) => {
+            // 503 "Loading model" is OUR server, mid-boot. llama.cpp binds its
+            // port only once the weights are in VRAM and then answers exactly
+            // this for a few seconds -- treating it as a squatter made a
+            // normal start read as a port conflict for the whole load.
+            if (status === 503 || (text ?? "").indexOf("Loading model") >= 0) {
+                root._waiting();
+                return;
+            }
+            // 0 = refused: nothing is listening, which is the state before
+            // llama.cpp binds. Anything else = a foreign server owns the port,
+            // so find out what to call it.
+            if (status > 0)
+                root._nameHolder();
+            else
+                root._offline();
+        });
+    }
+
+    // Bound but not ready: the port is ours, the model is still loading. No
+    // error, no conflict -- the unit's ActiveState plus this is the whole
+    // truth of "starting…".
+    function _waiting() {
+        root._offline();
+        root.loading = true;
+        if (root.loadStartedMs === 0)
+            root.loadStartedMs = Date.now();
+    }
+
+    function _foreign(why) {
+        // _offline() CLEARS the holder (it is the shared reset), so the order
+        // here is not cosmetic: reset first, then name the squatter.
+        //
+        // `lastError` is deliberately NOT written here. It belongs to events
+        // (a refused start, a failed unit, a failed stop); a poll-driven
+        // message would be rewritten every few seconds and would wipe the
+        // failure reason that a systemd probe had just put there. The UI reads
+        // `portHolder` for this, which is exactly the fact and nothing else.
+        root._offline();
+        root.portHolder = why;
+    }
+
+    // Ask the squatter what it is, so the message can name it instead of
+    // saying "something". Best effort only: a server with no /health still
+    // gets reported, just unnamed.
+    function _nameHolder() {
+        http.get(root.base + "/health", (body) => {
+            let name = "";
+            try {
+                const d = JSON.parse(body);
+                name = d?.service ?? d?.data?.service ?? d?.name ?? "";
+            } catch (e) { name = ""; }
+            root._foreign(name.length > 0 ? String(name) : "another service");
+        }, () => root._foreign("another service"));
+    }
+
+    function _adopt(d) {
+        const firstContact = !root.online;
+        root.portHolder = "";
+        root.online = true;
+        root.loading = false;
+        root.loadStartedMs = 0;
+        root.lastError = "";
+        root.totalSlots = d.total_slots ?? 0;
+        root.modelPath = d.model_path ?? "";
+        root.modelQuant = d.model_ftype ?? "";
+        root.buildInfo = d.build_info ?? "";
+        root.sleeping = d.is_sleeping ?? false;
+        // The alias is the full path; the NAME is the basename without the
+        // extension, which is how the model is actually known.
+        root.modelName = root.modelPath.length > 0
+            ? root.modelPath.split("/").pop().replace(/\.gguf$/i, "")
+            : "";
+        // First contact after being down: pull the slower-changing facts once,
+        // rather than making the panel wait a tick to learn what is loaded.
+        if (firstContact) {
+            root.readSlots();
+            root.readMetrics();
+            root.readLog();
+        }
+    }
+
+    function _offline() {
+        if (root.online) {
+            root._appendLog(root.portConflict
+                ? `offline   port ${root.port} is not llama.cpp`
+                : `offline   nothing answers on ${root.addressText}`);
+        }
+        root.online = false;
+        // Cleared here, and set afterwards by _foreign() when there IS a
+        // squatter: the port can be edited away from a conflicted one, and a
+        // holder that outlived its port would keep claiming a conflict that no
+        // longer exists.
+        root.portHolder = "";
+        // Everything derived from a running server is cleared HERE, on the
+        // offline edge, rather than being left to be overwritten by the next
+        // successful poll. The offline pane crossfades in over ~200ms and
+        // anything not cleared is still on screen underneath it -- VRAM,
+        // uptime and pid are all keyed on a process that is gone, and a stale
+        // model name is what made the island name a model that was not loaded.
+        root.modelPath = "";
+        root.modelName = "";
+        root.modelQuant = "";
+        root.buildInfo = "";
+        root.totalSlots = 0;
+        root.sleeping = false;
+        root.slots = [];
+        root.genTokensPerSec = 0;
+        root.promptTokensPerSec = 0;
+        root._havePrev = false;
+        root._haveDecoded = false;
+        root.vramMiB = 0;
+        root.uptimeSeconds = 0;
+        root._pid = 0;
+        root._liveDecoded = 0;
+        root._lastDecodedAt = 0;
+    }
+
+    // The unit's own answer. `systemctl show --value` prints ActiveState and
+    // Result on two lines; both are cheap and neither touches the network.
+    Process {
+        id: unitStateProc
+        command: ["bash", "-c",
+            "systemctl --user show llama-server-local -p ActiveState -p Result --value 2>/dev/null"]
+        stdout: StdioCollector {
+            onStreamFinished: root._applyUnitState(text ?? "")
+        }
+    }
+
+    function readUnitState() {
+        if (unitStateProc.running)
+            return;
+        unitStateProc.running = true;
+    }
+
+    function _applyUnitState(raw) {
+        const lines = (raw ?? "").split("\n").map(s => s.trim());
+        const st = lines[0] ?? "";
+        const result = lines[1] ?? "";
+        const changed = root.unitState !== st;
+        root.unitState = st;
+        if (st === "active" || st === "activating") {
+            // The unit says it is up (or coming up) while /props has not
+            // answered: that IS loading, and it is a fact about systemd rather
+            // than a promise the Start button made and never withdrew.
+            if (!root.online) {
+                if (root.loadStartedMs === 0)
+                    root.loadStartedMs = Date.now();
+                if (Date.now() - root.loadStartedMs > root.loadDeadlineMs) {
+                    const waited = Math.round(root.loadDeadlineMs / 1000);
+                    root.loading = false;
+                    root.lastError = Translation.tr("llama-server did not answer within %1s")
+                        .arg(waited);
+                    root._appendLog(`timeout  no /props after ${waited}s -- giving up`);
+                } else {
+                    root.loading = true;
+                }
+            }
+        } else {
+            // Inactive/failed: nothing is coming up, so the panel must not claim
+            // it is. A failure is named once, and the unit's own Result word is
+            // carried into the sentence so "it died" can be told from "it was
+            // stopped".
+            root.loading = false;
+            root.loadStartedMs = 0;
+            if (st === "failed" && result.length > 0 && result !== "success") {
+                // Only on the transition. Re-writing the sentence every poll
+                // would drop the reason appended below back to the generic
+                // one, four seconds at a time.
+                if (!changed)
+                    return;
+                root.lastError = Translation.tr("llama-server-local failed (%1)").arg(result);
+                // And WHY, from the server's own words. The generic sentence is
+                // true but useless: the real reason is one `E ...` line in the
+                // journal (on this machine it is a cudaMalloc OOM, because
+                // another process was holding the GPU). Reading it here is the
+                // difference between "it failed" and "it failed because 5 GB
+                // of VRAM was already taken".
+                readFailureReason();
+            }
+        }
+    }
+
+    // The last error line the server itself printed, as a shell string.
+    // `grep -m1 ' E '` picks llama.cpp's error rows; the cut keeps a panel
+    // sentence a sentence instead of a wrapped stack.
+    Process {
+        id: failureReasonProc
+        command: ["bash", "-c",
+            "journalctl --user -u llama-server-local --no-pager -n 40 2>/dev/null "
+          + "| grep -m1 ' E ' | sed 's/^.* E //' | cut -c1-140"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const why = (text ?? "").trim();
+                if (why.length > 0)
+                    root.lastError = `${root.lastError}: ${why}`;
+            }
+        }
+    }
+
+    function readFailureReason() {
+        if (failureReasonProc.running)
+            return;
+        failureReasonProc.running = true;
     }
 
     function readSlots() {
@@ -896,6 +1098,17 @@ Singleton {
             root.lastError = Translation.tr("No .gguf model found in ~/Models");
             return;
         }
+        // REFUSE rather than start a unit that is guaranteed to die. With a
+        // foreign server on the port, llama.cpp exits on "address already in
+        // use" and systemd burns its restart budget -- so the honest answer is
+        // the conflict, said plainly, instead of a Run that silently does
+        // nothing and three failed restarts on the log.
+        if (root.portConflict) {
+            root.lastError = Translation.tr("Port %1 is used by %2 -- change the port or stop it")
+                .arg(String(root.port)).arg(root.portHolder);
+            root._appendLog(`refused  port ${root.port} is held by ${root.portHolder}`);
+            return;
+        }
         root.busy = true;
         root.lastError = "";
         root.loading = true;
@@ -921,20 +1134,69 @@ Singleton {
         root.busy = false;
     }
 
+    // ── stop, and PROVE it ───────────────────────────────────────────────
+    // Stop used to be one `systemctl stop` plus `online = false`, and that is
+    // exactly the shape that lied here: the stop succeeded (there was nothing
+    // running), `online` was false for one frame, the next poll got ACE-Step's
+    // 200 on the very same port, and the island went straight back to
+    // "running" with a model that was never loaded. A Stop that cannot be
+    // observed to have stopped is worse than no Stop at all.
+    //
+    // Two things are stopped, because two things can hold the port:
+    //   1. the unit `llama-server-local` -- how this panel starts it, and how
+    //      it survives the shell (a unit outlives QML, a child does not);
+    //   2. any llama-server started by hand on OUR port, which the unit cannot
+    //      reach -- a leftover from an older shell or a terminal. Left alone it
+    //      keeps the port and the button keeps looking broken.
+    function stopScript() {
+        const port = String(root.port);
+        return [
+            "systemctl --user stop llama-server-local 2>&1",
+            "P=$(for p in $(pgrep -x llama-server); do",
+            "  if tr '\\0' '\\n' < /proc/$p/cmdline 2>/dev/null \\",
+            "       | grep -A1 -x -- '--port' | tail -1 | grep -qx -- '" + port + "'; then",
+            "    echo $p; break",
+            "  fi",
+            "done)",
+            "if [ -n \"$P\" ]; then",
+            "  kill -TERM $P 2>/dev/null",
+            "  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $P 2>/dev/null || break; sleep 0.3; done",
+            "  kill -KILL $P 2>/dev/null",
+            "fi",
+            "echo OK",
+        ].join("\n");
+    }
+
     function stop() {
         if (root.busy)
             return;
         root.busy = true;
-        // Stop the systemd user service rather than killing by pid. A unit
-        // outlives the shell and may have been started by the top-bar popup,
-        // a keybind, or a previous shell session -- pid-based killing cannot
-        // reach any of those.
         root._appendLog("$ systemctl --user stop llama-server-local");
         const stopProc2 = stopSystemdProc;
-        stopProc2.command = ["bash", "-c",
-            "systemctl --user stop llama-server-local 2>&1 && echo OK || echo FAIL"];
+        stopProc2.command = ["bash", "-c", root.stopScript()];
         stopProc2.running = false;
         stopProc2.running = true;
+    }
+
+    // The verdict on a stop, taken one beat later so the async poll has
+    // answered. If our model still answers on the port, the Stop did not work
+    // and the panel says so instead of flashing back to "running" with no
+    // explanation.
+    Timer {
+        id: stopVerifyTimer
+        interval: 1600
+        repeat: false
+        onTriggered: {
+            if (root.online) {
+                root.lastError = Translation.tr("Still answering on %1 -- Stop did not take")
+                    .arg(root.addressText);
+                root._appendLog(`stop     FAILED -- ${root.addressText} still serves llama.cpp`);
+            } else {
+                root._appendLog(root.portConflict
+                    ? `stop     ok -- but port ${root.port} is held by ${root.portHolder}`
+                    : `stop     ok -- nothing answers on ${root.addressText}`);
+            }
+        }
     }
 
     function toggle() {
@@ -994,10 +1256,15 @@ Singleton {
             // there from it, so it goes too.
             onStreamFinished: {
                 root.busy = false;
-                root._appendLog("systemd: stopped llama-server-local");
-                root.online = false;
+                root._appendLog("systemd: stop requested");
                 root.loading = false;
+                root.loadStartedMs = 0;
+                // A stop supersedes whatever the last attempt said: nothing is
+                // failing any more, it is simply stopped.
+                root.lastError = "";
                 root.poll();
+                // The proof is taken by the next tick, not assumed here.
+                stopVerifyTimer.restart();
             }
         }
         stderr: StdioCollector { onStreamFinished: { root.busy = false; } }
@@ -1192,19 +1459,15 @@ Singleton {
         // the first frame.
         root.scan();
         // Adopt a server that was already running, so the panel does not claim
-        // "stopped" while something is answering on the port. /health says
-        // yes; the pid is then discovered the same way it is after a start.
-        http.get(root.base + "/health", () => {
-            root.online = true;
-            root.readProps();
-            root.readSlots();
-            root.readMetrics();
-            root.readVram();
-            // A server that was already up when the shell started needs its
-            // pid found too, or its VRAM and uptime read zero.
-            uptimePoll.running = false;
-            uptimePoll.running = true;
-        }, () => {});
+        // "stopped" while our model is answering on the port -- and, just as
+        // importantly, does not claim "running" because somebody ELSE is.
+        root.readUnitState();
+        root.probeIdentity();
+        // A server that was already up when the shell started needs its pid
+        // found too, or its VRAM and uptime read zero.
+        root.readVram();
+        uptimePoll.running = false;
+        uptimePoll.running = true;
     }
 
     // ── readable shapes for the UI ───────────────────────────────────────
@@ -1241,6 +1504,7 @@ Singleton {
         // What the panel is actually looking at, for verification.
         function state(): string {
             return `online=${root.online} loading=${root.loading} `
+                 + `unit=${root.unitState} holder="${root.portHolder}" `
                  + `model="${root.modelName}" slots=${root.busySlots}/${root.totalSlots} `
                  + `perSlotCtx=${root.perSlotCtx} gen=${root.genTokensPerSec.toFixed(1)} `
                  + `prompt=${root.promptTokensPerSec.toFixed(1)} `

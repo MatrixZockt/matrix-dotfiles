@@ -355,9 +355,12 @@ Scope {
         name: "searchToggleRelease"
         description: "Toggles search on release"
 
-        onPressed: {
-            GlobalStates.superReleaseMightTrigger = true;
-        }
+        // NO ARMING ON THIS PRESS EDGE. `superReleaseMightTrigger` is armed
+        // by `superPressEdge` on the bare-SUPER press (GlobalStates.qml), and
+        // this bind fires on the SAME press: arming here as well meant the
+        // close that press had just done was undone by the release, which
+        // toggled the menu straight back open -- SUPER could never shut it.
+        // One writer for the flag, on the edge that already owns it.
 
         onReleased: {
             // ── A DICTATION IS NEVER A TAP ──────────────────────────────────

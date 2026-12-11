@@ -94,9 +94,46 @@ Item {
     /// Something is running that has progress worth a tab: an update of a
     /// DESKTOP APP (see PackageUpdate.showsInBar -- a library-only transaction
     /// is silent by request), or a download from the bar's own downloader.
-    readonly property int modeProgress: 6
+    // ── Pinned fullscreen, the first of the two TRANSIENT tabs ──────
+    // While the bar is PINNED over a fullscreen app (see Bar.qml's fsPinned)
+    // that app would otherwise have hidden the bar: a cover is moved down into
+    // the workarea (so it looks exactly like a maximized window), and a window
+    // the app fullscreened itself keeps its fullscreen with the bar over it, so
+    // a video keeps playing. From the
+    // middle of the room there is no telling whether another desktop with apps
+    // in it is behind this, and the pin now outlives a desktop switch, so the
+    // island says it in the place the eye already goes: a "Full Screen" mark
+    // with the fullscreen glyph on its LEFT (reading order -- the glyph leads,
+    // the words follow). It outranks everything else on the ring, but it never
+    // removes the song: music keeps its title beside it.
+    //
+    // SLOT 6, and progress is pushed behind it when both exist. Both used to be
+    // derived from `progressShowing` alone, so with no download running they
+    // were BOTH 6 -- and a FadeView is "on" when the mode equals its index, so
+    // the progress view painted too: its resting "download" glyph landed in the
+    // middle of this chip's words (caught on screen). One transient tab must
+    // never share an index with the other WHILE BOTH EXIST.
+    //
+    // The offset is conditional on both, not on the pin alone: with a pin and
+    // no download there is no eight-slot ring, and 7 would sit past the end of
+    // it. Each tab also asks for its own state in its `on:` (see the two
+    // views), so the index never has to be the only word on which of them
+    // paints -- the shared slot below is exactly what made that necessary.
+    // Handed down by the bar this island lives in: true only while the pin
+    // holds AND the pinned window is on the desktop in front (see Bar.qml's
+    // `pinOnThisDesktop`). The island cannot work that out itself -- it is
+    // per-monitor state, and this file is shared by every monitor -- so it must
+    // not read a shell-wide flag: that is what made the mark follow the user to
+    // desktops the pin had nothing to do with. The global is only the fallback
+    // for a use of this island outside the bar.
+    property bool pinnedHere: GlobalStates.pinnedFullscreen
+    readonly property bool fullscreenShowing: root.pinnedHere
+    readonly property int modeFullscreen: 6
+    readonly property int modeProgress: 6 + (root.fullscreenShowing && root.progressShowing ? 1 : 0)
     readonly property bool progressShowing: PackageUpdate.showsInBar
         || GlobalStates.downloadProgress >= 0
+    /// True exactly while the bar is pinned over a fullscreen app.
+    /// (The tab itself is declared above, next to modeProgress -- see why there.)
     readonly property bool dictationShowing: Dictation.showing
     // The local model owns a tab of the ring (modeAi), and while llama-server
     // is up it takes the island's RESTING view -- the place seven idle seconds
@@ -111,6 +148,7 @@ Item {
     readonly property bool llamaShowing: LlamaService.online || LlamaService.loading
 
     readonly property int modeCount: 6 + (root.progressShowing ? 1 : 0)
+        + (root.fullscreenShowing ? 1 : 0)
 
     property int mode: root.modePerf
 
@@ -256,7 +294,9 @@ Item {
         && (TimerService.stopwatchRunning || TimerService.stopwatchTime > 0)
     // Dictation first: the meter has to stay on screen while SUPER is held,
     // whatever else starts or stops in the meantime.
-    readonly property int autoMode: root.dictationShowing
+    readonly property int autoMode: root.fullscreenShowing
+        ? root.modeFullscreen
+        : root.dictationShowing
         ? root.modeDictation
         : root.progressShowing
         ? root.modeProgress
@@ -273,7 +313,12 @@ Item {
     // away here, for the same reason the auto swap stands down for it.
     onProgressShowingChanged: {
         if (root.progressShowing) {
-            if (root.mode !== root.modeProgress && !GlobalStates.nowBarPanelOpen)
+            // Not while the pin holds: Full Screen outranks the activity tab,
+            // and a download starting under a pinned bar must not walk the
+            // island off the one tab that says why the app is not filling the
+            // screen. The tab is still there, one swipe to the right.
+            if (!root.fullscreenShowing && root.mode !== root.modeProgress
+                    && !GlobalStates.nowBarPanelOpen)
                 root.setMode(root.modeProgress);
         } else if (root.mode === root.modeProgress) {
             // NOT `autoMode` here. That property is itself derived from
@@ -281,9 +326,16 @@ Item {
             // hold the old answer -- 5 -- so the island would "leave" the
             // tab by re-selecting it and stay parked on a tab that no longer
             // exists. The fallback is spelled out instead.
-            root.setMode((root.pomodoroRunning || root.stopwatchShowing)
-                ? root.modePomodoro
-                : (root.audioPlaying ? root.modeMedia : root.modePerf));
+            //
+            // The pin first: a download that ends while the bar is pinned
+            // leaves the island on the Full Screen tab, which is still a
+            // live tab, and walking to the timer or the media row instead
+            // would say the desktop had forgotten what it was holding.
+            root.setMode(root.fullscreenShowing
+                ? root.modeFullscreen
+                : ((root.pomodoroRunning || root.stopwatchShowing)
+                    ? root.modePomodoro
+                    : (root.audioPlaying ? root.modeMedia : root.modePerf)));
         }
     }
 
@@ -319,6 +371,32 @@ Item {
             root.setMode((root.pomodoroRunning || root.stopwatchShowing)
                 ? root.modePomodoro
                 : (root.audioPlaying ? root.modeMedia : root.modePerf));
+        }
+    }
+
+    // The pinned-fullscreen tab is entered the instant the pin holds and left
+    // the instant it does not -- both by itself, because nobody pins the bar
+    // and then goes looking for the tab that says so. The step back spells its
+    // fallback out rather than reading `autoMode`, which is derived from
+    // `fullscreenShowing` and can still hold the old answer inside this
+    // notification.
+    onFullscreenShowingChanged: {
+        if (root.fullscreenShowing) {
+            if (root.mode !== root.modeFullscreen && !GlobalStates.nowBarPanelOpen)
+                root.setMode(root.modeFullscreen);
+        } else if (root.mode === root.modeFullscreen) {
+            // A download that was live when the pin released owns the slot
+            // this tab is vacating -- with no pin holding, progress IS 6 --
+            // so it is the first thing to hand the island to. Without this
+            // the island stayed on 6: a tab with nothing to say, for the
+            // whole seven seconds until the auto-swap noticed.
+            root.setMode(root.progressShowing
+                ? root.modeFullscreen
+                : (root.dictationShowing
+                    ? root.modeDictation
+                    : ((root.pomodoroRunning || root.stopwatchShowing)
+                        ? root.modePomodoro
+                        : (root.audioPlaying ? root.modeMedia : root.modePerf))));
         }
     }
 
@@ -419,7 +497,8 @@ Item {
         // and the card is never dragged onto a tab it cannot show.
         // The popped-out card has neither of the transient tabs -- it has its
         // own fixed five -- so neither is published; see the note below.
-        if (root.mode !== root.modeProgress && root.mode !== root.modeDictation)
+        if (root.mode !== root.modeProgress && root.mode !== root.modeDictation
+                && root.mode !== root.modeFullscreen)
             GlobalStates.nowBarMode = root.mode;
         root.swapHint = true;
         swapHintTimer.restart();
@@ -1147,7 +1226,14 @@ Item {
             implicitWidth: progressColumn.implicitWidth
             width: stage.width
             implicitHeight: root.height
-            on: root.mode === root.modeProgress
+            // The index AND the work. The ring has one slot for the two
+            // transient tabs, so with no pin holding this tab's index (6) is
+            // the same number the Full Screen chip lives at -- and an index
+            // comparison alone is a coin flip about WHICH tab paints. Asking
+            // for the work itself settles it: a download that is not running
+            // can never put its glyph and its meter on the bar, whatever the
+            // mode happens to be.
+            on: root.mode === root.modeProgress && root.progressShowing
 
             // Not `active`: a transaction that is only libraries must not put
             // a line on the bar at all. See PackageUpdate.showsInBar.
@@ -1272,6 +1358,151 @@ Item {
             }
         }
 
+
+        // ── Full screen · shown only while the bar is PINNED ──────────────
+        // The bar is pinned over a fullscreen app, which means that app has
+        // been taken out of fullscreen to make room for it -- and now looks
+        // exactly like a maximized window. This is the answer to "so how do I
+        // know it is really fullscreen, and that there may be other desktops
+        // behind this one": the middle of the bar says it, in words, with the
+        // fullscreen mark on the LEFT of the phrase so it is read at a glance
+        // from the aisle.
+        //
+        // Priority is absolute -- this is the view the island walks to when a
+        // pin engages, ahead of dictation, timers and the machine's gauges --
+        // but it does not take the song away. Music is appended AFTER the
+        // mark, past a hairline divider, so both facts are on the same line:
+        // "this is fullscreen" first, "and this is what is playing" second.
+        FadeView {
+            id: fullscreenView
+            anchors.verticalCenter: parent.verticalCenter
+            viewIndex: root.modeFullscreen
+            implicitWidth: fullscreenRow.implicitWidth + 26
+            width: stage.width
+            implicitHeight: root.height
+            // Same gate as the activity tab above, for the same shared slot:
+            // an index alone was enough for this chip to paint over a live
+            // download -- claiming "Full Screen" while nothing was pinned,
+            // with the downloader's glyph landing between the words. The pin
+            // is the only thing that may say these words.
+            on: root.mode === root.modeFullscreen && root.fullscreenShowing
+
+            // Same sound-aware player the media tab uses, so the two can never
+            // name different songs.
+            readonly property var player: MprisController.shownPlayer
+            readonly property string title: MprisController.nowPlayingName
+            readonly property string artists: {
+                const a = fullscreenView.player?.trackArtists ?? "";
+                return Array.isArray(a) ? a.join(", ") : String(a);
+            }
+            readonly property bool songOn: root.audioPlaying && fullscreenView.title !== ""
+
+            // Laid out by HAND, one explicit x per part. The first version used
+            // a Row inside a capsule whose width came from that Row's own
+            // implicit width, and Qt resolved the resulting layout question by
+            // painting the glyph ON TOP of the words (verified on screen: the
+            // mark landed between "Full" and "Screen"). Explicit offsets and
+            // one constant per part have no such question to answer.
+            Item {
+                id: fullscreenRow
+                anchors.centerIn: parent
+                implicitWidth: fsChip.width
+                    + (fullscreenView.songOn ? 10 + 1 + 10 + fsSong.width : 0)
+                implicitHeight: 23
+                width: implicitWidth
+                height: implicitHeight
+
+                // The state, worn as a chip: a tinted capsule reads as "the
+                // bar is telling you its mode", where a bare glyph beside a
+                // word reads as another button.
+                Item {
+                    id: fsChip
+                    x: 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    // 9 (padding) + 16 (glyph box) + 6 (gap) + label + 9.
+                    implicitWidth: 9 + 16 + 6 + fsChipLabel.implicitWidth + 9
+                    implicitHeight: 23
+                    width: implicitWidth
+                    height: implicitHeight
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: ColorUtils.transparentize(Appearance.colors.colPrimary, 0.88)
+                    }
+
+                    MaterialSymbol {
+                        id: fsChipIcon
+                        x: 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "fullscreen"
+                        iconSize: 16
+                        fill: 1
+                        color: Appearance.colors.colPrimary
+                    }
+                    StyledText {
+                        id: fsChipLabel
+                        x: 9 + 16 + 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        font.pixelSize: Appearance.font.pixelSize.smallie
+                        font.weight: 600
+                        color: Appearance.colors.colPrimary
+                        text: Translation.tr("Full Screen")
+                    }
+                }
+
+                // A hairline, not a dot separator: the two halves are
+                // different KINDS of fact (state, then content), and a line
+                // says that without adding a character to read.
+                Item {
+                    id: fsDividerSlot
+                    x: fsChip.width + 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: fullscreenView.songOn
+                    width: 1
+                    height: 14
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: ColorUtils.transparentize(Appearance.colors.colOnLayer0, 0.78)
+                    }
+                }
+
+                // The song, kept. Glyph, then title -- and the artist only
+                // when it still fits, exactly like the media row's rule.
+                Item {
+                    id: fsSong
+                    x: fsChip.width + 10 + 1 + 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: fullscreenView.songOn
+                    implicitWidth: 15 + 5 + fsSongLabel.width
+                    implicitHeight: 23
+                    width: implicitWidth
+                    height: implicitHeight
+
+                    MaterialSymbol {
+                        id: fsSongIcon
+                        x: 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "graphic_eq"
+                        iconSize: 15
+                        color: Appearance.colors.colPrimary
+                        opacity: 0.9
+                    }
+                    StyledText {
+                        id: fsSongLabel
+                        x: 15 + 5
+                        anchors.verticalCenter: parent.verticalCenter
+                        font.pixelSize: Appearance.font.pixelSize.smallie
+                        color: Appearance.colors.colOnLayer0
+                        width: Math.min(220, implicitWidth)
+                        elide: Text.ElideRight
+                        text: fullscreenView.title + (fullscreenView.artists !== ""
+                            ? " · " + fullscreenView.artists : "")
+                    }
+                }
+            }
+        }
 
         // ── 6 · Dictation (only while the microphone is open) ─────────────
         // A real view in the ring, like the activity tab, so it IS the island
@@ -2118,32 +2349,79 @@ Item {
                     width: implicitWidth
                     height: implicitHeight
                     armed: root.mode === root.modeMedia
-                    // The glyph reads root.audioPlaying, the SAME flag the
-                    // resting view, the auto-swap and the soundbar all read.
+                    // ── The glyph reads the TRANSPORT, not "is anything
+                    //    audible" ──
                     //
-                    // It used to read mediaView.player?.isPlaying, and that is
-                    // a DIFFERENT source: `player` is MprisController's
-                    // currently-tracked object, which survives a track ending
-                    // and gets re-pointed as players come and go. A player
-                    // object that exists but is not the thing making sound
-                    // reported its own stale state, so the button kept
-                    // showing "play" (or "pause") while a song was actually
-                    // running the other way. One flag, one truth: the island
-                    // can no longer disagree with itself.
-                    // When the sound is a browser, its MPRIS "isPlaying" is the
-                    // FOCUSED tab's state -- the button showed "play" while a
-                    // different tab was audible. The browser's own answer is
-                    // used instead, so the glyph matches what you can hear.
+                    // It used to read root.audioPlaying, and that is the wrong
+                    // question for a play/pause mark. `audioPlaying` answers
+                    // "is any app on this machine making sound", and it is fed
+                    // by the audio server: a paused player stops reporting
+                    // Playing at once, but its stream is only dropped on the
+                    // next 500ms sweep (and a Chromium stream lingers well
+                    // past the pause), while `minAudibleMs` holds a newly
+                    // heard app back for 1200ms. So after pressing pause the
+                    // flag stayed true for up to half a second -- and stayed
+                    // true for as long as SOME other app was audible -- and
+                    // the button kept drawing "pause" over a paused song.
+                    // That is the lag, and it is why the symbol sometimes
+                    // looked as if it had not switched at all.
+                    //
+                    // A player's own isPlaying moves on the D-Bus signal, the
+                    // instant the player acts, which is the truth this button
+                    // needs.
+                    // When the sound is a browser, its MPRIS "isPlaying" is
+                    // the FOCUSED tab's state, so the browser's own answer
+                    // (audible-tab probe) is preferred and the bus is only
+                    // its fallback -- see MprisController.
                     readonly property bool browserTransport: MprisController.browserSounding
                         || (MprisController.soundAppName === ""
                             && MprisController.isBrowser(MprisController.shownPlayer))
-                    // `browserTabPlayingShown`, not the measured property: a
-                    // press states its intent at once (see MprisController),
-                    // so the glyph turns under the finger instead of a second
-                    // or two later, once a probe has caught up with the tab.
-                    icon: (browserTransport
+                    // The player the press will reach, read directly. The
+                    // audio gate is used only when there is no player to ask
+                    // at all (a game, Discord -- no MPRIS bus).
+                    //
+                    // Reading `shownPlayer` is safe here in a way the old
+                    // `mediaView.player?.isPlaying` was not: shownPlayer is the
+                    // SOUND-aware choice in MprisController (it only hands
+                    // over to a player that is actually making sound), not a
+                    // tracked object that survives track endings.
+                    readonly property bool measuredPlaying: browserTransport
                         ? MprisController.browserTabPlayingShown
-                        : root.audioPlaying) ? "pause" : "play_arrow"
+                        : (MprisController.shownPlayer
+                            ? MprisController.shownPlayer.isPlaying === true
+                            : root.audioPlaying)
+                    // ── The press is answered BEFORE the measurement ──
+                    //
+                    // Even the player's own state is a round trip: the verb
+                    // goes out on D-Bus, the player acts, PlaybackStatus comes
+                    // back, and only then does the glyph move -- a visible
+                    // beat, two on a loaded machine. So the press states its
+                    // intent and the glyph follows that until reality agrees
+                    // with it, or until `intentMs` runs out (a verb that
+                    // failed must not leave the glyph lying forever). This is
+                    // the contract MprisController already gives a browser tab
+                    // press, applied to every source.
+                    property bool intentActive: false
+                    property bool intentOn: false
+                    property double intentAt: 0
+                    readonly property int intentMs: 1200
+                    readonly property bool shownPlaying: intentActive
+                        ? intentOn : measuredPlaying
+                    icon: shownPlaying ? "pause" : "play_arrow"
+                    // Clear the intent the moment the measurement agrees with
+                    // what it predicted. Polled, not bound: `measuredPlaying`
+                    // flips on a signal we do not own, and a binding cannot
+                    // clear a property when it catches up.
+                    Timer {
+                        interval: 100
+                        repeat: true
+                        running: mediaPlayButton.intentActive
+                        onTriggered: {
+                            if (mediaPlayButton.measuredPlaying === mediaPlayButton.intentOn
+                                    || Date.now() - mediaPlayButton.intentAt > mediaPlayButton.intentMs)
+                                mediaPlayButton.intentActive = false;
+                        }
+                    }
                     // Hover is the earliest moment we know a press is coming,
                     // and it is ~450ms before the click. Starting the waveform
                     // pipeline here means the sound bar is already moving by
@@ -2160,6 +2438,11 @@ Item {
                         // arrives without a hover (touchpad tap, keyboard
                         // activation). `warm()` is idempotent.
                         AudioVisualizer.warm();
+                        // The glyph turns now, from the state on screen, while
+                        // the verb is still on its way (see intentActive).
+                        mediaPlayButton.intentOn = !mediaPlayButton.shownPlaying;
+                        mediaPlayButton.intentAt = Date.now();
+                        mediaPlayButton.intentActive = true;
                         // A browser press must reach the AUDIBLE tab: the MPRIS
                         // verb goes to the media-session tab, which is whichever
                         // one is in front -- measured, that paused the previous
@@ -2286,15 +2569,25 @@ Item {
                         // shut, so it is the only place that can say so. The
                         // word matches the offline pane's Endpoint row, which
                         // says the same thing one surface over.
+                        // "port busy" outranks both: when another service owns
+                        // the port, Run is refused and there is no speed to
+                        // show -- saying nothing there made the button look
+                        // broken. It is a fact about this machine, and it is
+                        // why the model is not up.
                         text: LlamaService.loading
                             ? Translation.tr("starting…")
-                            : (LlamaService.genTokensPerSec > 0
-                                ? `${LlamaService.genTokensPerSec.toFixed(1)} t/s`
-                                : "")
-                        visible: LlamaService.loading || LlamaService.genTokensPerSec > 0
+                            : (LlamaService.portConflict
+                                ? Translation.tr("port busy")
+                                : (LlamaService.genTokensPerSec > 0
+                                    ? `${LlamaService.genTokensPerSec.toFixed(1)} t/s`
+                                    : ""))
+                        visible: LlamaService.loading || LlamaService.portConflict
+                            || LlamaService.genTokensPerSec > 0
                         color: LlamaService.loading
                             ? Appearance.colors.colPrimary
-                            : Appearance.colors.colOnLayer1Inactive
+                            : (LlamaService.portConflict
+                                ? Appearance.colors.colError
+                                : Appearance.colors.colOnLayer1Inactive)
                         font.pixelSize: Appearance.font.pixelSize.tiny
                     }
                 }
@@ -3164,18 +3457,23 @@ Item {
             // `fill` is a VARIABLE-FONT AXIS (FILL 0..1). The original bug on
             // this island was asking it for 0.75 -- a value BETWEEN the axis's
             // two real stops, which the font interpolates into a hollow
-            // triangle with a smaller solid triangle inside it. 0 and 1 are
-            // the only real glyphs: a clean empty outline at rest, closing to
-            // solid on hover. Whole numbers only, always.
+            // triangle with a smaller solid triangle inside it.
+            //
+            // It is PINNED AT 0 now, and that is the design: the mark is its
+            // own STROKE, the same thin-line language as the pause bars below.
+            // Closing the outline into a solid on hover was a second, heavier
+            // symbol for the same button; hover says what it has to say with
+            // the colour (and the ring), so the shape never changes weight.
             MaterialSymbol {
                 id: glyphWidget
                 anchors.centerIn: parent
                 text: islandButton.icon
                 iconSize: islandButton.glyphSize
-                fill: islandButton.hoverState || islandButton.pressState ? 1 : 0
-                // Pause is drawn as its own pair of pill bars below -- the
-                // user wants those two rectangles thinner and rounder than
-                // the font glyph offers. Everything else keeps the font.
+                fill: 0
+                // Pause is drawn as its own two strokes below: the font
+                // glyph's bars are broader than this design wants, and a
+                // drawn pair can be made thinner than any glyph in the family.
+                // Everything else keeps the font.
                 visible: islandButton.icon !== "pause"
                 // `colOnLayer0` rather than `colOnLayer1Inactive`: the inactive
                 // ink made the transport read as disabled when it was merely
@@ -3191,46 +3489,51 @@ Item {
                     NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
                 }
             }
-            // The drawn pause: the same two pill bars the expanded card's
-            // transport uses, with the SAME outline->solid language as the
-            // play triangle -- hollow 1.7px strokes at rest, filling to solid
-            // accent on hover/press, exactly what the font's FILL axis does
-            // for every other glyph here. PLAIN RECTANGLES, deliberately: the
-            // island's history with ShapePath is that it does not paint on
-            // this setup (see the play triangle's story above); Rectangles are
-            // core QtQuick and proven all over the shell.
+            // ── The drawn pause: TWO LINE STROKES ──
+            //
+            // This used to be a pair of 5px-wide rounded Rectangles with a
+            // 1.7px border and NO fill -- an outline of a bar, which at this
+            // size read as two thick hollow lozenges rather than as a pause.
+            // The mark is line art everywhere else, so each bar is now one thin
+            // stroke instead of the outline of a fat one: 2px wide, 14 tall,
+            // 4px apart. Solid, because a 2px line has no inside that could be
+            // hollow.
+            //
+            // 14 is measured against the PLAY triangle, not guessed: at em 20
+            // that glyph's ink is 10x15 (see the probe's "ink"), so 14 keeps
+            // the two symbols the same height and the button does not appear to
+            // shrink when it flips. Thinner asked for; smaller was not.
+            //
+            // No fill-on-hover either. Solid-on-hover would make the same
+            // symbol twice as heavy as the play triangle beside it; the colour
+            // carries the state instead, exactly as it does for that triangle.
+            //
+            // PLAIN RECTANGLES, deliberately: the island's history with
+            // ShapePath is that it does not paint on this setup (see the play
+            // triangle's story above); Rectangles are core QtQuick and proven
+            // all over the shell.
             Item {
                 anchors.centerIn: parent
-                width: 13
-                height: 13
+                width: 8
+                height: 14
                 visible: islandButton.icon === "pause"
                 scale: islandButton.pressState ? 0.82 : 1
                 Behavior on scale {
                     NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
                 }
                 Rectangle {
-                    width: 5; height: 13; radius: 2.5
+                    width: 2; height: 14; radius: 1
                     anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                     color: islandButton.hoverState || islandButton.pressState
-                        ? Appearance.colors.colPrimary : "transparent"
-                    border.width: 1.7
-                    border.color: islandButton.hoverState || islandButton.pressState
-                        ? Appearance.colors.colPrimary
-                        : Appearance.colors.colOnLayer0
+                        ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
                     Behavior on color { ColorAnimation { duration: 110 } }
-                    Behavior on border.color { ColorAnimation { duration: 110 } }
                 }
                 Rectangle {
-                    width: 5; height: 13; radius: 2.5
+                    width: 2; height: 14; radius: 1
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                     color: islandButton.hoverState || islandButton.pressState
-                        ? Appearance.colors.colPrimary : "transparent"
-                    border.width: 1.7
-                    border.color: islandButton.hoverState || islandButton.pressState
-                        ? Appearance.colors.colPrimary
-                        : Appearance.colors.colOnLayer0
+                        ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
                     Behavior on color { ColorAnimation { duration: 110 } }
-                    Behavior on border.color { ColorAnimation { duration: 110 } }
                 }
             }
         }
@@ -3401,17 +3704,17 @@ Item {
         function probe(): void {
             // THE fill-axis test. Force the transport button's hover on and
             // read the value the font is being handed, immediately and again
-            // 140ms later. With the `Behavior on fill` in MaterialSymbol, the
-            // first sample was already fractional (0.0 -> 0.2 -> ... -> 1.0),
-            // and every one of those is a glyph the font does not have: a
-            // hollow triangle with a smaller solid one nested inside it. The
-            // axis is two-stop, so the only correct readings are 0 and 1.
+            // 140ms later. It used to guard against a fractional value (a
+            // hollow triangle with a smaller solid one nested inside it, which
+            // is what 0.75 paints). The axis is now PINNED at 0 -- the mark is
+            // line art and hover only recolours it -- so what this asserts is
+            // that nothing animates it and nothing fills it, at rest or hover.
             mediaPlayButton.hoverState = true;
             root.fillProbeNow = mediaPlayButton.glyphFillNum;
             fillShoot.restart();
             print("[nowbar.probe] fill axis: at rest "
                 + "0 | forced hover " + mediaPlayButton.glyphFillNum
-                + " (want exactly 1, never a fraction)");
+                + " (want exactly 0: the mark is line art, never filled)");
             // Locals, not properties of this handler: an IpcHandler parses
             // every function it holds, and a parameter typed "item" or
             // "QVariant" cannot cross that boundary ("Type of argument 1
@@ -3442,6 +3745,9 @@ Item {
                 + " centre " + (bt.y + t.height / 2).toFixed(2)
                 + " | delta " + (bb.y + b.height / 2 - (bt.y + t.height / 2)).toFixed(2)
                 + " | icon " + b.icon
+                + " | state " + (b.shownPlaying ? "playing" : "paused")
+                + " (measured " + (b.measuredPlaying ? "playing" : "paused")
+                + (b.intentActive ? ", press intent" : "") + ")"
                 + " | glyph " + b.glyphSize.toFixed(1));
 
             // MEASURED, not guessed. "Make the triangle as tall as the song

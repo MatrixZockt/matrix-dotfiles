@@ -88,11 +88,19 @@ Singleton {
     // right sidebar's notification bookkeeping lives in the same block as its
     // publish, not in a second `onSidebarRightOpenChanged` beside it.)
     onSidebarLeftOpenChanged: root.publishSidebarState()
+    // Opening the notification centre marks what is in it read -- and does NOT
+    // time the corner cards out any more.
+    //
+    // `Notifications.timeoutAll()` used to run here, so opening the right
+    // sidebar deleted every card in the corner in the same frame it appeared
+    // over the sidebar. That is the half of the report that felt like "the
+    // notification is there and then it is not": a card the user was reaching
+    // for was destroyed by the act of opening the panel they wanted to click
+    // it from. The card is layered above the sidebars now (custom/rules.lua),
+    // so it can simply stay, and stay usable, until its own timer expires.
     onSidebarRightOpenChanged: {
-        if (root.sidebarRightOpen) {
-            Notifications.timeoutAll();
+        if (root.sidebarRightOpen)
             Notifications.markAllRead();
-        }
         root.publishSidebarState();
     }
 
@@ -140,6 +148,31 @@ Singleton {
     // a bar to clear -- otherwise notifications were parked 40px down for a
     // bar that was not on screen.
     property bool barHidden: false
+
+    // ── The pinned-fullscreen hold ──────────────────────────────────────
+    // Set by the bar when the fullscreen pin is engaged, cleared when it is
+    // released (or the window it held goes away).
+    //
+    // Its reader is the island (NowBar), which shows its "Full Screen" face
+    // while this is true. What the pin does to the window depends on who owns
+    // the fullscreen: a cover (SUPER+F) is moved down into the workarea, so the
+    // bar gets its own strip with the wallpaper behind it and the app looks
+    // exactly like a maximized window; a window the app fullscreened itself (a
+    // browser video, an Electron app) is left alone, with the bar drawn over
+    // it, so the video keeps playing. Either way the app on screen is one that
+    // would normally have hidden the bar, which is the state worth naming in
+    // the middle of the bar. (The pin BUTTON keeps its own filled look from the
+    // bar's `fsPinned`, one layer lower, so it cannot lag this.)
+    //
+    // It is also the bar's most durable statement: a pin now outlives a
+    // workspace switch (see Bar.qml's pinWindowAlive), so the island keeps
+    // saying this on every desktop you move through until the pin is released,
+    // its window closes, or an app-fullscreen window leaves fullscreen.
+    //
+    // It lives here rather than on the bar's per-monitor component for the same
+    // reason barCoverRequested does: `pragma ComponentBehavior: Bound` keeps the
+    // per-monitor scope out of reach of the island's file.
+    property bool pinnedFullscreen: false
 
     property bool crosshairOpen: false
     // The dock is up because the pointer is resting on the very bottom edge of the
@@ -1040,7 +1073,7 @@ property bool loadingFailFlash: false
     //
     // Detached on purpose: the launched program must outlive a shell reload, and a
     // tracked child process is killed when the configuration reloads.
-    function openApp(command, label) {
+    function openApp(command, label, fromSuperMenu = false) {
         // ── Already open, and meant to be only once? Go to it instead. ──────
         // Every window-carrying launch goes through here, so one check covers
         // the search bar, the recent tiles and the launcher alike. Matching is
@@ -1057,6 +1090,11 @@ property bool loadingFailFlash: false
         // private one is already up.
         const hit = root.findRunningApp(command, label ?? "");
         const running = hit && root.isSingleInstance(hit.class) ? hit : null;
+        // Same super-menu-only rule as launchEntry: the window it opens (or
+        // jumps to) must not end up behind a fullscreen app. Nothing else
+        // (CLI, scripts, dock, taskbar, start menu) touches the layout.
+        if (fromSuperMenu)
+            root.stepAsideFullscreen();
         if (running) {
             root.focusRunningApp(running, label ?? "");
             return;
@@ -1094,6 +1132,57 @@ property bool loadingFailFlash: false
         Quickshell.execDetached(["bash", `${Directories.scriptPath}/launch/open.sh`, label ?? "", command, allowed]);
     }
 
+    // ── Getting out from under a fullscreen app ──────────────────────────
+    // REQUESTED (2026-12-06): "when opening a desktop app from the supermenu
+    // even though I am on the full screen desktop app make sure that it
+    // attaches itself and doesn't show full screen anymore so it shows the
+    // opened app".
+    //
+    // A fullscreen client is drawn above every window on its workspace, so an
+    // app opened behind it looks like nothing happened. The cover EXITS
+    // fullscreen -- it is not closed, hidden or moved, it stays tiled exactly
+    // where it was and SUPER+F puts it back. That is why this is called only
+    // by the SUPER menu (see the `fromSuperMenu` argument of launchEntry and
+    // AppSearchOverlay/SearchWidget): a launch from the dock, the taskbar, the
+    // start menu or a notification must not reshape the user's layout.
+    //
+    // Three ways a window can cover a monitor, three doors off it -- the same
+    // measurement as the notification reveal (services/Notifications.qml ->
+    // stepAside). Getting this wrong makes the call a silent no-op: a
+    // browser's own fullscreen (fs=2 with a client half) exits by toggling
+    // `fullscreen`, this desktop's cover (fs=2, no client half) by toggling
+    // `fullscreen_state`, a maximized window (fs=1) by unsetting `maximized`.
+    // Window dispatchers act on the FOCUSED window, so the cover is focused
+    // first.
+    //
+    // No exceptions: a SUPER-menu launch attaches the fullscreen app even when
+    // the app being opened is that same window (asked for 2026-12-06 -- "super
+    // menu launches should remove the fullscreen desktop app to an attached
+    // one"). Every other way of opening an app keeps the fullscreen exactly as
+    // it is; see the `fromSuperMenu` arguments below.
+    function stepAsideFullscreen() {
+        const ws = HyprlandData.activeWorkspace?.id ?? -1;
+        if (typeof ws !== "number" || ws < 0)
+            return;
+        const cover = (HyprlandData.windowList ?? []).find(w =>
+            (w.workspace?.id ?? -1) === ws
+            && Number(w.fullscreen ?? 0) !== 0);
+        if (!cover)
+            return;
+        const addr = String(cover.address ?? "");
+        if (addr.length === 0)
+            return;
+        const fs = Number(cover.fullscreen ?? 0);
+        const clientHalf = Number(cover.fullscreenClient ?? 0);
+        Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`);
+        if (fs === 1)
+            Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })`);
+        else if (clientHalf !== 0)
+            Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })`);
+        else
+            Hyprland.dispatch(`hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "toggle" })`);
+    }
+
     // ── Launch choke point for DesktopEntry objects ──────────────────────
     // The start menu grids, the dock, the taskbar and the search results all
     // hold Quickshell DesktopEntry objects and used to call entry.execute()
@@ -1102,7 +1191,11 @@ property bool loadingFailFlash: false
     // such site now goes through here, so the redirect is one decision in
     // one place. Desktop actions ("New window", "Open in private browsing")
     // deliberately stay direct: they ask for a NEW session, not "the app".
-    function launchEntry(entry) {
+    //
+    // `fromSuperMenu` is the one behaviour that differs by caller: the SUPER
+    // menu gets out from under a fullscreen window (see stepAsideFullscreen),
+    // everything else leaves the layout alone.
+    function launchEntry(entry, fromSuperMenu = false) {
         if (!entry)
             return;
         const label = entry.name ?? entry.id ?? "";
@@ -1110,6 +1203,8 @@ property bool loadingFailFlash: false
         // the app is one of the single-instance ones.
         const hit = root.findRunningEntry(entry);
         const running = hit && root.isSingleInstance(hit.class) ? hit : null;
+        if (fromSuperMenu)
+            root.stepAsideFullscreen();
         if (running) {
             root.focusRunningApp(running, label);
             return;
@@ -1252,18 +1347,26 @@ property bool loadingFailFlash: false
     // Search-result objects (LauncherSearchResult) launch through here: app
     // results redirect like everything else, non-app results (calculator,
     // settings pages, commands) execute as they always did.
-    function launchSearchEntry(result) {
+    function launchSearchEntry(result, fromSuperMenu = false) {
         if (!result)
             return;
         const isApp = result.type === Translation.tr("App");
         if (!isApp) {
+            // A command/settings result from the SUPER menu needs the same room
+            // as an app does; anything else leaves fullscreen alone.
+            if (fromSuperMenu)
+                root.stepAsideFullscreen();
             result.execute();
             return;
         }
         const appId = String(result.id ?? "").trim();
         const entry = appId.length > 0 ? DesktopEntries.byId(appId) : null;
         if (entry) {
-            root.launchEntry(entry);
+            // `fromSuperMenu` comes from the CALLER, not from this shared
+            // function: the SUPER menu's own search asks for it, and the start
+            // menu's search page -- which calls this too -- must not reshape
+            // the user's layout.
+            root.launchEntry(entry, fromSuperMenu);
             return;
         }
         result.execute();
@@ -2927,6 +3030,12 @@ property bool loadingFailFlash: false
     // One app name marks them, so the panel knows which cards get that button and
     // the daemon can keep them out of the popup corner, where the toast already
     // said the same thing.
+    //
+    // Only a RECORDING still comes through here (2026-11-26: "when i copy an
+    // image i want it gone"). A copied picture's card already carries the image
+    // and its own download button, so the panel copy was a second notice for
+    // one gesture -- and the one that stayed behind. Recordings keep theirs,
+    // and the daemon drops that row after a minute.
     readonly property string saveableAppName: "ii"
 
     function notifySaveable(title, path) {

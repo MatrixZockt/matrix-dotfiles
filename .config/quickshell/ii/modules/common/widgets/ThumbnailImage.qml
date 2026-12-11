@@ -24,6 +24,27 @@ StyledImage {
     id: root
 
     property bool generateThumbnail: true
+    // ── A file on a network mount ────────────────────────────────────────
+    //
+    // Generation is a DOWNLOAD here: the decoder reads the original through
+    // rclone (Drive) or MTP (a phone), not a block that is already on disk.
+    // So a remote thumbnail costs a slot in ThumbnailQueue before it forks,
+    // which is what keeps a folder of 40 photos from firing 40 downloads at
+    // the mount and freezing the listing behind them. Everything downstream --
+    // the cache, the size buckets, the watcher, the latch -- is unchanged: a
+    // picture fetched once is served from ~/.cache/thumbnails for ever after.
+    property bool remoteSource: false
+    // Whether this render is the EXPENSIVE kind: a PDF page (Poppler seeking
+    // through the document) or an office document (a zip read for its text),
+    // as opposed to a picture or a couple of KB of plain text. The caller has
+    // the row and therefore the format, so it says which; this only decides
+    // which of ThumbnailQueue's lanes the job waits in. Heavy jobs run one at
+    // a time, beside -- not instead of -- the two picture slots.
+    property bool remoteHeavy: false
+    // ...but a selected file is not one of forty: the pane is a direct request
+    // (the person is looking at THAT file right now), so it skips the queue
+    // rather than waiting behind a wall of tiles. Still niced, still cached.
+    property bool remoteImmediate: false
     // A video is not decoded, it is SAMPLED: one still pulled out of the clip
     // one second in, which is what a film-strip icon was standing in for. A
     // flag rather than an extension list in here -- the caller already has the
@@ -43,6 +64,16 @@ StyledImage {
     // page is rendered as it looks, a document's is laid out from what it says.
     property bool pdfPage: false
     property bool docPage: false
+    // A Google Doc: a document that has NO bytes on the mount (rclone reports
+    // its size as -1, which a FUSE mount shows as 0, so the mounted path reads
+    // empty). Its page has to be fetched as an export first -- tens of seconds
+    // of server-side conversion -- so the caller only turns it on for the file
+    // the person picked, and the rendered page is then cached like any other.
+    property bool cloudDoc: false
+    // Public state for a host that wants to keep its own icon on screen while
+    // the picture is on its way (a cloud export can take a while).
+    readonly property bool busy: root._generating
+    readonly property bool hasPicture: root._everDecoded || status === Image.Ready
     required property string sourcePath
     property string thumbnailSizeName: Images.thumbnailSizeNameForDimensions(sourceSize.width, sourceSize.height)
     property string thumbnailPath: {
@@ -137,6 +168,60 @@ StyledImage {
     }
 
     property bool _generating: false
+    // True while this widget owns one of ThumbnailQueue's slots, and which
+    // lane it took -- a heavy job must not give back a picture slot.
+    property bool _remoteSlot: false
+    property bool _remoteSlotHeavy: false
+    // A tile scrolled out of view is destroyed mid-generation: the process
+    // goes with it, so onExited may never run and the slot would leak until
+    // the mount had no slots left. Destruction is the one guarantee.
+    //
+    // `_destructing` is not tidiness. A slot hand-back is announced, and the
+    // announcement can reach this widget while it is being torn down -- still
+    // connected to its watcher and to ThumbnailQueue for the rest of the turn.
+    // Without the flag it answered its own release by taking the slot straight
+    // back and starting a process on an object about to stop existing: one
+    // leaked picture slot per rebuilt row, and (worse) the heavy lane -- a
+    // single slot -- held for ever by a dead tile, which is why a folder of
+    // PDFs rendered none of them.
+    property bool _destructing: false
+    function releaseRemoteSlot() {
+        if (!root._remoteSlot) return;
+        // THE LANE IS CAPTURED AND THE FLAGS ARE CLEARED *BEFORE* THE RELEASE.
+        //
+        // Two reasons, and the first one is a real bug that was measured.
+        //
+        // 1. Clearing afterwards let a re-take be clobbered. release() used to
+        //    emit slotFreed synchronously, and a widget that was told "not yet"
+        //    answers that in the same call stack -- including this one, whose
+        //    watcher may not have seen the new thumbnail yet. It would take the
+        //    slot back inside release(), and the line below would then wipe the
+        //    lane it had just recorded: a HEAVY slot held while marked as a
+        //    picture one. Its next exit gave back a picture slot it never took,
+        //    leaking the heavy lane (of one) for the rest of the session -- the
+        //    "folder of PDFs renders one page and stops" symptom. The queue now
+        //    announces on the next turn (ThumbnailQueue.announceFreed), which
+        //    removes that re-entry as well; this order is what makes the
+        //    hand-back describe the slot that actually exists either way.
+        //
+        // 2. release() reads the lane BEFORE it emits, so it can only be told
+        //    which lane to free while that lane is still the one we hold.
+        const wasHeavy = root._remoteSlotHeavy;
+        root._remoteSlot = false;
+        root._remoteSlotHeavy = false;
+        ThumbnailQueue.release(wasHeavy);
+    }
+    Component.onDestruction: {
+        root._destructing = true;
+        root.releaseRemoteSlot();
+    }
+    // Told when some other widget finished, so a remote thumbnail that was
+    // refused a slot gets its next chance without a polling timer.
+    Connections {
+        target: ThumbnailQueue
+        enabled: root.remoteSource && !root._destructing
+        function onSlotFreed() { root.ensureThumbnail(); }
+    }
     // ── The failure latch ──────────────────────────────────────────────
     // WHY THIS EXISTS
     //
@@ -167,6 +252,7 @@ StyledImage {
     readonly property bool undecodable: root._failed && status === Image.Error
 
     function ensureThumbnail() {
+        if (root._destructing) return;   // its slot was just handed back
         if (!root.generateThumbnail) return;
         if (root.thumbnailPath.length === 0 || root.sourcePath.length === 0) return;
         if (root._generating) return;
@@ -176,6 +262,14 @@ StyledImage {
         // thumbnail (corrupt file) should also regenerate, which the
         // watcher's loadFailed covers -- so no size/mtime subtleties here.
         if (thumbWatch.loaded && thumbWatch.text().length > 0) return;
+        // A remote file also costs a slot: refused here means "wait", and
+        // ThumbnailQueue.slotFreed calls this function again.
+        if (root.remoteSource && !root.remoteImmediate && !root._remoteSlot) {
+            if (!ThumbnailQueue.acquire(root.remoteHeavy))
+                return;
+            root._remoteSlot = true;
+            root._remoteSlotHeavy = root.remoteHeavy === true;
+        }
         root._attempts += 1;
         root._generating = true;
         thumbnailGeneration.running = true;
@@ -186,6 +280,11 @@ StyledImage {
     // formats (and policy-blocked cases) that ImageMagick refuses, so the
     // full-size original is a genuinely better second chance than a blank.
     function fallBackToSource() {
+        // NOT on a network file: the "second chance" here is Qt decoding the
+        // ORIGINAL, which on rclone means pulling the whole file -- a 40 MP
+        // photo downloaded in full to fill 300 px. No thumbnail there is the
+        // honest answer, and the host already draws its icon for it.
+        if (root.remoteSource) return;
         const direct = FileUtils.trimFileProtocol(root.sourcePath);
         if (direct.length === 0) return;
         root._effectivePath = direct;
@@ -218,6 +317,12 @@ StyledImage {
             return;
         thumbWatch.reload();
         sourceBounce.restart();
+    }
+    // A deferred request: a cloud document's page is only asked for when the
+    // person selects that file, which the host signals by turning generation on.
+    onGenerateThumbnailChanged: {
+        if (root.generateThumbnail)
+            root.ensureThumbnail();
     }
     onWidthChanged: root.correctSizeAndRetry()
     onHeightChanged: root.correctSizeAndRetry()
@@ -259,20 +364,46 @@ StyledImage {
             const maxSize = Images.thumbnailSizes[root.thumbnailSizeName];
             const outFile = FileUtils.trimFileProtocol(root.thumbnailPath);
             const out = root._shq(outFile);
+            // Written BESIDE the cache entry and renamed into place. A decoder
+            // that is killed mid-write -- the tile scrolled away, the selection
+            // moved on -- used to leave a truncated PNG at the cache path, which
+            // then decodes as "Unable to read image data" for ever, because the
+            // file exists and nothing asks for it again. Through a rename, a
+            // cache path holds a COMPLETE picture or nothing. `$$` (not inside
+            // _shq's single quotes) is this bash's own pid, so two widgets
+            // writing the same bucket cannot share a scratch file. The scratch
+            // name KEEPS the .png ending -- ffmpeg picks its muxer from the
+            // extension, and "foo.png.part.1234" is a format it cannot write.
+            const part = root._shq(outFile.replace(/\.png$/, "") + ".part.")
+                + "$$" + root._shq(".png");
             const dir = root._shq(outFile.split("/").slice(0, -1).join("/"));
             const src = root._shq(FileUtils.trimFileProtocol(root.sourcePath));
+            // A remote decode waits behind two others; when it does run, it
+            // runs at the bottom of the scheduler so the shell and the rclone
+            // mount stay ahead of it. `nice` is coreutils, so it is always
+            // there (no `ionice`-style presence check needed).
+            const nice = root.remoteSource ? "nice -n 19 " : "";
+            // A network read can HANG (rclone asking Google about a file that
+            // is not really a file, a mount that stopped answering). The shell
+            // has fetch timeouts of its own, but a decoder that never exits
+            // holds its ThumbnailQueue slot -- and the heavy lane has exactly
+            // one, so a single stuck document would stop every other page in
+            // the folder from being drawn. 60 s is far past any real page
+            // render here, and past it the tile simply keeps its icon.
+            const guard = root.remoteSource ? (root.cloudDoc ? "timeout 180 " : "timeout 60 ") : "";
             // Already there and NOT EMPTY: nothing to do. `-s` rather than
             // `-f` because a failed run can leave a 0-byte file behind, and
             // that would read as "a thumbnail exists" for ever.
-            const have = `mkdir -p ${dir} && [ -s ${out} ] && exit 0; `;
+            const have = `mkdir -p ${dir} && [ -s ${out} ] && exit 0; rm -f ${part}; `;
             if (root.pdfPage || root.docPage) {
                 // First page, by the helper that knows how to make one. Its exit
                 // status is the answer (0 = a non-empty PNG was written), so
                 // there is no second test bolted on here.
-                const kind = root.pdfPage ? "pdf" : "document";
+                const kind = root.pdfPage ? "pdf" : (root.cloudDoc ? "gdoc" : "document");
                 const helper = root._shq(Quickshell.shellPath("scripts/system/file-thumbnail.sh"));
                 return ["bash", "-c", have
-                    + `bash ${helper} ${kind} ${src} ${out} ${maxSize}`];
+                    + `${guard}bash ${helper} ${kind} ${src} ${part} ${maxSize}`
+                    + ` && [ -s ${part} ] && mv -f ${part} ${out}`];
             }
             if (root.videoFrame) {
                 // One frame, one second in: far enough to be past a fade-in or
@@ -282,22 +413,25 @@ StyledImage {
                 // each attempt is followed by a size test rather than chained
                 // on the exit code alone. The second attempt starts at the very
                 // beginning, so a one-second clip still gets its picture.
-                const grab = at => `ffmpeg -nostdin -y -loglevel error -ss ${at} -i ${src}`
+                const grab = at => `${nice}${guard}ffmpeg -nostdin -y -loglevel error -ss ${at} -i ${src}`
                     + ` -frames:v 1 -vf "scale=${maxSize}:${maxSize}:force_original_aspect_ratio=decrease" `
-                    + out
-                    + ` && [ -s ${out} ]`;
+                    + part
+                    + ` && [ -s ${part} ]`;
                 return ["bash", "-c", have
                     + "command -v ffmpeg >/dev/null 2>&1 || exit 1; "
-                    + `( ${grab(1)} ) || ( ${grab(0)} )`
+                    + `{ ( ${grab(1)} ) || ( ${grab(0)} ); }`
+                    + ` && mv -f ${part} ${out}`
                 ];
             }
             // Same ending as the video branch: the ANSWER is whether a
             // non-empty file is there, not whether magick felt good about it.
             return ["bash", "-c", have
-                + `magick ${src} -resize ${maxSize}x${maxSize} ${out}; [ -s ${out} ]`];
+                + `${nice}${guard}magick ${src} -resize ${maxSize}x${maxSize} ${part}; `
+                + `[ -s ${part} ] && mv -f ${part} ${out}`];
         }
         onExited: (exitCode, exitStatus) => {
             root._generating = false;
+            root.releaseRemoteSlot();
             // Did it actually produce anything? The command's own last step is
             // `[ -s out ]`, so its EXIT CODE is the answer -- and the watcher's
             // text is deliberately not consulted here. It is a separate event

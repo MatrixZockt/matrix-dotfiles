@@ -243,15 +243,26 @@ Scope {
             // back to false the condition is true again and this timer re-arms
             // by itself, so the sidebar still closes on its own once the menu is
             // gone and the pointer is elsewhere.
+            // The corner notification CARD suspends this too, for the same
+            // reason the session menu does. The card is a layer surface of its
+            // own sitting above this panel, so a pointer on it is not on this
+            // window and `hovered` goes false -- the close decision then reads
+            // "the pointer left" about a pointer that is hovering a
+            // notification directly on top of the sidebar. That is why reaching
+            // for a notification closed the panel it was floating over. The card
+            // is bounded by its own popup timer (2.5s), so this can only ever
+            // delay a close by that long, never hold the panel open.
             running: GlobalStates.sidebarRightOpen && panelWindow.pointerWasInside
                 && !panelWindow.pointerOnCard && !Todo.dragInFlight
                 && !GlobalStates.sidebarRightPopupOpen
+                && Notifications.popupList.length === 0
             onTriggered: {
                 // Re-checked, not just guarded on `running`: the popup flag can
                 // flip back to false while this timer is sitting on its half
                 // second, and closing then would be exactly the bug.
                 if (!panelWindow.pointerOnCard && !Todo.dragInFlight
-                    && !GlobalStates.sidebarRightPopupOpen)
+                    && !GlobalStates.sidebarRightPopupOpen
+                    && Notifications.popupList.length === 0)
                     panelWindow.hide();
             }
         }

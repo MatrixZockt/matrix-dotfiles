@@ -119,6 +119,19 @@ PanelWindow {
         if (!topLayers) return [];
         const nonBarTopLayers = topLayers
             .filter(layer => !(layer.namespace.includes(":bar") || layer.namespace.includes(":verticalBar") || layer.namespace.includes(":dock")))
+            // The shell's own full-bleed surfaces are not "boxes" -- they are
+            // the desktop itself (the background), an overlay with nothing in
+            // it (the recording frame, the notification popup) or this selector.
+            // Offering them as a target meant a click on empty space could
+            // select the whole screen. A layer that covers the entire monitor
+            // is never a thing anyone means to snip as one box.
+            .filter(layer => !(layer.namespace === "quickshell:background"
+                || layer.namespace === "quickshell:regionSelector"
+                || layer.namespace === "quickshell:recordingRegion"
+                || layer.namespace === "quickshell:recordingPill"
+                || layer.namespace === "quickshell:notificationPopup"
+                || layer.namespace === "quickshell:sleepNotice"))
+            .filter(layer => !(layer.w >= root.screen.width - 2 && layer.h >= root.screen.height - 2))
             .map(layer => {
             return {
                 at: [layer.x, layer.y],
@@ -159,39 +172,31 @@ PanelWindow {
     }
 
     function updateTargetedRegion(x, y) {
-        // Image regions
-        const clickedRegion = root.imageRegions.find(region => {
-            return region.at[0] <= x && x <= region.at[0] + region.size[0] && region.at[1] <= y && y <= region.at[1] + region.size[1];
-        });
-        if (clickedRegion) {
-            root.targetedRegionX = clickedRegion.at[0];
-            root.targetedRegionY = clickedRegion.at[1];
-            root.targetedRegionWidth = clickedRegion.size[0];
-            root.targetedRegionHeight = clickedRegion.size[1];
-            return;
+        // THE SMALLEST BOX UNDER THE CURSOR WINS.
+        //
+        // This used to be three separate early-return searches -- content, then
+        // layer, then window -- and the first match won. A box drawn around ONE
+        // thing (a window) sits inside bigger boxes drawn around other things
+        // (a full-screen layer, a whole-screen "content" region, the desktop
+        // itself), so the big one could win the click and the box the user was
+        // pointing at was ignored: they picked a box and the recording came
+        // back as the entire screen. Collecting every candidate and taking the
+        // smallest area picks the box they actually aimed at, whatever order
+        // the three sources are in.
+        const candidates = [...root.imageRegions, ...root.layerRegions, ...root.windowRegions];
+        let best = null;
+        for (const region of candidates) {
+            if (!region?.at || !region?.size) continue;
+            const [rx, ry] = region.at;
+            const [rw, rh] = region.size;
+            if (!(rx <= x && x <= rx + rw && ry <= y && y <= ry + rh)) continue;
+            if (!best || rw * rh < best.size[0] * best.size[1]) best = region;
         }
-
-        // Layer regions
-        const clickedLayer = root.layerRegions.find(region => {
-            return region.at[0] <= x && x <= region.at[0] + region.size[0] && region.at[1] <= y && y <= region.at[1] + region.size[1];
-        });
-        if (clickedLayer) {
-            root.targetedRegionX = clickedLayer.at[0];
-            root.targetedRegionY = clickedLayer.at[1];
-            root.targetedRegionWidth = clickedLayer.size[0];
-            root.targetedRegionHeight = clickedLayer.size[1];
-            return;
-        }
-
-        // Window regions
-        const clickedWindow = root.windowRegions.find(region => {
-            return region.at[0] <= x && x <= region.at[0] + region.size[0] && region.at[1] <= y && y <= region.at[1] + region.size[1];
-        });
-        if (clickedWindow) {
-            root.targetedRegionX = clickedWindow.at[0];
-            root.targetedRegionY = clickedWindow.at[1];
-            root.targetedRegionWidth = clickedWindow.size[0];
-            root.targetedRegionHeight = clickedWindow.size[1];
+        if (best) {
+            root.targetedRegionX = best.at[0];
+            root.targetedRegionY = best.at[1];
+            root.targetedRegionWidth = best.size[0];
+            root.targetedRegionHeight = best.size[1];
             return;
         }
 
@@ -582,22 +587,60 @@ PanelWindow {
         }
 
         // Controls
+        //
+        // ONCE A BOX EXISTS, THESE STOP TAKING CLICKS (asked for 2026-11-28:
+        // "the buttons at the bottom to all be click through if i already
+        // started selecting a section ... slightly transparent").
+        //
+        // The confirm gesture on this surface is "click anywhere" -- the second
+        // press locks the frozen box in and fires the snip or the recording. The
+        // toolbar sits at the bottom centre, which is exactly where a box that
+        // covers the lower half of the screen invites you to click, so the click
+        // that was meant to confirm instead landed on the mode pill or the close
+        // button. `enabled: false` is how a Row is made click-through: a disabled
+        // item's children receive no mouse events, so the press falls through to
+        // the MouseArea underneath and confirms as it should.
+        //
+        // IT GETS OUT OF THE WAY WHILE THE BOX IS BEING DRAWN, TOO (asked for
+        // again 2026-11-28: "when I start selecting something and go lower in the
+        // middle part where the buttons are the buttons don't get transparent so
+        // I can see what's behind them"). Fading only after the release was too
+        // late: the drag goes DOWN into the bottom-centre toolbar, and that is
+        // exactly the moment the box being drawn is hidden behind it. So the
+        // toolbar answers to the whole selection, not to its frozen state:
+        //
+        //   idle      -- solid, takes clicks (choose Record/Screenshot/Circle/X)
+        //   dragging  -- nearly gone (18 %), click-through: the box wins
+        //   frozen    -- dim (38 %), click-through: the confirm click wins
+        //
+        // The two dims differ on purpose. Mid-drag the toolbar is in the way and
+        // owes the selection its screen; once frozen the selection is finished
+        // and a legible reminder of the mode is useful again. Both keep enough
+        // alpha to see the mode pill's own state change, so nothing is hidden
+        // that the user chose.
         Row {
             id: regionSelectionControls
             z: 10
             visible: root.phase === RegionSelection.Phase.Select
+            readonly property bool selecting: root.dragging || root.selectionFrozen
+            enabled: !selecting
             anchors {
                 horizontalCenter: parent.horizontalCenter
                 bottom: parent.bottom
                 bottomMargin: -height
             }
-            opacity: 0
+            // The fade-in is kept (0 -> 1 on open) and multiplied by the dim, so
+            // the first appearance still animates and starting a selection does
+            // not restart it.
+            property bool shown: false
+            readonly property real dim: root.dragging ? 0.18 : (root.selectionFrozen ? 0.38 : 1)
+            opacity: (shown ? 1 : 0) * dim
             Connections {
                 target: root
                 function onVisibleChanged() {
                     if (!visible) return;
                     regionSelectionControls.anchors.bottomMargin = 8;
-                    regionSelectionControls.opacity = 1;
+                    regionSelectionControls.shown = true;
                 }
             }
             Behavior on opacity {

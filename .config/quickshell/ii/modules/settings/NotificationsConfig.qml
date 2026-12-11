@@ -159,6 +159,22 @@ ContentPage {
         Config.options.notifications.soundMutedApps = list;
     }
 
+    // Do not disturb, per app: "let this one through". Same identities, same
+    // list mechanism as the mute, so an app ticked in the row below is the same
+    // app the daemon recognises when its notification arrives.
+    function setDndAllowed(identities, allowed) {
+        let list = Config.options.notifications.dndAllowedApps ?? [];
+        for (const identity of identities)
+            list = NotificationUtils.withAppMuted(list, identity, allowed);
+        Config.options.notifications.dndAllowedApps = list;
+    }
+
+    // The names shown under the DND switches, so the page says out loud which
+    // apps are the exceptions instead of leaving it to a switch further down.
+    readonly property var dndAllowedNames: root.rows
+        .filter((row) => row.dndAllowed)
+        .map((row) => row.name)
+
     // ── One row per app ─────────────────────────────────────────────────
     //
     // Muted first (the ones the user just acted on stay under the cursor),
@@ -175,6 +191,7 @@ ContentPage {
     readonly property var rows: {
         const mutedList = Config.options.notifications.mutedApps ?? [];
         const soundMutedList = Config.options.notifications.soundMutedApps ?? [];
+        const dndAllowedList = Config.options.notifications.dndAllowedApps ?? [];
         const merged = {};
         const known = {};
 
@@ -200,7 +217,7 @@ ContentPage {
         // A name that only exists in a list -- muted here, muted from the
         // launcher's right-click menu -- still gets a row. A switch the user
         // cannot find is a switch they cannot undo.
-        for (const name of mutedList.concat(soundMutedList)) {
+        for (const name of mutedList.concat(soundMutedList, dndAllowedList)) {
             const key = NotificationUtils.normalizeAppIdentity(name);
             if (key.length === 0 || merged[key])
                 continue;
@@ -258,6 +275,7 @@ ContentPage {
                 "lastSummary": entry.lastSummary ?? "",
                 "muted": NotificationUtils.isIdentityMuted(identities, mutedList),
                 "soundMuted": NotificationUtils.isIdentityMuted(identities, soundMutedList),
+                "dndAllowed": NotificationUtils.containsIdentity(identities, dndAllowedList),
             });
         }
         out.sort((a, b) => (Number(b.muted) - Number(a.muted))
@@ -297,6 +315,16 @@ ContentPage {
                 : root.dndTimed
                     ? Translation.tr("No popups and no chime. Turns itself off in %1; notifications are still collected in the sidebar.").arg(root.dndRemainingText)
                     : Translation.tr("No popups and no chime until you turn it off. Notifications are still collected in the sidebar.")
+            color: Appearance.colors.colSubtext
+            font.pixelSize: Appearance.font.pixelSize.smaller
+            wrapMode: Text.Wrap
+        }
+
+        StyledText {
+            Layout.fillWidth: true
+            text: root.dndAllowedNames.length === 0
+                ? Translation.tr("Nothing rings through right now. Switch an app to “Through DND” in the Apps list below to let that app's popup and chime through while this is on.")
+                : Translation.tr("Ringing through: %1. Everything else stays silent and is still collected in the sidebar.").arg(root.dndAllowedNames.join(", "))
             color: Appearance.colors.colSubtext
             font.pixelSize: Appearance.font.pixelSize.smaller
             wrapMode: Text.Wrap
@@ -510,6 +538,28 @@ ContentPage {
                             checked: appRow.modelData.muted
                             onClicked: root.setMuted(appRow.modelData.identities,
                                 !appRow.modelData.muted)
+                        }
+
+                        // ── The Do not disturb exception ───────────────────
+                        // `checked` means "this app still notifies while DND is
+                        // on". It does nothing while DND is off, which is why
+                        // it is dimmed then instead of hidden: a switch that
+                        // disappears teaches nothing about where to find it.
+                        StyledText {
+                            Layout.fillWidth: false
+                            text: Translation.tr("Through DND")
+                            color: appRow.modelData.dndAllowed
+                                ? Appearance.colors.colPrimary
+                                : Appearance.colors.colSubtext
+                            opacity: root.dndOn ? 1 : 0.55
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                        }
+
+                        StyledSwitch {
+                            checked: appRow.modelData.dndAllowed
+                            opacity: root.dndOn ? 1 : 0.55
+                            onClicked: root.setDndAllowed(appRow.modelData.identities,
+                                !appRow.modelData.dndAllowed)
                         }
                     }
                 }

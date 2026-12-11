@@ -281,14 +281,32 @@ Singleton {
     }
 
     function setLevel(level) {
+        // Only the three levels this shader has. A typo from a script used to
+        // fall through `pathFor()` to "" and turn the effect off in silence.
+        if (!(level in root.levels))
+            return;
         // Asked for by hand while a video plays: honour it for the rest of that
         // playback instead of having the hold undo the click on the next frame.
         if (root.videoPlaying)
             root.autoHold = false;
         root.intent = level;
-        if (Persistent.states)
-            Persistent.states.antiFlashbang = level;
+        // THE SCREEN FIRST, THE STATE FILE SECOND. This order is the fix for the
+        // switch and the compositor disagreeing: a click that wrote Persistent
+        // first threw `Cannot assign to non-existent property "antiFlashbang"`
+        // -- the key was not declared -- and the exception ended the click
+        // BEFORE apply(), so the icon went to "off" and the dimmed screen stayed
+        // exactly as it was. What the screen does must never depend on whether a
+        // file could be written.
         root.apply();
+        // Persisting is best-effort and cannot abort the click either: `intent`
+        // is the truth, so the worst a failed save costs is that the next launch
+        // starts from the previous level.
+        try {
+            if (Persistent.states)
+                Persistent.states.antiFlashbang = level;
+        } catch (e) {
+            console.log(`[HyprlandAntiFlashbangShader] Could not persist level "${level}": ${e}`);
+        }
     }
 
     // ── Writing: queued, one process at a time ───────────────────────────
@@ -306,15 +324,57 @@ Singleton {
         root.drainWrites();
     }
 
+    // ── The write, as an explicit sequence ───────────────────────────────
+    //
+    // Two things this order exists to prevent:
+    //
+    // 1. PUT FULL DAMAGE TRACKING BACK BEFORE THE SHADER COMES OFF. While the
+    //    shader is on, `debug:damage_tracking` is 1 so a region cannot be
+    //    redrawn from a buffer that still carries the previous gate state. That
+    //    is the right setting while the shader runs and the WRONG one at the
+    //    moment it is removed: with per-monitor damage the output only repaints
+    //    the regions it considers damaged, so the screen keeps whatever the
+    //    last frame left there -- stale dimmed patches, half-repainted frames,
+    //    flicker -- and it stays that way until some input (a click, a focus
+    //    change) forces a full repaint. That was the "glitches a lot until
+    //    clicking something" report. Both were being written in ONE
+    //    `hl.config()` call, where the order within the table is not something
+    //    we get to decide, so the shader could come off under damage tracking 1.
+    //    Now damage tracking is restored in its own call, first.
+    //
+    // 2. A FORCED FULL REPAINT AFTERWARDS, in both directions. The shader being
+    //    swapped is a change to how the WHOLE output is drawn, and the only
+    //    thing that guarantees every pixel is drawn with the new state -- not
+    //    eventually when something else happens to damage that area -- is
+    //    `force_renderer_reload`, which damages the whole output. It is one
+    //    extra frame, not a visible reset.
+    //
+    // `hyprctl eval` (this Lua parser) and `hyprctl dispatch 'hl.dsp.…'` are the
+    // only two route that exist on this fork -- see the note at the top.
     function drainWrites() {
         if (writeProc.running || !root.hasQueued)
             return;
         const path = root.effectivePath;
         root.hasQueued = false;
         const shader = JSON.stringify(path); // a Lua string literal
-        const damage = path === "" ? 2 : 1;
-        writeProc.command = ["hyprctl", "eval",
-            `hl.config({ decoration = { screen_shader = ${shader} }, debug = { damage_tracking = ${damage} } })`];
+        let steps;
+        if (path === "") {
+            steps = [
+                "eval 'hl.config({ debug = { damage_tracking = 2 } })'",
+                `eval 'hl.config({ decoration = { screen_shader = ${shader} } })'`,
+                "dispatch 'hl.dsp.force_renderer_reload()'",
+            ];
+        } else {
+            steps = [
+                `eval 'hl.config({ decoration = { screen_shader = ${shader} }, debug = { damage_tracking = 1 } })'`,
+                "dispatch 'hl.dsp.force_renderer_reload()'",
+            ];
+        }
+        // One Process, three commands: `sh -c` chains them so the shader change
+        // cannot run ahead of the setting it depends on, and the whole chain is
+        // one process for the queue above to wait on.
+        writeProc.command = ["sh", "-c",
+            steps.map(step => `hyprctl ${step}`).join(" >/dev/null && ") + " >/dev/null"];
         writeProc.running = true;
     }
 
@@ -388,15 +448,24 @@ Singleton {
         }
     }
 
-    // Cheap drift check, and only while the shader is supposed to be on: one
-    // getoption every few seconds. This is what notices a Hyprland restart
-    // taking the shader with it.
+    // Cheap drift check: one getoption every few seconds, ALWAYS.
+    //
+    // It used to run only while the shader was supposed to be on, on the
+    // argument that "off" has nothing to chase. That argument had a hole:
+    // something else that writes `decoration:screen_shader` -- the anamorphic
+    // pass, the idle veil putting a captured path back on wake, a config reload
+    // -- could leave OUR shader armed while the switch said off, and with the
+    // timer stopped nothing ever looked, so the dimming stayed for the rest of
+    // the session. Off is the state most worth checking, because it is the one
+    // where a stray shader is invisible in the UI. The read costs a `hyprctl`
+    // every five seconds and writes nothing when the compositor already agrees;
+    // reconcile() still refuses to touch a foreign shader, so another program's
+    // effect is never stomped.
     Timer {
         interval: 5000
         repeat: true
-        // Only while something is supposed to BE on screen: during a video hold
-        // the answer is "nothing", and there is no drift to chase.
-        running: root.effectivePath !== ""
+        running: true
+        triggeredOnStart: true
         onTriggered: root.refresh()
     }
 

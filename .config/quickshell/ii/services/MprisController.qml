@@ -611,8 +611,14 @@ Singleton {
 				// Reality has caught up with the press: hand the glyph back to
 				// the measurement. Only on AGREEMENT -- a probe that is still
 				// answering with the state before the press must not undo the
-				// optimistic flip half a frame after it happened.
-				if (root.tabIntentActive && root.browserTabPlaying === root.tabIntentOn) {
+				// optimistic flip half a frame after it happened -- and on
+				// agreement from BOTH readers. The probe is the fast one; the
+				// browser's bus is the slow one, and clearing on the probe alone
+				// let a still-Playing bus put the old mark back up for the rest
+				// of its lag, which is the same wrong symbol a moment later.
+				if (root.tabIntentActive
+						&& root.browserTabPlaying === root.tabIntentOn
+						&& root.browserBusPlaying === root.tabIntentOn) {
 					console.log(`[tab] intent confirmed after ${Date.now() - root.tabIntentAt}ms`)
 					root.tabIntentActive = false
 				}
@@ -642,6 +648,28 @@ Singleton {
 	readonly property bool browserTabPlaying: (root.browserAudibleTabs ?? []).length > 0
 	property bool browserActionIssued: false
 
+	// The bus's answer for a browser that is (or is about to be) the thing making
+	// sound. Used ONLY when the tab probe has no answer.
+	//
+	// The probe prints [] whenever the browser was started without a debugging
+	// port, and a glyph driven by `browserTabPlaying` alone then read "play"
+	// over a video that was plainly running -- the "symbol sometimes does not
+	// switch at all" half of the report. The bus is the wrong bearing to LEAD
+	// with (it is the focused tab's state, which is the whole reason the probe
+	// exists), but as a fallback it is strictly better than a hard "paused".
+	//
+	// IT IS NOT GATED ON `browserSounding`, and that gate was a measured bug:
+	// the audio server only names an app after `minAudibleMs` (1.2s), so for a
+	// beat after a video RESUMES there is no `soundAppName` yet -- the bus was
+	// asked only when that gate was already open, so it answered nothing and
+	// the mark stayed on "play" for ~1.7s after the three-finger tap had
+	// started the video again. The player's own state is known as soon as the
+	// player acts, gate or no gate; ask the player that is now shown when the
+	// gate has nothing.
+	readonly property bool browserBusPlaying: root.browserSounding
+		? root.soundAppPlayer?.isPlaying === true
+		: (root.isBrowser(root.shownPlayer) && root.shownPlayer?.isPlaying === true)
+
 	// ── The transport GLYPH, which must not wait to be told ──────────────
 	//
 	// `browserTabPlaying` is measured, and measuring costs time: the tab has
@@ -662,7 +690,7 @@ Singleton {
 	readonly property int tabIntentMs: 4000
 	/// What every transport surface draws. Logic keeps using the measured one.
 	readonly property bool browserTabPlayingShown: root.tabIntentActive
-		? root.tabIntentOn : root.browserTabPlaying
+		? root.tabIntentOn : (root.browserTabPlaying || root.browserBusPlaying)
 
 	Timer {
 		id: tabIntentExpiry
@@ -1094,11 +1122,17 @@ Singleton {
 			// Something is playing: stop that. A fresh stop starts a fresh memory.
 			root.tapSilenced = []
 			const silenced = root.silenceEverything()
+			// The switch has decided: what it stopped is stopped, so the mark
+			// says so now rather than when the bus catches up.
+			if (silenced !== "") root.notePlaybackIntent(false)
+			else root.tabIntentActive = false
 			console.log(`[tap] 3-finger tap: silenced ${silenced || "nothing"} (browser=${browserPlaying} players=${otherPlaying} local=${localPlaying} audible=${audiblePlaying || audibleWithoutPlayer})`)
 			return
 		}
 		if (remembered.length > 0) {
 			const resumed = root.resumeLastSilenced()
+			if (resumed !== "") root.notePlaybackIntent(true)
+			else root.tabIntentActive = false
 			console.log(`[tap] 3-finger tap: resumed ${resumed || "nothing"}`)
 			return
 		}
@@ -1114,6 +1148,7 @@ Singleton {
 		// same function now, because only here is the answer known.
 		const started = root.toggleBest()
 		if (started !== "") {
+			root.notePlaybackIntent(true)
 			console.log(`[tap] 3-finger tap: ${started}`)
 			return
 		}
@@ -1123,23 +1158,47 @@ Singleton {
 		// with nothing loaded is it a start from where the library was left.
 		if (MusicPlayer.hasTrack) {
 			MusicPlayer.playPause()
+			root.notePlaybackIntent(true)
 			console.log("[tap] 3-finger tap: local music")
 			return
 		}
 		if (MusicPlayer.startRemembered()) {
+			root.notePlaybackIntent(true)
 			console.log("[tap] 3-finger tap: local music, where the library was left")
 			return
 		}
 		// Nothing anywhere: the wallpaper carousel, so the gesture still does
-		// something on a desktop with no media at all.
+		// something on a desktop with no media at all. Nothing changed about
+		// playback, so the mark goes back to the measurement (see tapSwitch).
+		root.tabIntentActive = false
 		console.log("[tap] 3-finger tap: nothing to play, opening the wallpaper carousel")
 		Quickshell.execDetached(["hyprctl", "eval", "require('custom.popup').wallpaperCarousel()"])
+	}
+
+	// ── The three-finger tap states its intent too ──────────────────────
+	//
+	// The switch decides by MEASURING (a python round trip to the browser), so
+	// its answer about what is playing is a few hundred ms old by the time a
+	// player has acted, and the browser's bus is slower still. Without this the
+	// bar's mark followed the measurement -- and, after a resume, had no reader
+	// at all for as long as the audio gate held the app's name back. Reported as
+	// "stopping and playing with the three finger tap does not correctly show
+	// the icon". A tap is a press on the same switch, so it gets the same
+	// contract: state the intent now, let the measurements clear it.
+	function notePlaybackIntent(playing) {
+		root.tabIntentOn = playing === true
+		root.tabIntentActive = true
+		root.tabIntentAt = Date.now()
 	}
 
 	function tapSwitch() {
 		if (root.tapPending)
 			return ""
 		root.tapPending = true
+		// The mark turns WITH THE GESTURE, and is corrected below the moment the
+		// measurement decides which way the switch actually went -- the guess
+		// only has to survive the round trip.
+		root.notePlaybackIntent(!root.browserTabPlayingShown)
 		tapMeasure.command = ["python3", root.browserTabScript, "list", "9222"]
 		tapMeasure.running = true
 		return ""

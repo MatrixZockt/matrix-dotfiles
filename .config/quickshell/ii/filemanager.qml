@@ -288,6 +288,21 @@ Window {
         // The manager, driven and read from a terminal with no pointer
         // involved (scripts/system/files-check.sh asserts on the JSON).
         function probeState(): string { return content.probeState(); }
+        // The tab strip as DRAWN: where each chip's centre is, in the content's
+        // own coordinates, so a drag can be aimed from a terminal (the window's
+        // position is the compositor's, and this is what is added to it).
+        function probeTabs(): string { return content.probeTabs(); }
+        // The Sync button, pressed from a terminal. A network folder is drawn
+        // from its cache and read only when asked, so a check that wants its
+        // rows has to make the same request the button makes.
+        function sync(): void { content.syncRemote(); }
+        // The auto-sync preference, flipped from a terminal: the same call the
+        // View menu's row makes, answering the new state so a check can read it
+        // instead of inferring it.
+        function toggleAutoSync(): string {
+            content.setAutoSyncNetwork(!content.autoSyncNetwork);
+            return content.autoSyncNetwork ? "on" : "off";
+        }
         function probeList(limit: string): string { return content.probeList(Number(limit)); }
         // A folder's Size cell, which is a tree walk behind a cache: what the
         // rows draw, and what the walker is doing (or not doing) right now.
@@ -479,6 +494,12 @@ Window {
         function probeHardDelete(name: string): void {
             content.deleteItems([content.currentFolderPath() + "/" + name]);
         }
+        // The rewind row's state, and the call the row makes. Together with
+        // probeTrash / probeRenameCommit above they are the whole round trip --
+        // delete or rename, then take it back -- which is otherwise a pair of
+        // hands and a Ctrl+Z away from being checkable.
+        function probeRewind(): string { return content.probeRewind(); }
+        function probeRewindDo(): void { content.rewind(); }
         function probeInfo(name: string): void { content.showInfo(content.currentFolderPath() + "/" + name); }
         function probeInfoText(): string { return content.infoText; }
         function probeMount(device: string): void {
@@ -648,6 +669,24 @@ Window {
         function tabNew(path: string): void { content.newTab(path && path.length > 0 ? path : undefined); }
         function tabSelect(index: string): void { content.selectTab(Number(index)); }
         function tabClose(index: string): void { content.closeTab(Number(index)); }
+        // Drag diagnostics: a reorder that does not happen is indistinguishable
+        // from one whose press never arrived, so both halves are readable.
+        function tabDragProbe(): string {
+            return JSON.stringify({
+                presses: content.tabPresses, moves: content.tabMoves,
+                from: content.tabDragFrom, drop: content.tabDropIndex,
+                offset: Math.round(content.tabDragOffset), log: content.tabDragLog,
+                window: [root.x, root.y, root.width, root.height],
+                chips: content.tabChipProbe()
+            });
+        }
+        // The drag's own LOOK, without a pointer: sets the state a drag would
+        // have and lets the window paint it, so the caret, the lifted chip and
+        // the break in the baseline can be photographed. from -1 ends it.
+        function tabDragView(from: string, offset: string): void {
+            content.probeTabDragView(Number(from), Number(offset));
+        }
+        function tabGap(): string { return content.probeTabGap(); }
     }
 
     // NO application-wide Escape binding here, deliberately. One stood here and

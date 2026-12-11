@@ -13,7 +13,14 @@ Scope {
 
     PanelWindow {
         id: root
+        // NOT WHILE A RECORDING IS RUNNING (asked for 2026-11-28: "it also
+        // doesn't show any notifications that might be coming in"). The popup
+        // is a compositor layer, so anything it draws lands in the clip -- there
+        // is no way to keep it on screen and out of the file. The notifications
+        // themselves still arrive and still wait in the notification centre; only
+        // the corner popups are held back for the length of the take.
         visible: (Notifications.popupList.length > 0) && !GlobalStates.screenLocked
+            && !QuickRecord.recording
         // `monitor`, not `forceMonitor`. The schema (Config.qml) and the Settings >
         // Notifications page both use `monitor`; this line read `forceMonitor`,
         // which exists nowhere. The optional chaining made the whole thing
@@ -49,9 +56,44 @@ Scope {
             bottom: true
         }
 
+        // ── Input: the CARDS, not the whole column ─────────────────────────
+        //
+        // This used to be `Region { item: listview.contentItem }`, and the list
+        // is the full height of the right edge of the screen (the window spans
+        // top to bottom so cards can grow downward without remapping a layer
+        // surface). That made the surface's input region a 390x1022 strip: with
+        // a card in the corner, everything behind that strip -- the right
+        // sidebar's rows above all -- stopped receiving the pointer, and a
+        // press in the empty space below the card went to the popup and did
+        // nothing.
+        //
+        // The region is the band the cards actually occupy instead. Below the
+        // last card the surface is click-through, so the sidebar underneath
+        // keeps its own clicks, and hovering it no longer reads as leaving the
+        // sidebar (which is what closed the sidebar from under the pointer).
         mask: Region {
-            item: listview.contentItem
+            x: listview.x
+            y: listview.topMargin
+            width: listview.width
+            height: listview.contentHeight
         }
+
+        // ── The card survives a sidebar being open ─────────────────────────
+        //
+        // A sidebar holds the session's input through GlobalFocusGrab, and the
+        // grab only recognises its own windows: a press on this card used to be
+        // read by the compositor as a click outside the sidebar, which cleared
+        // the grab, closed the sidebar and swallowed the press. Registering
+        // this window as an `absorbing` member keeps a press on the card inside
+        // the grab, so the card is clickable while the sidebar stays open.
+        onVisibleChanged: root.visible
+            ? GlobalFocusGrab.addAbsorbing(root)
+            : GlobalFocusGrab.removeAbsorbing(root)
+        Component.onCompleted: {
+            if (root.visible)
+                GlobalFocusGrab.addAbsorbing(root)
+        }
+        Component.onDestruction: GlobalFocusGrab.removeAbsorbing(root)
 
         color: "transparent"
 
@@ -137,11 +179,13 @@ Scope {
         implicitWidth: cardWidth + edgeGap + Appearance.sizes.elevationMargin * 2
 
         NotificationListView {
-            // Named, because the window's input mask above is this list's own
-            // content item: `mask: Region { item: listview.contentItem }`. The
-            // list was left anonymous in an edit on 2026-10-19, and a mask
-            // pointing at a name that does not exist is a ReferenceError at
-            // load -- the surface then has no input region at all.
+            // Named, because the window's input mask above is measured from
+            // this list: its `x`, `topMargin` and `contentHeight` define the
+            // band the cards occupy. It was left anonymous in an edit on
+            // 2026-10-19, when the mask still pointed at `listview.contentItem`
+            // -- and a mask pointing at a name that does not exist is a
+            // ReferenceError at load, which leaves the surface with no input
+            // region at all.
             id: listview
             anchors {
                 top: parent.top

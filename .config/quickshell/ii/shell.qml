@@ -224,6 +224,52 @@ ShellRoot {
     // Guessing which case it is was never worth a silent wrong answer.
     readonly property int edgeDecisionMs: 45
     property double lastWorkspaceEventAt: 0
+    // When the last touchpad GESTURE ended (any direction, any finger count),
+    // and how long after one a multi-finger tap counts as that gesture's tail
+    // rather than a request of its own. Both exist for the tap guard in
+    // onTapTriggered -- see swipeTailAgeMs() for why the workspace event alone
+    // is not enough.
+    property double lastSwipeEndedAt: 0
+    readonly property int swipeTailGuardMs: 450
+
+    /// How long ago the user's last desktop swipe was, in ms, or -1 when there
+    /// has been none this session.
+    ///
+    /// Two clocks, whichever is more recent: the compositor's `workspace`
+    /// event, and the end of the last gesture itself. The gesture end is the
+    /// one that matters at a WALL -- a swipe into the first or last desktop
+    /// publishes no workspace event at all, so a guard built on the event alone
+    /// would be blind in exactly the case where the desktop did not move and a
+    /// stray tap is most visible as "it did something random".
+    ///
+    /// It is set from `gestureEnded`, not from `horizontalSwipeEnded`, because
+    /// the tail is not only the tail of a QUALIFIED swipe: the shell only
+    /// announces a horizontal one past `horizontalSwipeRatio`, and the log is
+    /// full of `[swipe] end not a 4-finger horizontal: peak=4 ... htotal=-0.042
+    /// need=0.05` -- real four-finger pushes that never reached that signal.
+    /// Every one of those can leave its lift behind as a "tap".
+    /// Two clocks, whichever is more recent: the compositor's `workspace`
+    /// event, the end of the last gesture, and -- the one that actually
+    /// catches the reported bug -- the last frame of real SIDEWAYS TRAVEL,
+    /// which TouchpadSwipe stamps from `update`.
+    ///
+    /// The third clock is not a nicety. A soft four-finger swipe is finished as
+    /// a TAP, not as an `end`: the fingers lift out of order, the gesture is
+    /// short and its path length is small, so the tracker's own gates pass and
+    /// no `end` is ever published. The first two clocks are then both stale,
+    /// the guard looks blind, and the tap runs showDesktop() in the middle of a
+    /// sideways push -- which is the "desktops make a hole and squirm" report.
+    /// The sideways-travel clock is set before the gesture can be finished at
+    /// all, so the tap that follows is inside its window.
+    function swipeTailAgeMs(): double {
+        const ws = root.lastWorkspaceEventAt > 0
+            ? Date.now() - root.lastWorkspaceEventAt : -1;
+        const sw = root.lastSwipeEndedAt > 0
+            ? Date.now() - root.lastSwipeEndedAt : -1;
+        const hz = TouchpadSwipe.lastHorizontalAt > 0
+            ? Date.now() - TouchpadSwipe.lastHorizontalAt : -1;
+        return Math.max(ws, sw, hz);
+    }
 
     Connections {
         target: Hyprland
@@ -404,6 +450,13 @@ ShellRoot {
                     + ` clearedAgo=${clearedAgo}ms lastLiveAgo=${liveAgo}ms`);
         }
 
+        // The tap guard's second clock: EVERY gesture's end arms it, whether or
+        // not it qualified as a horizontal swipe (see swipeTailAgeMs). A tap
+        // that arrives in the next few hundred ms is this gesture's lift.
+        function onGestureEnded(start) {
+            root.lastSwipeEndedAt = Date.now();
+        }
+
         function onHorizontalSwipeEnded(travel) {
             edgeTimer.travel = travel;
             edgeTimer.restart();
@@ -519,6 +572,29 @@ ShellRoot {
                 + ` grab=${GlobalFocusGrab.liveDismissable.length}`
                 + ` clearedAgo=${GlobalFocusGrab.clearedAt > 0 ? Date.now() - GlobalFocusGrab.clearedAt : -1}ms`
                 + ` lastCleared=${GlobalFocusGrab.clearedNames || "-"}`;
+        }
+
+        // ── Feeding the tracker's own events, by hand ───────────────────────
+        //
+        // The tap guard's whole job is to refuse a four-finger tap that follows
+        // sideways travel, and the ONLY way to produce that pair is a real pad: a
+        // virtual one is read by whoever opens it first, so the shell's own
+        // tracker often ends up with a dead node and the test says nothing. This
+        // hands a line straight to the same `consume()` the tracker's stdout
+        // goes through -- the real parser, the real branches, the real guard --
+        // so "does a tap after a sideways push still jump desktops" is
+        // answerable with the exact JSON the tracker emits
+        // (`/run/user/1000/quickshell-swipeup.log` has real ones).
+        //
+        //   qs -c ii ipc call swipe feed '{"phase":"tap","fingers":4,"start":4,"peak":4,"htotal":0.002,"hmoved":0.014}'
+    //
+    // (That one must be IGNORED: a soft sideways push that drifted back, so
+    // `htotal` is nearly nothing and only `hmoved` knows the hand went sideways.)
+        //
+        // Same shape as `simulate` above: a diagnostic, not a second code path.
+        function feed(line: string): string {
+            TouchpadSwipe.consume(line);
+            return `fed: ${line}`;
         }
 
         function simulate(travel: string): string {
@@ -649,28 +725,50 @@ ShellRoot {
             // Two-finger taps do nothing: the user only wants play/pause
             // on three-finger taps, not two.
             if (fingers === 2) return;
+            // ── The tail of a horizontal swipe is not a tap (2026-12-01) ──
+            // Reported: "swiping left and right the desktop sometimes acts as
+            // if I 4 finger tapped by mistake".
+            //
+            // A four-finger horizontal swipe ends with the fingers lifting out
+            // of order, and whatever is still down inside the tracker's 150ms
+            // re-join grace can read as a fresh, tiny FOUR-finger gesture --
+            // which is a four-finger tap, whose action is showDesktop(): the
+            // desktop jumped to an empty one in the middle of a switch.
+            //
+            // The three-finger branch has carried this guard for a while (the
+            // same tail used to pause the music mid-switch); the four-finger
+            // branch never did, which is why only that one misfired. One check
+            // now covers both, and it is the reason `swipeTailAgeMs()` reads
+            // the gesture's end as well as the workspace event.
+            const tailAge = root.swipeTailAgeMs();
+            // The tap's OWN gesture travel, as well as the clock. A soft swipe
+            // can also finish as a fresh tiny gesture (finger lift and re-land
+            // inside the tracker's re-join grace), and THAT one has no history
+            // to read -- but the frame it is built from still carried the
+            // sideways push, and TouchpadSwipe publishes it with the event.
+            //
+            // BOTH numbers, and the larger wins:
+            //   htotal  is SIGNED, so a soft swipe that wanders out and back
+            //           reports ~0 there even though the hand went sideways.
+            //   hmoved  is the absolute lateral path, which is the one that
+            //           cannot be faked by a curve; the tracker now refuses to
+            //           call such a gesture a tap at all, so this is the belt.
+            const tapTravel = Math.max(Math.abs(TouchpadSwipe.htotal ?? 0),
+                TouchpadSwipe.hmoved ?? 0);
+            if ((tailAge >= 0 && tailAge < root.swipeTailGuardMs)
+                || tapTravel >= TouchpadSwipe.horizontalTapGuardRatio) {
+                console.log(`[tap] ${fingers}-finger tap ignored: ${tailAge}ms after a desktop swipe, htotal=${tapTravel.toFixed(3)}`);
+                return;
+            }
             if (fingers === 4) {
                 Quickshell.execDetached(["hyprctl", "eval", "require('custom.popup').showDesktop()"]);
                 return;
             }
             if (fingers === 3) {
-                // Nothing may pause the music in the middle of a desktop
-                // switch. A four-finger swipe is Hyprland's, and it ends with
-                // the fingers lifting out of order; whatever is still down in
-                // the tracker's re-join grace can read as a fresh, tiny,
-                // three-finger gesture. The tracker's peak-count fix stops
-                // that gesture being MISCOUNTED, and this stops it being
-                // HONOURED at all: a three-finger tap within the swap window
-                // is the tail of a swipe, not a request to pause.
-                //
-                // 450ms is longer than the tracker's 150ms re-join grace and
-                // than a 350ms tap can last, so it covers the whole tail of
-                // the gesture without swallowing a deliberate tap made just
-                // after landing on a new desktop.
-                if (Date.now() - root.lastWorkspaceEventAt < 450) {
-                    console.log(`[tap] 3-finger tap ignored: ${Date.now() - root.lastWorkspaceEventAt}ms after a desktop switch`);
-                    return;
-                }
+                // (The tail-of-a-swipe guard that used to stand here moved UP,
+                // above the four-finger branch: both taps need it, and it now
+                // also covers a swipe that hit a wall and published no
+                // workspace event.)
                 // Stop everything. The tap is a silence switch, not a
                 // per-player toggle: with a video in Brave and music loaded,
                 // the old path silenced one of them and the other kept

@@ -367,16 +367,42 @@ ContentPage {
         StyledText {
             Layout.fillWidth: true
             Layout.topMargin: 8
-            visible: root.trayAppsList.length > 0
             text: Translation.tr("Minimize to tray")
             color: Appearance.colors.colOnLayer2
             font.pixelSize: Appearance.font.pixelSize.small
         }
 
+        // ── One click for all of them ──────────────────────────────────
+        //
+        // Asked for 2026-11-29: "a switch ... which allows all apps to be
+        // turned on and off with one click which decides if they go to
+        // system tray on minimize or not". The rows below are still the
+        // precise answer; this is the bulk one. It writes
+        // tray.closeToTrayAll (so an app started afterwards is covered too)
+        // and fills the map with everything that can be minimized right now,
+        // which is why the rows below tick over at the same moment.
+        ConfigSwitch {
+            buttonIcon: "select_all"
+            text: Translation.tr('All apps minimize to the tray')
+            checked: TrayApps.allCloseToTrayEnabled()
+            onCheckedChanged: {
+                if (checked !== TrayApps.allCloseToTrayEnabled())
+                    TrayApps.setCloseToTrayAll(checked);
+            }
+        }
+
+        StyledText {
+            Layout.fillWidth: true
+            text: Translation.tr("On: minimizing (SUPER+ALT+H) or closing a window of an app with a tray icon parks it in the tray and keeps the app running — click the tray icon to get it back. Off: closing a window closes the app.")
+            color: Appearance.colors.colOnLayer2
+            font.pixelSize: Appearance.font.pixelSize.smaller
+            wrapMode: Text.Wrap
+        }
+
         StyledText {
             Layout.fillWidth: true
             visible: root.trayAppsList.length > 0
-            text: Translation.tr("On: closing one of these windows keeps the app running and parks the window in the tray — click the tray icon to get it back. Off: closing its window closes the app.")
+            text: Translation.tr("Per app: the same choice for one app at a time. Turning one off while the bulk switch is on keeps every other app on.")
             color: Appearance.colors.colOnLayer2
             font.pixelSize: Appearance.font.pixelSize.smaller
             wrapMode: Text.Wrap

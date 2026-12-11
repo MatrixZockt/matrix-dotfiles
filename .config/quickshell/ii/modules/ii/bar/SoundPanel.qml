@@ -244,10 +244,15 @@ BarAnchoredPanel {
                     Layout.fillWidth: true
                     spacing: 4
 
+                    // 30x30 and the same rounded square as every other icon
+                    // button here. It was 32 and `rounding.full`, so the one
+                    // button beside the slider painted a CIRCLE of a different
+                    // size while the three others painted squares -- three
+                    // different box shapes for the same "mute" control.
                     RippleButton {
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
-                        buttonRadius: Appearance.rounding.full
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        buttonRadius: Appearance.rounding.small
                         colBackground: "transparent"
                         colBackgroundHover: Appearance.colors.colLayer1Hover
                         onClicked: Audio.toggleMute()

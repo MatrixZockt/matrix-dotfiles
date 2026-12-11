@@ -201,6 +201,27 @@ Singleton {
         title = title.replace(/^ *「[^」]*」/, ""); // OP/ED thingie
         title = title.replace(/^ *『[^』]*』/, ""); // OP/ED thingie
 
+        // ── One line, always ────────────────────────────────────────────────
+        // A title is a LINE, and every surface that shows one is a single-line
+        // label: the sidebar's media strip is a 60px card, the bar's widget is
+        // taller by nothing. A player is free to publish a whole paragraph
+        // here, and browsers do: measured 2026-12-08, Brave's MPRIS title for a
+        // YouTube tab was the video DESCRIPTION --
+        //
+        //   "This is f*cking insane. Anthropic senior engineer:\n\n\"Most people
+        //    use Opus 5.5 like Google and ask it one thing at a time. Only 1% run
+        //    swarms of Claude agents...\n\nI've got 65+ agents running in a loop."
+        //
+        // -- and a Text renders an embedded \n as a real line break even with
+        // wrapMode NoWrap, so elide never applied: the strip drew three lines in
+        // a one-line box, the extra rows painted OVER the notification card
+        // beneath it, and each paragraph line, wider than the card, ran out past
+        // the sidebar's right edge. Collapsing every run of whitespace here (at
+        // the single place every consumer -- bar, island, sidebar, popup --
+        // already goes through) turns it back into the one line those surfaces
+        // were measured against, and lets elide do its job.
+        title = title.replace(/\s+/g, " ");
+
         return title.trim();
     }
 

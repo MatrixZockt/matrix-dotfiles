@@ -742,6 +742,21 @@ Singleton {
                 // apart from the deadline so the choice survives an expiry
                 // (and a Settings reopen) instead of drifting with the clock.
                 property int dndDurationMin: 0
+                // ── Apps that still notify during Do not disturb ──
+                // DND as a whole-desktop switch is right for most apps and
+                // wrong for a few: an incoming call, a message from one person,
+                // the thing the user is actually waiting for. An app on this
+                // list keeps its popup and its chime while DND is on; every
+                // other app stays silent and is only collected in the sidebar.
+                //
+                // Same shape and the same normalized matching as mutedApps --
+                // display name, desktop entry and icon path are one identity
+                // (NotificationUtils.normalizeAppIdentity). Muted still wins:
+                // an app that is muted never notifies, DND or not.
+                //
+                // Written from Settings > Notifications, read by
+                // services/Notifications.qml.
+                property list<string> dndAllowedApps: []
                 property JsonObject monitor: JsonObject {
                     property bool enable: false
                     property string name: "" // Name of the monitor to show notifications on, like "eDP-1". Find out with 'hyprctl monitors' command
@@ -875,6 +890,19 @@ Singleton {
                 // older persisted config that still names Thunderbird has
                 // somewhere to land, and so nothing has to be null-checked.
                 property var closeToTray: ({})
+
+                // The one switch that turns "Minimize to tray" on for EVERY
+                // app at once (asked for 2026-11-29: "a switch ... which
+                // allows all apps to be turned on and off with one click").
+                // True means every class that has a tray icon is parked
+                // instead of closed, and the map above becomes the exception
+                // list rather than the whole answer.
+                //
+                // OFF by default, and it fails towards CLOSING: an absent key
+                // is false on both sides of the handshake (this property and
+                // isTrayAppCls in custom/general.lua), so a config that never
+                // touched it behaves exactly as before.
+                property bool closeToTrayAll: false
             }
 
             property JsonObject musicRecognition: JsonObject {

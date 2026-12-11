@@ -258,7 +258,10 @@ Item { // Wrapper
                                     return;
                                 // Plain name, not "Opening X": the label is tested
                                 // against window classes by the already-open matcher.
-                                GlobalStates.openApp(command, recentTile.modelData.name ?? "");
+                                // `true`: a SUPER-menu launch, so a fullscreen
+                                // window steps aside instead of hiding the app
+                                // (see GlobalStates.stepAsideFullscreen).
+                                GlobalStates.openApp(command, recentTile.modelData.name ?? "", true);
                             }
                             contentItem: IconImage {
                                 anchors.centerIn: parent
@@ -327,7 +330,11 @@ Item { // Wrapper
                     required property var modelData
                     // Route through the shell's launch choke point so an app
                     // that is already running focuses instead of duplicating.
-                    itemExecute: () => GlobalStates.launchSearchEntry(searchItem.entry)
+                    // `true`: this is the SUPER menu's own search. A fullscreen
+                    // window steps aside so the app is visible
+                    // (GlobalStates.stepAsideFullscreen); the start menu's
+                    // search page calls the same function without the flag.
+                    itemExecute: () => GlobalStates.launchSearchEntry(searchItem.entry, true)
                     anchors.left: parent?.left
                     anchors.right: parent?.right
                     entry: modelData

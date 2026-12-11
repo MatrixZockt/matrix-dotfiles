@@ -241,6 +241,20 @@ Item {
             onClicked: () => {
                 Notifications.toggleDoNotDisturb();
             }
+            // The exceptions are part of the state, not a hidden detail: a
+            // desktop that is "quiet except WhatsApp" must not look identical
+            // to one that is quiet about everything. The list itself is set in
+            // Settings > Notifications ("Through DND").
+            StyledToolTip {
+                text: {
+                    const allowed = (Notifications.dndAllowedApps ?? []).length;
+                    if (!Notifications.silent)
+                        return Translation.tr("Do not disturb — silence popups and chimes");
+                    return allowed > 0
+                        ? Translation.tr("Do not disturb — %1 still ringing through").arg(allowed)
+                        : Translation.tr("Do not disturb — turn it off");
+                }
+            }
         }
         // The count, and the way to give the list the whole sidebar.
         //

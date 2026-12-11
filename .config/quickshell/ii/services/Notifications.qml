@@ -32,10 +32,6 @@ Singleton {
             "text": action.text,
         })) ?? []
                   property bool popup: false
-          // Has this one been in front of the user's eyes in the panel? Only
-          // read for the shell's own "copied" notices -- see
-          // sweepSaveableNotices.
-          property bool seen: false
         property bool isTransient: notification?.hints.transient ?? false
         // ── A signal, not a notification ────────────────────────────────
         //
@@ -121,6 +117,16 @@ Singleton {
     readonly property bool dndOn: Config?.options.notifications.doNotDisturb ?? false
     readonly property real dndUntil: Config?.options.notifications.dndUntil ?? 0
     readonly property int dndDurationMin: Config?.options.notifications.dndDurationMin ?? 0
+    // ── Do not disturb, with exceptions ─────────────────────────────────
+    //
+    // DND used to be all-or-nothing: every popup and every chime went away.
+    // Asked for 2026-12-09: keep quiet for most things but let the two or
+    // three apps that matter through. An app on this list keeps its popup and
+    // its chime while DND is on; everything else behaves exactly as before
+    // (silent, still collected in the sidebar).
+    //
+    // Muting still wins over this: a muted app is never delivered, DND or not.
+    readonly property var dndAllowedApps: Config?.options.notifications.dndAllowedApps ?? []
     property real dndClock: Date.now()
     readonly property bool silent: NotificationUtils.dndActive(root.dndOn, root.dndUntil, root.dndClock)
     // Date.now(), not `dndClock`: the clock above only advances while a timer
@@ -166,7 +172,24 @@ Singleton {
     property var filePath: Directories.notificationsPath
     property list<Notif> list: []
     property var popupList: list.filter((notif) => notif.popup);
-    property bool popupInhibited: (GlobalStates?.sidebarRightOpen ?? false) || silent
+    // ONLY Do Not Disturb suppresses the corner card now. It used to also be
+    // suppressed whenever the right sidebar (the notification centre) was
+    // open, on the theory that the centre already showed the same thing.
+    //
+    // That made the card impossible to use in the one state where a
+    // notification is most likely to be sitting in front of a sidebar: the
+    // compositor draws the card as its own layer surface, the sidebars are
+    // layer surfaces too, and a sidebar maps its surface fresh each time it
+    // opens -- so a sidebar opened AFTER a card was up landed on top of it.
+    // The sidebars are translucent, so the card stayed visible THROUGH the
+    // panel while every click in that rectangle went to the sidebar. The old
+    // answer hid the card instead of layering it, which is why the same
+    // notification was visible and dead at the same time.
+    //
+    // The card is now pinned above both sidebars (custom/rules.lua's layer
+    // `order` rule) and is allowed to arrive over one, so it is both drawn and
+    // clickable there.
+    property bool popupInhibited: silent
 
     // ── How long a popup may stay in the corner ──────────────────────────
     //
@@ -503,6 +526,73 @@ Singleton {
     // one this Hyprland build answers: `hl.dsp.focus({ workspace = N })`
     // first -- focusing a window on another workspace is a silent no-op --
     // and then the window itself.
+    // ── Clicking a notification: open the THING, not just the app ───────
+    //
+    // REQUESTED (2026-12-01): "when I open the notifications it only opens the
+    // desktop app but not the content inside of it ... if I click on a discord
+    // message it opens that message or a thunderbird email it opens that exact
+    // email".
+    //
+    // That deep link is not something a notification client can construct: the
+    // address of the message is known only to the sender. The protocol's
+    // channel for it is the notification's DEFAULT ACTION -- a sender that can
+    // take you to the message says so by publishing an action with the
+    // identifier `default`, and invoking it is exactly what it expects a click
+    // on its card to do (it is what dunst, mako and GNOME do). So a click
+    // invokes that action when it exists, and falls back to raising the app
+    // only when the sender published nothing -- which is the honest answer
+    // rather than a worse one: no client can invent Thunderbird's message URL,
+    // and a notification that carries no action carries no destination either.
+    //
+    // The second-best channel is the `x-kde-urls` hint, which a KDE-aware
+    // sender uses for the same purpose (an array of URLs). Same rule: use it
+    // when it is there, otherwise focus.
+    //
+    // History rows are focused, never actioned: a notification restored from
+    // the history file has no live notification behind it (see the note in
+    // `focusSender`), so there is no action left to invoke.
+    function openSender(notif) {
+        if (!notif) return "none";
+        const live = notif.notification;
+        const action = (live?.actions ?? []).find((a) => a.identifier === "default") ?? null;
+        const cls = root.senderClass(notif);
+        if (action) {
+            // Tray restore FIRST, for the reason spelled out in
+            // `attemptInvokeAction`: the window the action raises is on
+            // `special:tray` for a parked app, i.e. nowhere the user can see.
+            if (cls !== "" && TrayApps.isHidden(cls))
+                TrayApps.show(cls);
+            // The action normally raises an existing window or opens a new one,
+            // so the reveal is armed exactly as it is for a launch: a window
+            // that arrives behind a fullscreen app is stepped in front of it
+            // instead of being left under it.
+            root.armReveal();
+            console.log("[Notifications] openSender: invoking the default action of "
+                + (cls || notif.appName));
+            action.invoke();
+            return "action";
+        }
+        const url = root.urlHint(notif);
+        if (url !== "") {
+            console.log("[Notifications] openSender: opening " + url + " from x-kde-urls");
+            Qt.openUrlExternally(url);
+            return "url";
+        }
+        return root.focusSender(notif);
+    }
+
+    // The first usable URL in the `x-kde-urls` hint (a single string or an
+    // array of them), or "". Never throws on an absent/odd hint: this runs
+    // inside a click.
+    function urlHint(notif) {
+        const hints = notif?.notification?.hints ?? {};
+        const raw = hints["x-kde-urls"] ?? hints["x-ii-url"] ?? null;
+        if (raw === null) return "";
+        if (typeof raw === "string") return raw.trim();
+        if (raw && typeof raw[0] === "string") return String(raw[0]).trim();
+        return "";
+    }
+
     function focusSender(notif) {
         if (!notif) return "none";
         // Resolve against the LIVE notification when there is one, because a
@@ -531,6 +621,9 @@ Singleton {
             if (entry) {
                 console.log("[Notifications] No window for sender: " + (cls || notif.appName)
                     + " -- opening " + (entry.id || entry.name));
+                // The window does not exist yet, so the reveal cannot happen
+                // here: `armReveal` waits for it (see the block below).
+                root.armReveal();
                 GlobalStates.launchEntry(entry);
                 return "launched";
             }
@@ -543,6 +636,80 @@ Singleton {
         const active = HyprlandData.activeWorkspace?.id;
         const here = wins.find((w) => w.workspace && w.workspace.id === active);
         const target = here || wins[0];
+        // `revealWindow` does the switch AND the half that focusing alone
+        // cannot do: a fullscreen neighbour renders above a tiled window no
+        // matter who has the keyboard, so it has to step aside first.
+        root.revealWindow(target);
+        return "focused";
+    }
+
+    // ── Making the clicked app VISIBLE, not just focused ────────────────
+    //
+    // REQUESTED (2026-12-01): "when I open a notification by clicking on it and
+    // it opens the app ... if on that same desktop another app is currently in
+    // fullscreen, make sure ... it's not hidden behind a full screen app".
+    //
+    // Focusing the sender was never the whole answer. A fullscreen client is
+    // drawn above every window on its workspace regardless of focus, and this
+    // desktop deliberately keeps it that way for PASSIVE arrivals
+    // (`misc:on_focus_under_fullscreen = 0` plus the restore hook in
+    // custom/general.lua, with a small "something arrived" card instead). A
+    // click is not passive: the user has named the app they want, so showing it
+    // is the request. The covering window therefore steps out of fullscreen --
+    // it stays open, tiled where it was, and SUPER+F puts it back.
+    //
+    // The three ways a window can cover a monitor need three different doors
+    // off it, and getting this wrong leaves the reveal a no-op: a browser's own
+    // fullscreen (fs=2 with a client half) exits by toggling `fullscreen`, this
+    // desktop's own cover (fs=2, client half zero) by toggling `fullscreen_state`,
+    // and a merely maximized window (fs=1) by unsetting `maximized`. Window
+    // dispatchers on this build act on the FOCUSED window, so the cover is
+    // focused first -- the same shape custom/cover.lua uses on its exit path.
+    function stepAside(cover) {
+        const addr = String(cover?.address ?? "");
+        if (addr.length === 0) return;
+        const fs = Number(cover.fullscreen ?? 0);
+        const clientHalf = Number(cover.fullscreenClient ?? 0);
+        Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`);
+        if (fs === 1) {
+            Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })`);
+        } else if (clientHalf !== 0) {
+            Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })`);
+        } else {
+            Hyprland.dispatch(`hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "toggle" })`);
+        }
+    }
+
+    // The fullscreen window on `wsId` that is not `exceptAddress`, or null.
+    function coveringFullscreen(wsId, exceptAddress) {
+        if (typeof wsId !== "number" || wsId < 0) return null;
+        return (HyprlandData.windowList ?? []).find((o) =>
+            String(o.address ?? "") !== exceptAddress
+            && (o.workspace?.id ?? -1) === wsId
+            && Number(o.fullscreen ?? 0) !== 0) ?? null;
+    }
+
+    // Bring a window that already exists to the front of its own workspace.
+    function revealWindow(w) {
+        const addr = String(w?.address ?? "");
+        const wsId = w?.workspace?.id ?? -1;
+        if (addr.length === 0 || wsId < 0) return false;
+        const cover = root.coveringFullscreen(wsId, addr);
+        const cls = String(w.class ?? "");
+        if (cover && cls !== "" && String(cover.class ?? "") === cls) {
+            // The SAME app is the one covering the screen -- clicking its
+            // notification while its own window is fullscreen must land on that
+            // window, not pull it out of fullscreen to show a sibling that was
+            // invisible. That window is already what the user can see.
+            Hyprland.dispatch(`hl.dsp.focus({ workspace = ${wsId} })`);
+            Hyprland.dispatch(`hl.dsp.focus({ window = "address:${String(cover.address)}" })`);
+            return true;
+        }
+        if (cover) {
+            console.log("[Notifications] Revealing " + cls
+                + ": stepping " + String(cover.class ?? "") + " out of fullscreen");
+            root.stepAside(cover);
+        }
         // The switch runs through the SAME dispatcher every other desktop
         // change uses (the keybinds, the overview, the swipes), so it plays the
         // same transition: with animations on, `hl.dsp.focus({workspace})`
@@ -553,58 +720,117 @@ Singleton {
         // A window already on the VISIBLE desktop has no switch to play: the
         // compositor raises it where it stands, and a z-order change is not
         // something it can animate. That case looks the way it always has.
-        if (target.workspace && target.workspace.id >= 0)
-            Hyprland.dispatch(`hl.dsp.focus({ workspace = ${target.workspace.id} })`);
-        const addr = String(target.address || "");
-        if (addr.length > 0)
-            Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`);
-        return "focused";
+        Hyprland.dispatch(`hl.dsp.focus({ workspace = ${wsId} })`);
+        Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`);
+        return true;
+    }
+
+    // ── The launch half: the window is not on the screen yet ────────────
+    //
+    // A click on an app that is closed can only be revealed AFTER its window
+    // maps, so the addresses that exist now are remembered and the first new
+    // one is the arrival this click asked for.
+    //
+    // And the compositor has to be told, because it would otherwise undo the
+    // reveal: custom/general.lua re-asserts a covering window's fullscreen
+    // ~380ms and again ~1030ms after an arrival (the passive-arrival behaviour
+    // above), so an app launched from a notification and revealed by the shell
+    // would be covered again a second later. The marker file below is that
+    // message -- fresh means "the next arrival is one a click asked for, leave
+    // it alone" -- and it is removed by the reveal (or when it times out), so
+    // it can never apply to a second arrival.
+    readonly property string revealMarkerPath:
+        `${Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"}/ii-notify-reveal.json`
+    // Same idiom as the bar's state file: a shell `printf` into the runtime
+    // dir, no bindings to keep alive.
+    Process {
+        id: revealMarkerWriter
+        command: ["sh", "-c",
+            `printf '{"ts":%s}' "$(date +%s)" > '${root.revealMarkerPath}'`]
+    }
+    Process {
+        id: revealMarkerCleaner
+        command: ["rm", "-f", root.revealMarkerPath]
+    }
+
+    // { seen: {address: true}, until: ms } while waiting for a launched window.
+    property var revealPending: null
+
+    function clearRevealMarker() {
+        revealMarkerCleaner.running = false;
+        revealMarkerCleaner.running = true;
+    }
+
+    function armReveal() {
+        const seen = ({});
+        for (const w of (HyprlandData.windowList ?? []))
+            seen[String(w.address ?? "")] = true;
+        root.revealPending = { seen: seen, until: Date.now() + 15000 };
+        revealMarkerWriter.running = false;
+        revealMarkerWriter.running = true;
+    }
+
+    function checkPendingReveal() {
+        const pending = root.revealPending;
+        if (!pending) return;
+        if (Date.now() > pending.until) {
+            console.log("[Notifications] Nothing arrived to reveal; clearing the marker");
+            root.revealPending = null;
+            root.clearRevealMarker();
+            return;
+        }
+        const fresh = (HyprlandData.windowList ?? []).find((w) => !pending.seen[String(w.address ?? "")]);
+        if (!fresh) return;
+        root.revealPending = null;
+        root.clearRevealMarker();
+        root.revealWindow(fresh);
+    }
+
+    Connections {
+        target: HyprlandData
+        function onWindowListChanged() { root.checkPendingReveal() }
+    }
+
+    Timer {
+        // The deadline half: nothing arrived, so the marker must not sit there
+        // to excuse a later, unrelated arrival from being covered.
+        id: revealDeadline
+        interval: 15000
+        repeat: false
+        onTriggered: root.checkPendingReveal()
+        running: root.revealPending !== null
     }
 
     // Quickshell's notification IDs starts at 1 on each run, while saved notifications
     // can already contain higher IDs. This is for avoiding id collisions
-    // ── A copied picture is not news, and does not keep ─────────────────────
+    // ── A shell notice is a minute's worth of help, not history ─────────────
     //
-    // The shell's own notices ("Image copied", "Video copied · 0:12") carry a
-    // file path and two buttons, and they exist for the one case where the
-    // corner card was missed: going back for something seen a moment ago. Past
-    // that they are clutter (asked for 2026-11-15: drop them five minutes after
-    // they arrive, unless the panel was opened in the meantime).
+    // Only a finished RECORDING still marks one: "Video copied · 0:12" and
+    // "Video saved · <name>" carry the clip's path and two buttons, and they
+    // exist for the one case where the corner card was missed -- going back
+    // for a clip seen a moment ago.
     //
-    // "Opened" is the whole condition. The moment the notification sidebar is up,
-    // whatever is in it has been read, so the countdown stops mattering and the
-    // entry stays until it is deleted by hand -- and that is also why the sweep
-    // marks as well as deletes: with the panel on screen, the time limit is not
-    // being run against anything.
-    readonly property int saveableNoticeLifeMs: 5 * 60 * 1000
+    // A copied PICTURE gets none at all any more (asked for 2026-11-26: "when i
+    // copy an image i want it gone"): the card it puts in the corner already
+    // carries the picture and its own download button, so the panel copy was a
+    // second notice for one gesture, and the one that stayed behind.
+    //
+    // Past the minute a recording's notice is clutter, so it is dropped -- one
+    // minute whether or not the panel was opened in the meantime (asked for
+    // 2026-11-26: "only show that in the notification bar for 1min then its
+    // gone"). The clip itself is still in the recorder's cache, and its card was
+    // on screen when it finished, so nothing is lost by letting the row go.
+    readonly property int saveableNoticeLifeMs: 60 * 1000
 
     function isSaveableNotice(entry) {
         return String(entry?.appName ?? "") === GlobalStates.saveableAppName;
     }
 
-    function markSaveableNoticesSeen() {
-        let changed = false;
-        for (let i = 0; i < root.list.length; i++) {
-            const entry = root.list[i];
-            if (!root.isSaveableNotice(entry) || entry.seen)
-                continue;
-            entry.seen = true;
-            changed = true;
-        }
-        // Not a rewrite of the archive: `seen` is about this session's panel
-        // visit, and the file is rewritten on the next real change anyway.
-        return changed;
-    }
-
     function sweepSaveableNotices() {
-        if (GlobalStates.sidebarRightOpen) {
-            root.markSaveableNoticesSeen();
-            return;
-        }
         const cutoff = Date.now() - root.saveableNoticeLifeMs;
         for (let i = root.list.length - 1; i >= 0; i--) {
             const entry = root.list[i];
-            if (!root.isSaveableNotice(entry) || entry.seen)
+            if (!root.isSaveableNotice(entry))
                 continue;
             // `time` is milliseconds (set on arrival); an entry that somehow
             // has none is kept rather than swept on a guess.
@@ -615,18 +841,11 @@ Singleton {
         }
     }
 
-    Connections {
-        target: GlobalStates
-        function onSidebarRightOpenChanged() {
-            if (GlobalStates.sidebarRightOpen)
-                root.markSaveableNoticesSeen();
-        }
-    }
-
-    // Once a minute, not once per notice: one sweep for the whole list, and it
-    // costs nothing while there is nothing to sweep.
+    // Four sweeps a minute rather than one, so the minute is the bound the user
+    // sees (~60-75 s) instead of up to two. One pass over a list that is empty
+    // of these almost always, which is why it can afford to be this often.
     Timer {
-        interval: 60000
+        interval: 15000
         repeat: true
         running: true
         onTriggered: root.sweepSaveableNotices()
@@ -658,10 +877,20 @@ Singleton {
     //
     // The file is a three-step chime synthesised in assets/sounds/notify/ (see
     // generate.py): A4 - E5 - B5 (440 / 659 / 988 Hz), 80 ms apart, 260 ms in
-    // total, peak -3 dBFS. It has no contact tick at all and its attack is a
-    // 3.5 ms ramp, so a notification arrives as a soft three-note rise -- an
-    // acceptance rather than an alert. Regenerating the sounds rewrites this
-    // file from the take named CHOSEN in that script (notify-tone-warm-a).
+    // total, peak -0.5 dBFS (RMS -13.7 dB). It has no contact tick at all and
+    // its attack is a 3.5 ms ramp, so a notification arrives as a soft
+    // three-note rise -- an acceptance rather than an alert. Regenerating the
+    // sounds rewrites this file from the take named CHOSEN in that script
+    // (notify-tone-warm-a).
+    //
+    // The shipped file is 4.5 dB above what that script generates, on purpose:
+    // measured 2026-12-08, the generated take played through a sink at 46 %
+    // (-20.2 dB) arrived at -23 dBFS peak / -38 dBFS RMS, which is a 260 ms
+    // blip that is easy to miss in a room with any noise in it -- the "terminals
+    // give no notification sound" report. The player cannot exceed 100 % of the
+    // row (see the clamp note in Audio.qml), so the only honest lever was the
+    // sample: one compressor + limiter pass, peak -0.5 dBFS, RMS -13.7 dB, no
+    // clipped samples. See the commit that changed this file for the command.
     readonly property string defaultNotifSound: Quickshell.shellPath("assets/sounds/notification.wav")
 
     // ── How loud the chime is, and why the gain is 1.0 ──────────────────────
@@ -678,7 +907,8 @@ Singleton {
     // of -26.7 dB -- a soft, short drop (311 ms), and music (a full-scale
     // master, RMS around -10 dB) simply plays over it. A stream volume above
     // 100 % is not available to this player, so the level has to live in the
-    // audio itself: the generated chime peaks at -3 dBFS. The louder .oga that
+    // audio itself: the chime now peaks at -0.5 dBFS with an RMS of -13.7 dB
+    // (see the measurement in defaultNotifSound above). The louder .oga that
     // used to carry that level is gone -- the generated file carries it now,
     // and generate.py is the only thing that writes the sound.
     //
@@ -722,8 +952,14 @@ Singleton {
         if (!(Config?.options.notifications.sound ?? true)) return;
         // Do not disturb has to include the chime. A "quiet" switch that still
         // rings at every mail arrival is not quiet; the notification is still
-        // collected in the sidebar, it just makes no noise.
-        if (root.silent) return;
+        // collected in the sidebar, it just makes no noise. The exception list
+        // is the point of the exceptions: an app the user let through has to
+        // SOUND through too, or "allow this app" would mean a silent popup.
+        if (root.silent && !root.isAllowedThroughDnd(
+                String(notification?.appName ?? ""),
+                String(notification?.desktopEntry ?? ""),
+                String(notification?.appIcon ?? "")))
+            return;
         const appName = String(notification?.appName ?? "");
         if (root.ownSoundAppNames.indexOf(appName) >= 0)
             return;
@@ -787,6 +1023,22 @@ Singleton {
 
     function isAppMuted(appName) {
         return NotificationUtils.isIdentityMuted([appName], root.mutedApps);
+    }
+
+    // Does this sender ring through Do not disturb?
+    //
+    // Every spelling is asked, exactly as the mute list is asked: a sender that
+    // only sets `desktopEntry` has to be recognised as the app the user ticked
+    // in Settings by its display name.
+    function isAllowedThroughDnd(appName, desktopEntry, appIcon) {
+        return NotificationUtils.containsIdentity(
+            root.identitiesOf(appName, desktopEntry, appIcon), root.dndAllowedApps);
+    }
+
+    function setAppDndAllowed(appName, allowed) {
+        Config.options.notifications.dndAllowedApps = NotificationUtils.withAppMuted(
+            root.dndAllowedApps, appName, allowed);
+        return Config.options.notifications.dndAllowedApps;
     }
 
     function setAppMuted(appName, muted) {
@@ -1011,7 +1263,16 @@ Singleton {
             const saveable = String(notification.appName ?? "") === GlobalStates.saveableAppName;
 
             // Popup
-            if (!root.popupInhibited && !saveable) {
+            //
+            // `popupInhibited` is the desktop-wide Do not disturb, and the
+            // exception list is applied HERE rather than by weakening that
+            // property: everything else that asks "is the desktop silent"
+            // (the tray card, the sidebar's badge) should keep the true answer.
+            const throughDnd = root.isAllowedThroughDnd(
+                String(notification.appName ?? ""),
+                String(notification.desktopEntry ?? ""),
+                String(notification.appIcon ?? ""));
+            if ((!root.popupInhibited || throughDnd) && !saveable) {
                 newNotifObject.popup = true;
                 // ALWAYS armed, where this used to be skipped entirely for
                 // `expireTimeout: 0`. Skipping it is what let a "never
@@ -1265,10 +1526,17 @@ Singleton {
                 + ` silent=${root.silent}`;
         }
 
+        // `actions` is listed too, because it is what decides whether a click
+        // can open the MESSAGE or only the app (see `openSender`), and a
+        // sender's choice to publish one is not something this side can
+        // guess -- it is a fact about the sender, readable here.
         function cards(): string {
             return `list=${root.list.length} grouped=${root.appNameList.length} cards=${root.flatCards.length}\n`
-                + root.flatCards.map((c, i) =>
-                    `${i}: app="${c.appName}" n=${c.notifications.length} id=${c.notifications[0].notificationId} time=${c.time} "${(c.notifications[0].summary || "").slice(0, 40)}"`).join("\n");
+                + root.flatCards.map((c, i) => {
+                    const n = c.notifications[0];
+                    const ids = (n.notification?.actions ?? []).map((a) => a.identifier).join(",");
+                    return `${i}: app="${c.appName}" n=${c.notifications.length} id=${n.notificationId} time=${c.time} live=${n.notification ? "yes" : "no"} actions=[${ids}] "${(n.summary || "").slice(0, 40)}"`;
+                }).join("\n");
         }
 
         // `notifications focus <id>` -- the click handler's exact path.
@@ -1286,6 +1554,23 @@ Singleton {
             const entry = root.senderEntry(n);
             return `focusSender(${id}) app="${n.appName}" cls=${root.senderClass(n) || "(none)"}`
                 + ` entry=${entry ? (entry.id || entry.name) : "(none)"} -> ${result}`;
+        }
+
+        // `notifications open <id>` -- the CLICK handler's exact path, deep
+        // link included. Added with the deep-link work so the action path can
+        // be driven without a mouse: `-> action` means the sender's own
+        // `default` action was invoked, `-> url` an x-kde-urls hint was opened,
+        // and `-> focused`/`launched` is the old app-only fallback.
+        function open(id: string): string {
+            const n = root.list.find((x) => String(x.notificationId) === String(id));
+            if (!n)
+                return `no notification with id ${id}`;
+            const live = n.notification;
+            const ids = (live?.actions ?? []).map((a) => a.identifier).join(",");
+            const result = root.openSender(n);
+            return `openSender(${id}) app="${n.appName}" cls=${root.senderClass(n) || "(none)"}`
+                + ` live=${live ? "yes" : "no"} actions=[${ids}] url="${root.urlHint(n)}"`
+                + ` -> ${result}`;
         }
 
         // `notifications clear` -- the same call the sidebar's "Clear all"

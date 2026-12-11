@@ -34,9 +34,15 @@ RowLayout {
         color: Appearance.colors.colSubtext
     }
 
+    // 30x30, the same as every other icon button in the sound popup (the
+    // output mute beside the slider, the hear-yourself button, the header's
+    // tune and close). It was 28 here and 32 there, so the hover fill -- which
+    // IS the button's own rect -- changed size and position depending on which
+    // button the pointer was on, and a box that does not match the button it
+    // belongs to reads as a highlight under the wrong thing.
     RippleButton {
-        Layout.preferredWidth: 28
-        Layout.preferredHeight: 28
+        Layout.preferredWidth: 30
+        Layout.preferredHeight: 30
         visible: heading.showMute
         buttonRadius: Appearance.rounding.small
         colBackground: "transparent"

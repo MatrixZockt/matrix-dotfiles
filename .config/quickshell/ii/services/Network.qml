@@ -48,17 +48,59 @@ Singleton {
     // anything. On wifi it is the other way round: the SSID is the useful
     // half, and the address is a column of digits you already know.
     readonly property string primaryIp: root.ethernet ? root.wiredIp : root.wifiIp
+    // THE WIFI ICON IS A FUNCTION OF THE NUMBER THE BAR PRINTS. That is the
+    // fix for "the icon is not full even though it says 83%", and both halves
+    // of that needed changing.
+    //
+    // WHY THEY DISAGREED. Two independent nmcli queries were answering the
+    // same question, refreshed by different event sets, so they could hold
+    // two different readings of one signal at the same moment. The `· 83%`
+    // in the bar came from `networkStrength` (`nmcli -f IN-USE,SIGNAL,SSID
+    // device wifi`, the active AP's SIGNAL), re-read on each `nmcli monitor`
+    // line. The icon read `active.strength` out of `getNetworks` -- a
+    // different `nmcli -g ... d w` listing, re-run on connect, disconnect,
+    // rescan and mode changes, i.e. on a partly different set of events. A
+    // rescan (opening the wifi panel) refreshed the listing behind the icon
+    // while the bar's number still held the value from the last monitor
+    // event, and vice versa; neither is refreshed on plain signal drift
+    // (`nmcli monitor` never fires for RSSI alone), so the two drift apart
+    // and stay apart until one of their events lands. Measured on this
+    // machine on 2026-12-10.
+    //
+    // WHY THE THRESHOLDS WERE WRONG TOO. Every bucket compared with `>`
+    // against a round number, so exactly 83% was NOT "4 bar" (83 > 83 is
+    // false) -- the exact report -- and exactly 80% was not full in the wifi
+    // list either. The two tables did not even use the same numbers
+    // (83/67/50/33/17 here, 80/60/40/20 in WifiNetworkItem), so the same
+    // network could show different tiers in the bar and in the menu.
+    //
+    // Now there is one table, quarter buckets, and `>=` so a round boundary
+    // counts as the higher tier. `network_wifi` is gone: it is visually the
+    // full 3-arc glyph, so the 60-82 range used to look identical to 4-bar
+    // while the percentage said otherwise.
+    //
+    // `networkStrength` is the value on screen; `active.strength` is only a
+    // fallback for the moment before the first strength read has landed, when
+    // `networkStrength` is still its 0 default and the `> 0` guard below
+    // rejects it.
+    function wifiIconForStrength(strength) {
+        if (!(strength > 0))
+            return "signal_wifi_0_bar";
+        if (strength >= 80)
+            return "signal_wifi_4_bar";
+        if (strength >= 60)
+            return "network_wifi_3_bar";
+        if (strength >= 40)
+            return "network_wifi_2_bar";
+        return "network_wifi_1_bar";
+    }
+
     property string materialSymbol: root.ethernet
         ? "lan"
         : (root.wifiEnabled && root.wifiStatus === "connected")
-            ? (
-                (root.active?.strength ?? 0) > 83 ? "signal_wifi_4_bar" :
-                (root.active?.strength ?? 0) > 67 ? "network_wifi" :
-                (root.active?.strength ?? 0) > 50 ? "network_wifi_3_bar" :
-                (root.active?.strength ?? 0) > 33 ? "network_wifi_2_bar" :
-                (root.active?.strength ?? 0) > 17 ? "network_wifi_1_bar" :
-                "signal_wifi_0_bar"
-            )
+            ? root.wifiIconForStrength(root.networkStrength > 0
+                ? root.networkStrength
+                : (root.active?.strength ?? 0))
             : (root.wifiStatus === "connecting")
                 ? "signal_wifi_statusbar_not_connected"
                 : (root.wifiStatus === "disconnected")

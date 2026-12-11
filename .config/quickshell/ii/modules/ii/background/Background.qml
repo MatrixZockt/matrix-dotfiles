@@ -64,10 +64,13 @@ Variants {
         // business, not the wallpaper's. `hidden` is skipped because
         // hyprland does not set it for a window parked on a special workspace
         // -- the workspace test below is the only reliable "is on screen".
-        readonly property bool activeWorkspaceIsFullscreen: {
+        // WHICH window is covering this desktop, not just whether one is: the
+        // gate below now has to know what kind of app it is (see
+        // fullscreenKeepsWallpaper). Empty string means "nothing fullscreen".
+        readonly property string fullscreenWindowClass: {
             const ws = Number(monitor?.activeWorkspace?.id ?? -1);
             if (ws < 1)
-                return false;
+                return "";
             const list = HyprlandData.windowList ?? [];
             for (let i = 0; i < list.length; i++) {
                 const c = list[i];
@@ -75,19 +78,44 @@ Variants {
                     continue;
                 if (Number(c?.workspace?.id) !== ws)
                     continue;
-                return true;
+                return String(c?.class ?? c?.initialClass ?? "");
             }
-            return false;
+            return "";
         }
+        readonly property bool activeWorkspaceIsFullscreen: bgRoot.fullscreenWindowClass !== ""
         // The fullscreen gate no longer un-maps the whole layer. Toggling
         // `visible` on a layer-shell surface REMAPS it, and every remap
         // re-decodes the wallpaper from scratch (status resets -> the image
         // snaps to opacity 0 and fades back) plus a rebuild flash in every
         // widget above -- that was the glitch on each "+"-click that left a
         // fullscreen workspace. The layer stays mapped; the CONTENT fades.
+        // A TERMINAL keeps the wallpaper, and it is the case that exposed why
+        // this matters: kitty runs at `background_opacity 0.92`, so hiding the
+        // wallpaper behind it does not read as a clean fullscreen -- it leaves
+        // 8% of one solid colour, i.e. "the fullscreen greyed out version of my
+        // wallpaper". Requested: "when putting a terminal in fullscreen, i
+        // want to see the wallpaper behind". An opaque app covers the
+        // wallpaper anyway, so nothing changes for those.
+        readonly property bool fullscreenKeepsWallpaper: {
+            const cls = bgRoot.fullscreenWindowClass.toLowerCase();
+            if (cls === "")
+                return false;
+            const terminals = ["kitty", "foot", "alacritty", "wezterm",
+                "org.wezfurlong.wezterm", "com.mitchellh.ghostty", "ghostty",
+                "konsole", "org.kde.konsole", "xterm", "urxvt", "st",
+                "gnome-terminal", "org.gnome.terminal", "org.gnome.console",
+                "kgx", "tilix", "terminator", "hyper", "warp",
+                "dev.warp.warp", "warp-terminal", "blackbox",
+                "com.raggesilver.blackbox"];
+            if (terminals.indexOf(cls) !== -1)
+                return true;
+            return cls.indexOf("terminal") !== -1 || cls === "term"
+                || cls.endsWith("-term") || cls.endsWith("term");
+        }
         readonly property bool fullscreenHidesContent: Config?.options.background.hideWhenFullscreen
             && !GlobalStates.screenLocked
             && bgRoot.activeWorkspaceIsFullscreen
+            && !bgRoot.fullscreenKeepsWallpaper
 
         // Workspaces
         property HyprlandMonitor monitor: Hyprland.monitorFor(modelData)

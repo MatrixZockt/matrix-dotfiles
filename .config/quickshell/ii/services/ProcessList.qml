@@ -258,6 +258,39 @@ Singleton {
             }));
         }
 
+        // Every pid's children, so a group can mean the WHOLE application.
+        //
+        // A group used to be only the processes whose `app` matched, and that
+        // is not the same thing: ending "Android Studio" then closed the one
+        // process that carried the label and left Studio's java/daemon
+        // children running -- reported as "it closed one process, not the app".
+        // A task manager's End task ends the task, so the group's pid list is
+        // the members PLUS everything they spawned.
+        const childrenOf = {};
+        for (const process of root.processes) {
+            const parent = process.ppid;
+            if (childrenOf[parent] === undefined)
+                childrenOf[parent] = [];
+            childrenOf[parent].push(process.pid);
+        }
+        const withDescendants = (seeds) => {
+            const out = [];
+            const seen = {};
+            const stack = seeds.slice();
+            while (stack.length > 0) {
+                const pid = stack.pop();
+                if (seen[pid])
+                    continue;
+                seen[pid] = true;
+                out.push(pid);
+                const kids = childrenOf[pid];
+                if (kids)
+                    for (let i = 0; i < kids.length; i++)
+                        stack.push(kids[i]);
+            }
+            return out;
+        };
+
         // Fold by application name. Plain objects rather than a Map: this runs
         // in the QML engine, where the safe subset is what the language-ish
         // parts of ECMAScript guarantee, and an object with a parallel key order
@@ -282,7 +315,9 @@ Singleton {
                 key: "app:" + key,
                 name: members[0].app ?? members[0].name,
                 pid: heaviest.pid,
-                pids: members.map(p => p.pid),
+                // Members plus their process trees: End task on the row has to
+                // mean the application, not the row's own label.
+                pids: withDescendants(members.map(p => p.pid)),
                 user: heaviest.user,
                 // The state of the busiest member, not blank: with grouping on
                 // -- the default -- a blank Status column would be a column of

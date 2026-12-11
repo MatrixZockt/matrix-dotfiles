@@ -663,7 +663,7 @@ Timer {
     // way to make one sound louder than the row (see the clamp note in the
     // body). Making a sound louder than music is the SAMPLE's job, and both
     // sounds that needed it now carry their level in the file
-    // (assets/sounds/notification.wav is the chime at -3 dBFS peak). The
+    // (assets/sounds/notification.wav is the chime at -0.5 dBFS peak). The
     // row still scales gains in every direction -- a row at zero or muted
     // spawns nothing at all -- and the sink is applied once, by the sink.
     // Measured in the log line below as `row x gain`, so the identity is
@@ -696,40 +696,84 @@ Timer {
         // quiet": music is a full-scale master at 100 %, and a soft 311 ms
         // drop at -5.9 dBFS does not survive under it.
         //
-        // paplay CAN go above unity, but it cannot carry the mixer mark (its
-        // PULSE_PROP application.name is overwritten, measured the same day),
-        // and an unmarked stream would appear in the volume mixer as a
-        // flickering "paplay" row -- the bug isSystemSoundNode exists to
-        // prevent. So the level lives in the SAMPLE instead
-        // (assets/sounds/notification.wav is the chime, peaking at -3 dBFS), and the
-        // factor is clamped here so no caller can silently believe in a boost
-        // that the player throws away.
+        // paplay CAN go above unity -- `--volume=` takes a raw integer and a
+        // value past 65536 is a real boost (measured 2026-12-08: 131072 read
+        // back as 200 %, 640000 as 977 %) -- and it CAN carry the mixer mark
+        // through `--property=application.name`, which sets the same stream
+        // property an unmarked player is missing. What does NOT work is the
+        // environment variable: paplay overwrites its own PULSE_PROP
+        // application.name, and that is what the earlier note here mistook for
+        // "paplay cannot be marked at all". So the level lives in the SAMPLE
+        // (assets/sounds/notification.wav is the chime, peaking at -0.5 dBFS),
+        // the factor itself stays clamped so no caller can silently believe in
+        // a boost, and the one legitimate boost -- the loudness floor below --
+        // is computed here rather than requested by a caller.
         const factor = (isNaN(gain) || gain <= 0) ? 1.0 : Math.min(1, gain);
         const volume = row * factor;
         if (root.systemSoundMuted() || volume <= 0.001) {
             print(`[mixer] preview silent: muted=${root.systemSoundMuted()} row=${row} gain=${factor}`);
             return false;
         }
-        const level = volume.toFixed(3);
-        print(`[mixer] preview playing ${path} at ${level} (row ${row} x ${factor}, sink applies its own)`);
-        // The mark the mixer filters on (see isSystemSoundNode). Set on the
-        // pw-* players, which take `--properties`; the fallbacks cannot be
-        // marked, but they only run on a machine with no PipeWire tooling at
-        // all, which is not this one.
+        // ── The loudness floor ────────────────────────────────────────────────
+        // A chime peaking at -0.5 dBFS is inaudible once the sink has been
+        // turned down: at 28 % the speaker sits at -33.2 dB, so the
+        // notification lands around -34 dBFS -- that is the room, not a sound.
+        // Which is exactly the report "the sound itself works, but a CLI
+        // notification makes no sound": the chime played every single time,
+        // underneath the noise floor.
+        //
+        // The fix must not touch the volume the user set. So the chime is
+        // boosted by however much the sink is attenuating, putting its peak
+        // back near -14 dBFS, and the boost tapers to zero as the sink
+        // approaches unity: at or above 100 % it is 0 dB and the file plays
+        // exactly as it did before, so this can never clip on a loud master.
+        //
+        // The attenuation follows PipeWire's cubic volume law, 60*log10(v),
+        // which is what `pactl` reports: 0.28 -> -33.2 dB, 0.46 -> -20.2 dB.
+        //
+        // REMOVED 2026-12-08: the boost itself. It multiplied the chime by up
+        // to +24 dB (a 1585 % stream, `paplay --volume=1038676`) to lift it
+        // over a quiet sink, and that is the report "it sounds way too
+        // overdriven": a -3 dBFS peak taken 24 dB past unity clips at the
+        // sink, no matter how clean the sample is. It also wrote that 1585 %
+        // into WirePlumber's per-app restore state for ii-system-sound, so once
+        // the stream was muted to stop it blaring, every later chime started
+        // muted and the notifications went silent for good.
+        //
+        // The level now lives in the sample alone (assets/sounds/notification.wav,
+        // peak -3 dBFS) and the stream is never taken above unity, so nothing
+        // can clip; `sinkDb` is kept for the log line only, and the System
+        // Sounds row stays the one control over how loud a chime is.
+        const sinkVolume = Math.max(0.0001, Math.min(1, Audio.sink?.audio?.volume ?? 1));
+        const sinkDb = 60 * Math.log10(sinkVolume);
+        const boostDb = 0;
+        const linear = Math.min(1, volume);
+        const level = linear.toFixed(3);
+        const paplayVolume = Math.round(linear * 65536);
+        print(`[mixer] preview playing ${path} at ${level} (row ${row} x ${factor}, sink ${sinkDb.toFixed(1)} dB, boost ${boostDb.toFixed(1)} dB -> ${paplayVolume}/65536)`);
+        // The mark the mixer filters on (see isSystemSoundNode). pw-play and
+        // pw-cat take it as `--properties`, paplay as `--property`; the last
+        // two fallbacks cannot be marked, but they only run on a machine with
+        // no PipeWire tooling at all, which is not this one.
         const tag = `{ application.name = ${root.systemSoundAppName}`
             + ` node.name = ${root.systemSoundAppName} }`;
-        // pw-play and pw-cat are PipeWire's own players and the only ones here
-        // that take a level; the others are kept purely as a fallback for a
-        // machine that somehow has no pw-* binary, and play at full volume
-        // rather than not at all.
+        // pw-play and pw-cat are PipeWire's own players; paplay is the only one
+        // here that takes a level above unity. The rest are kept purely as a
+        // fallback for a machine that somehow has no pw-* binary, and play at
+        // full volume rather than not at all.
         try {
+            // paplay is tried FIRST, and only when the floor actually asks for
+            // more than unity -- it is the one player here that accepts it.
+            // Below unity the pw-* branch runs as before, unchanged.
             Quickshell.execDetached(["sh", "-c",
-                "f=\"$1\"; v=\"$2\"; p=\"$3\"; "
+                "f=\"$1\"; v=\"$2\"; p=\"$3\"; pv=\"$4\"; an=\"$5\"; "
+                + "if [ \"$pv\" -gt 65536 ] && command -v paplay >/dev/null 2>&1; then "
+                + "exec paplay --volume=\"$pv\" --property=\"application.name=$an\" --property=\"node.name=$an\" \"$f\"; fi; "
                 + "if command -v pw-play >/dev/null 2>&1; then exec pw-play --volume \"$v\" --properties \"$p\" \"$f\"; "
                 + "elif command -v pw-cat >/dev/null 2>&1; then exec pw-cat --volume \"$v\" --properties \"$p\" \"$f\"; "
                 + "elif command -v paplay >/dev/null 2>&1; then exec paplay \"$f\"; "
                 + "elif command -v canberra-gtk-play >/dev/null 2>&1; then exec canberra-gtk-play -f \"$f\"; fi",
-                "system-sound", path, level, tag]);
+                "system-sound", path, level, tag, String(paplayVolume), root.systemSoundAppName]);
             return true;
         } catch (error) {
             // No sound is never a failure worth propagating: a missing player

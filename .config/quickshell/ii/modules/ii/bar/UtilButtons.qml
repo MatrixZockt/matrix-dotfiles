@@ -105,17 +105,29 @@ Item {
     // mode use. It used to exec `record.sh`, which is built on wf-recorder -- not
     // installed on this machine, so the button was a no-op that left nothing
     // behind: no file, no toast, no way to tell it had done anything at all.
+    //
+    // IT IS ALSO THE CONTROL WHILE A TAKE RUNS. The floating box is deliberately
+    // not drawn when it cannot sit outside the recorded rectangle (fullscreen, or
+    // a region with no room above or below it) -- it would be filmed -- so this
+    // button has to say "recording" and carry both verbs: a click stops, a
+    // right-click pauses and resumes (asked for 2026-11-28: no control in the
+    // clip).
     Component {
         id: screenRecordButton
         CircleUtilButton {
+            readonly property bool recording: QuickRecord.recording
+            readonly property bool paused: QuickRecord.paused
             Layout.alignment: Qt.AlignVCenter
             onClicked: QuickRecord.toggle()
+            altAction: QuickRecord.togglePause()
             MaterialSymbol {
                 horizontalAlignment: Qt.AlignHCenter
                 fill: 1
-                text: "videocam"
+                text: parent.recording ? (parent.paused ? "pause_circle" : "stop_circle") : "videocam"
                 iconSize: Appearance.font.pixelSize.large
-                color: Appearance.colors.colOnLayer2
+                color: parent.recording
+                    ? (parent.paused ? Appearance.colors.colTertiary : Appearance.colors.colError)
+                    : Appearance.colors.colOnLayer2
             }
         }
     }

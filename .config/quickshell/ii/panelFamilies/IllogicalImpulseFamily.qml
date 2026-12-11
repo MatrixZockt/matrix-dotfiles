@@ -28,6 +28,7 @@ import qs.modules.ii.taskManager
 import qs.modules.ii.overlay
 import qs.modules.ii.verticalBar
 import qs.modules.ii.visualSizer
+import qs.modules.ii.tileSeams
 import qs.modules.ii.wallpaperSelector
 
 Scope {
@@ -83,8 +84,12 @@ Scope {
     // The in-shell colour picker (SUPER + C; replaces hyprpicker).
     PanelLoader { component: ColorPicker {} }
     // The visual window sizer (SUPER+SHIFT+R / dock right-click "Resize…"):
-    // an accent frame with drag handles around the armed window.
-    PanelLoader { component: VisualSizerWindow {} }
+    // an accent frame with drag handles around the armed window.    PanelLoader { component: VisualSizerWindow {}}
+    // The grips on the gaps between attached windows: nothing is drawn until
+    // the pointer is on the gap, and dragging the dots resizes both sides.
+    // This is the sanctioned way to resize a tile on this desktop -- the
+    // compositor's own edge grab is off (custom/general.lua).
+    PanelLoader { component: TileSeamOverlay {} }
     PanelLoader { component: ScreenCorners {} }
     PanelLoader { component: ScreenTranslator {} }
     PanelLoader { component: SessionScreen {} }

@@ -33,22 +33,15 @@ Singleton {
         return "bluetooth";
     }
 
+    // Delegated, not duplicated. This used to carry its own copy of the
+    // strength table (83/67/50/33/17, with `>` so 83 was not full) and its own
+    // `Network.active.strength` read -- a third answer to a question two other
+    // files were already answering differently, and a stale one, because that
+    // listing only refreshes on connect/disconnect. Every consumer now asks
+    // Network, which derives the symbol from the same percentage the bar
+    // prints; see wifiIconForStrength() there for the measurements.
     function getNetworkMaterialSymbol() {
-        if (Network.ethernet) return "lan";
-        if (Network.wifiEnabled && Network.wifiStatus === "connected") {
-            const strength = Network.active?.strength ?? 0
-            if (strength > 83) return "signal_wifi_4_bar";
-            if (strength > 67) return "network_wifi";
-            if (strength > 50) return "network_wifi_3_bar";
-            if (strength > 33) return "network_wifi_2_bar";
-            if (strength > 17) return "network_wifi_1_bar";
-            return "signal_wifi_0_bar"
-        } else {
-            if (Network.wifiStatus === "connecting") return "signal_wifi_statusbar_not_connected";
-            if (Network.wifiStatus === "disconnected") return "wifi_find";
-            if (Network.wifiStatus === "disabled") return "signal_wifi_off";
-            return "signal_wifi_bad";
-        }
+        return Network.materialSymbol;
     }
 
     readonly property var weatherIconMap: ({

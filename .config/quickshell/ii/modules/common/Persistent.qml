@@ -77,6 +77,18 @@ Singleton {
             // the shell reads it -- it exists so the picker can show you which
             // one is live.
             property string themeTemplate: ""
+
+            // The anti-flashbang shader's level: "off", "weak" or "strong".
+            //
+            // Declared here because services/HyprlandAntiFlashbangShader.qml
+            // stores it here, and a JsonAdapter only keeps the properties it
+            // DECLARES: writing an undeclared one did not just go unsaved, it
+            // threw `Cannot assign to non-existent property`, which killed the
+            // rest of the click -- the switch turned off, `apply()` never ran,
+            // and the dimmed shader stayed on screen with the button reading
+            // off. A missing key is also why the level never survived a
+            // restart and quietly came back as the default "strong".
+            property string antiFlashbang: "strong"
             property bool themeTemplateDark: true
             property string loginLayout: "" // SDDM login screen layout slug; composed by set-login-layout.sh
 
@@ -85,22 +97,6 @@ Singleton {
             // "lock" (only the lock screen's picture). Sticky, because picking
             // a lock picture is usually several in a row.
             property string wallpaperTarget: "desktop"
-
-            property JsonObject ai: JsonObject {
-                property string model: "gemini-2.5-flash"
-                property real temperature: 0.5
-            }
-
-            // The anti-flashbang shader's level: "off", "weak" or "strong".
-            //
-            // A choice, not a transient: the shader is meant to be turned off
-            // for a film or a game, and it would be wrong for a shell restart
-            // to switch it back on into the middle of one. Kept here as well as
-            // in services/HyprlandAntiFlashbangShader.qml because the compositor
-            // forgets a runtime option when it restarts, and because an adapter
-            // only serialises properties it knows about -- an undeclared key is
-            // silently dropped on the next write.
-            property string antiFlashbang: "weak"
 
             // Where the FILE DIALOG (filemanager-picker.qml) opens next time,
             // when the application asking for a file names no folder of its
@@ -260,6 +256,18 @@ Singleton {
             // anything missing from this list, which is also what the manager
             // showed before this existed.
             property var fileManagerFolderViews: []
+
+            // Whether a network folder (Google Drive, a phone) is READ when it is
+            // opened, instead of being shown from its cache until Sync is
+            // pressed.
+            //
+            // False by default, and false is the fast one: walking into Drive
+            // costs nothing, and only an explicit Sync reaches the mount. True
+            // is for the person who would rather wait a moment on entry than
+            // click Sync in every folder. Sticky, because it is a working habit
+            // rather than a state of one window -- and declared, for the reason
+            // the note above gives, or the next write would drop it.
+            property bool fileManagerAutoSyncNetwork: false
 
             property JsonObject sidebar: JsonObject {
                 property JsonObject bottomGroup: JsonObject {

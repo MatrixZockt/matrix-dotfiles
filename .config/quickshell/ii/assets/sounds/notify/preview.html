@@ -315,7 +315,10 @@
   </article>
 
   <p class="hint">Files: <code>~/.config/quickshell/ii/assets/sounds/notify/&lt;name&gt;.wav</code>
-  &mdash; 48 kHz, 16-bit, peak &minus;3 dBFS. Rebuild with <code>generate.py</code>.</p>
+  &mdash; 48 kHz, 16-bit, peak &minus;3 dBFS as generated; the shipped
+  <code>notification.wav</code> carries one extra loudness stage (&minus;0.5 dBFS peak,
+  &minus;13.7 dB RMS, 2026-12-08) so it is heard at a normal listening volume.
+  Rebuild with <code>generate.py</code>.</p>
 </main>
 <script>
   const players = {};

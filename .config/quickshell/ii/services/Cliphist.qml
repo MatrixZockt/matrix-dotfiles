@@ -27,46 +27,49 @@ Singleton {
     property real scoreThreshold: 0.2
     property list<string> entries: []
 
-    // ── Copies of the same value, all of them kept ──────────────────────
-    // REQUESTED (2026-11-16): "when copying a value, even though the value is
-    // the exact same one, show it inside the clipboard multiple times."
+    // ── One row per VALUE, however many times it was copied ─────────────
+    // REQUESTED (2026-12-06): "the clipboard shows the same copied value when
+    // copying multiple times but ... only shows the copied value once and
+    // simply shows it at the top if it's just been recopied again." This
+    // reverses the 2026-11-16 request that expanded a repeat into one row per
+    // copy: three copies of a line filled the top of the list with three
+    // identical rows and pushed everything else out of view.
     //
-    // cliphist refuses to store a value that equals the newest entry: the store
-    // does not grow and the list does not change (verified on this machine --
-    // three copies of the same text left one entry, one id). So a repeat has to
-    // be counted here and expanded when the list is handed to the UI.
+    // cliphist refuses to store a value that equals the newest entry, and a
+    // repeat of the newest value is stored under a NEW id with the row it
+    // replaces dropped (verified on this machine: three copies of one value,
+    // ids 5950/5951/5952, one row left). So a recopy already arrives at the top
+    // of the listing -- it just needs to be shown once, which is what the
+    // dedupe below does.
     //
-    // Keyed by cliphist's id, because that is what a row carries. The count
-    // starts at 1 for the copy that was actually stored and grows by one per
-    // repeat; an id that leaves the list loses its count (see the prune).
-    // How many times the value at the TOP of the list has been copied since it
-    // got there, and which text and row that was.
+    // The count is still kept -- it is what the `rows` diagnostic reports, so a
+    // "this value came back but the list says once" question can be answered
+    // without guessing.
     //
-    // cliphist stores a repeat of the newest value under a NEW id and drops the
-    // row it replaces, so the store still holds one row for it and the list
-    // would show one row (verified on this machine: three copies of one value,
-    // ids 5950/5951/5952, one row left). Consecutive copies are therefore
-    // counted here and the list shows the value once per copy.
-    //
-    // Only the newest entry is affected: copy A, then B, then A again and A is
-    // a fresh top entry at 1, which is what the list should say.
+    // Only the newest entry is counted: copy A, then B, then A again and A is a
+    // fresh top entry at 1, which is right -- the store has one row of it.
     property string repeatText: ""
     property int repeatTimes: 1
     property string lastTopId: ""
     readonly property int repeatCap: 99
 
-    // One row per COPY: the stored entry, then one more for every repeat of it.
-    // `entries` stays the raw listing -- other code reads `entries[0]` as "what
-    // is on the clipboard now", and a value copied three times must not change
-    // what that means.
+    // The list, with each VALUE appearing once, newest first.
+    //
+    // Dedupe is by the value, not by the row: every stored row is
+    // `id<TAB>value`, so the same text copied twice is two DIFFERENT strings
+    // and comparing whole entries would keep both. First occurrence wins, and
+    // the listing is newest-first, so that is the copy that just went to the
+    // top. `entries` stays the raw listing -- other code reads `entries[0]` as
+    // "what is on the clipboard now".
     readonly property list<string> shownEntries: {
         const out = [];
+        const seen = new Set();
         for (const e of root.entries) {
+            const value = String(e).replace(/^\d+\t/, "");
+            if (seen.has(value))
+                continue;
+            seen.add(value);
             out.push(e);
-            if (String(e).split("\t")[0] === root.lastTopId) {
-                for (let i = 1; i < root.repeatTimes; i++)
-                    out.push(e);
-            }
         }
         return out;
     }
@@ -80,7 +83,10 @@ Singleton {
             return root.shownEntries;
         }
         if (root.sloppySearch) {
-            const results = entries.slice(0, 100).map(str => ({
+            // The deduped list for the same reason as the main view: scanning the
+            // RAW store here would bring the repeated copies straight back as
+            // search hits.
+            const results = root.shownEntries.slice(0, 100).map(str => ({
                 entry: str,
                 score: Levendist.computeTextMatchScore(str.toLowerCase(), search.toLowerCase())
             })).filter(item => item.score > root.scoreThreshold)
@@ -224,14 +230,27 @@ Singleton {
         Quickshell.execDetached(["bash", "-c", pasteCommands.join(` && sleep ${root.pasteDelay} && `)]);
     }
 
+    // Deleting a row deletes every STORED ROW of that value.
+    //
+    // The list shows one row per value (see shownEntries), but the store can
+    // still hold an older row of the same text under a different id -- a value
+    // copied again after something else was clipped. Deleting only the visible
+    // row left that older copy behind, and it surfaced as the same entry coming
+    // back: "I deleted it and it is still there". Either all of them go or none
+    // does.
     Process {
         id: deleteProc
-        property string entry: ""
-        command: ["bash", "-c", `printf '%s' '${StringUtils.shellSingleQuoteEscape(deleteProc.entry)}' | ${root.cliphistBinary} delete`]
+        property string script: ""
+        command: ["bash", "-c", script]
         function deleteEntry(entry) {
-            deleteProc.entry = entry;
+            const value = String(entry).replace(/^\d+\t/, "");
+            let lines = root.entries.filter(e => String(e).replace(/^\d+\t/, "") === value);
+            if (lines.length === 0)
+                lines = [String(entry)];
+            deleteProc.script = lines.map(line =>
+                `printf '%s' '${StringUtils.shellSingleQuoteEscape(line)}' | ${root.cliphistBinary} delete`
+            ).join("; ");
             deleteProc.running = true;
-            deleteProc.entry = "";
         }
         onExited: (exitCode, exitStatus) => {
             root.refresh();
@@ -595,8 +614,43 @@ Singleton {
         command: ["bash", "-c", script]
         // The generation bump re-runs every row's Image binding: that is how a
         // preview shows up after the decode rather than staying on its
-        // fallback.
-        onExited: root.imageDecodeGeneration += 1
+        // fallback. The queue is flushed here too, so a row that asked while a
+        // batch was running is served next instead of waiting for another open.
+        onExited: {
+            root.imageDecodeGeneration += 1;
+            Qt.callLater(root.flushImagePreviewQueue);
+        }
+    }
+
+    // ── Previews for rows that scroll on screen ───────────────────────────
+    //
+    // The popup lists the WHOLE history now, and one batch over all of it would
+    // decode every image ever copied. So a row asks for its own snapshot when
+    // the list creates it, and this serves those requests a few at a time: one
+    // cliphist process, small batches, and nothing is asked for twice.
+    property var queuedImagePreviews: []
+
+    function ensureImagePreview(entry) {
+        if (!root.entryIsImage(entry))
+            return;
+        const file = root.imagePreviewFile(entry);
+        if (file.length === 0)
+            return;
+        // No existence check here: the batch itself only decodes files that are
+        // missing or empty (`[ -s … ] ||`), so asking twice costs one skipped
+        // line and never a second decode.
+        if (root.queuedImagePreviews.indexOf(entry) !== -1)
+            return;
+        root.queuedImagePreviews.push(entry);
+        root.flushImagePreviewQueue();
+    }
+
+    function flushImagePreviewQueue() {
+        if (imageDecodeProc.running || root.queuedImagePreviews.length === 0)
+            return;
+        const batch = root.queuedImagePreviews.slice(0, 12);
+        root.queuedImagePreviews = root.queuedImagePreviews.slice(batch.length);
+        root.decodeImagePreviews(batch);
     }
 
     function decodeImagePreviews(entries) {
@@ -670,11 +724,15 @@ Singleton {
                 GlobalStates.showSignalToast(label, "image", 1200);
                 return;
             }
-                          GlobalStates.showSignalToast(label, "image", root.copyToastImageMs, toastImageProc.dest);
-              // The card is gone in four seconds; the notification panel keeps the
-              // same notice, with the decoded picture's path in it, so a copy that
-              // was missed can still be saved from there.
-              GlobalStates.notifySaveable(label, toastImageProc.dest);
+            // The card is the WHOLE notice for a picture. It used to be copied
+            // into the notification panel as well, so a missed save could be
+            // recovered from there -- and that row then sat in the panel until
+            // it expired, which read as a notification about copying at all
+            // (asked for 2026-11-26: "when i copy an image i want it gone"). The
+            // card already holds for four seconds and carries its own download
+            // button, so nothing is lost by leaving the panel out of it; a
+            // RECORDING still gets a notice there (see QuickRecord.qml).
+            GlobalStates.showSignalToast(label, "image", root.copyToastImageMs, toastImageProc.dest);
         }
     }
 
@@ -729,8 +787,8 @@ Singleton {
         // "a copy is happening, do not announce the next change(s)": called by
         // the dictation script around its own clipboard write.
         // How many rows the list is offering, and why: stored entries vs rows.
-        // One line, for a "why does the same value appear three times" question
-        // (and for the check that it does).
+        // One line, for a "why is the same value listed once" question (and for
+        // the check that it is).
         function rows(): string {
             return `entries=${root.entries.length} rows=${root.shownEntries.length} topCopies=${root.repeatTimes}`;
         }

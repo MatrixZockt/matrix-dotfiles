@@ -32,6 +32,38 @@ Singleton {
     property list<var> persistent: []
     property list<var> dismissable: []
 
+    // ── Windows that must keep their clicks while the grab is up ───────────
+    //
+    // A compositor focus grab is not a QML focus scope. Hyprland delivers a
+    // button press to the topmost surface under the cursor and, when that
+    // surface is not one of the grab's own windows, reads the press as "the
+    // user clicked away": it clears the grab and the press goes no further.
+    //
+    // The window that lost its input that way is the corner notification card.
+    // It is a layer surface of its own, so with a sidebar open a press on a
+    // notification produced a closed sidebar and nothing else -- the card was
+    // drawn over the sidebar by the compositor and still could not be clicked,
+    // which is the report "I have to close the sidebar to interact with it".
+    //
+    // These windows belong to the grab without ever HOLDING it: they are added
+    // to `windows`, so a press on them counts as inside, and they are NOT in
+    // `dismissable`, so they never arm the grab alone and closing one does not
+    // cancel anything else that is open.
+    property list<var> absorbing: []
+    readonly property var liveAbsorbing: (root.absorbing ?? []).filter(window => root.isLive(window))
+
+    function addAbsorbing(window) {
+        if (!window || root.absorbing.indexOf(window) !== -1)
+            return;
+        root.absorbing.push(window);
+    }
+
+    function removeAbsorbing(window) {
+        var index = root.absorbing.indexOf(window);
+        if (index !== -1)
+            root.absorbing.splice(index, 1);
+    }
+
     // ── When the COMPOSITOR took the input away ─────────────────────────────
     //
     // A bar card holds the session's input through this grab, and a four-finger
@@ -206,7 +238,11 @@ Singleton {
 
     HyprlandFocusGrab {
         id: grab
-        windows: root.liveDismissable.every(w => !w?.focusable) || root.liveDismissable.some(w => hasActive(w?.contentItem)) ? [...root.liveDismissable, ...root.livePersistent] : [...root.liveDismissable]
+        // `absorbing` is appended UNCONDITIONALLY: those windows never hold the
+        // grab, they only have to keep receiving presses while something else
+        // does. Every inclusion decision above is about what may hold the input;
+        // this is about what may still be clicked.
+        windows: (root.liveDismissable.every(w => !w?.focusable) || root.liveDismissable.some(w => hasActive(w?.contentItem)) ? [...root.liveDismissable, ...root.livePersistent] : [...root.liveDismissable]).concat(root.liveAbsorbing)
         // Never `dismissable.length`: only a window that is on screen gets to
         // hold the session's input.
         active: root.liveDismissable.length > 0

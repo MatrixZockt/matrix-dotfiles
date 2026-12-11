@@ -396,13 +396,22 @@ Scope { // Scope
                 id: mouseOutTimer
                 interval: panelWindow.pointerOutGraceMs
                 repeat: false
+                // Suspended while a notification card is in the corner, like
+                // the right sidebar's: the card is its own layer surface above
+                // this panel, so a pointer on it makes `hovered` false and this
+                // timer would read a notification being hovered on top of the
+                // sidebar as "the pointer left the sidebar". Bounded by the
+                // card's own popup timer (2.5s), so it can delay a close by that
+                // long and no more.
                 running: panelWindow.open && panelWindow.pointerWasInside
                     && !panelWindow.pointerOnCard && !root.pin
+                    && Notifications.popupList.length === 0
                 onTriggered: {
                     // Re-checked rather than trusted to `running` alone: the
                     // grace IS the window in which a return is still possible,
                     // so the decision has to be taken again at the end of it.
-                    if (!panelWindow.pointerOnCard && !root.pin)
+                    if (!panelWindow.pointerOnCard && !root.pin
+                        && Notifications.popupList.length === 0)
                         panelWindow.hide();
                 }
             }

@@ -23,14 +23,19 @@ import qs.modules.common.widgets
  * point of it is to be reachable without covering the thing being recorded,
  * and every extra control is more of the frame it is sitting in.
  *
- * WHERE IT SITS. Against the edge of the area being recorded, not in a corner of
- * the screen: above it when there is room, below it when there is not, and
- * inside its top-right corner only when the region leaves nowhere else to go
- * (fullscreen). The rule behind the order is that the box is OUTSIDE the
- * captured rect whenever possible -- anything inside it is recorded into the
- * clip for its whole length. Every candidate is clamped to the screen, so a
- * region at the very edge of the display can never park the box off it. (See
- * `place()` below.)
+ * WHERE IT SITS -- OR WHETHER IT IS DRAWN AT ALL. Against the edge of the area
+ * being recorded, not in a corner of the screen: above it when there is room,
+ * below it when there is not. It is OUTSIDE the captured rect or it is not
+ * drawn, and that is a hard rule rather than a preference (asked for
+ * 2026-11-28: "when recording it doesn't show the recording label or buttons").
+ *
+ * Anything drawn inside the recorded rectangle is baked into the clip for its
+ * whole length -- the compositor's screencopy has no way to leave a layer out --
+ * so a box that would have to sit inside the take is simply hidden instead. That
+ * is the fullscreen case, and the case of a region with no screen left above or
+ * below it. Stopping and pausing do not need it: SUPER+R and the bar's record
+ * button still toggle, and the bar button pauses on right-click while a take is
+ * running. (See `place()` below.)
  *
  * WHY IT IS NOT CLICK-THROUGH. The box needs two buttons, so its surface takes
  * the pointer -- but the surface is sized to the capsule and nothing else, so
@@ -73,6 +78,12 @@ Scope {
     // over the screens (one surface per monitor), and the box above is a single
     // window on the screen the recording lives on.
     RecordingRegion { held: root.regate }
+
+    // Whether the control box is actually on screen (it is hidden when it cannot
+    // sit outside the captured rect). The layer probe below has to know: it is
+    // re-raising the marker surfaces, and a box that is not drawn can never be
+    // on top of anything -- demanding it would remap the frame every tick.
+    property bool pillDrawn: false
 
     property real lastRemapAt: 0
 
@@ -121,13 +132,17 @@ Scope {
                 // a single one of them buried is the red line gone.
                 const ours = ns => ns === "quickshell:recordingRegion"
                     || ns === "quickshell:recordingPill";
+                // The frame is always drawn; the box only when it fits outside
+                // the take. Requiring a box that is hidden would re-raise the
+                // frame forever.
+                const needPill = root.pillDrawn;
                 let onTop = false;
                 for (const key in data) {
                     const list = data[key]?.levels?.["3"] ?? [];
                     if (list.length === 0)
                         continue;
                     onTop = ours(list[list.length - 1]?.namespace ?? "")
-                        && (list.length < 2 || ours(list[list.length - 2]?.namespace ?? ""));
+                        && (!needPill || (list.length > 1 && ours(list[list.length - 2]?.namespace ?? "")));
                 }
                 if (!onTop)
                     root.remapMarker();
@@ -143,7 +158,25 @@ Scope {
         //
         // `regate` is the one-turn drop that re-raises the box after a popup
         // maps over it -- see RecordingPill.remapMarker.
+        //
         visible: (root.show || win.hideAnim > 0.001) && !root.regate
+
+        // `spot === null` means there is nowhere on this screen outside the
+        // recorded rect to put the box. The answer is an empty capsule, not a
+        // capsule in the middle of the take: a control that would appear in the
+        // video is worse than no floating control.
+        //
+        // It is hidden by PAINTING NOTHING rather than by unmapping the window.
+        // Binding `visible` to `spot` looped: `spot` is computed from the box's
+        // own width, the width comes from the text in it, and the surface
+        // re-lays-out when it maps -- so "visible needs spot needs width needs
+        // visible" was reported as a binding loop on every recording. An empty
+        // input region plus zero opacity is the same result with one-way edges.
+        readonly property bool drawn: win.spot !== null
+        mask: Region { item: win.drawn ? pill : null }
+        onVisibleChanged: root.pillDrawn = win.visible && win.drawn
+        onDrawnChanged: root.pillDrawn = win.visible && win.drawn
+        Component.onCompleted: root.pillDrawn = win.visible && win.drawn
         // The screen the recording is ON, not the first one in the list: a
         // region recorded on a second monitor must not have its box and frame
         // drawn on the primary one.
@@ -190,12 +223,14 @@ Scope {
          * The order is the whole design:
          *   1. above the region, right-aligned to it      (outside the clip)
          *   2. below it, if the top of the screen is in the way  (outside)
-         *   3. inside its top-right corner, under the bar (no room outside)
-         *   4. the old top-right corner, when no region is known at all
+         *   3. nowhere: null, and the box is not drawn
          *
-         * "Not outside of the screen in case the video area is the entire
-         * sceen" is the reason for the clamps on every candidate: the box may be
-         * anywhere near the area, but never off the display.
+         * There is deliberately no "inside the region" candidate any more. The
+         * box used to fall back to the recorded area's top-right corner, which
+         * put "REC 0:12" and two buttons in the middle of the take -- the one
+         * thing a recording control must never do. Each candidate is still
+         * clamped to the screen horizontally, so a region at the very edge of
+         * the display cannot park the box off it.
          */
         function place() {
             const margin = win.edgePad;
@@ -217,10 +252,7 @@ Scope {
                 if (below <= maxY)
                     return { x: clamp(rightAligned, margin, maxX), y: below };
 
-                return {
-                    x: clamp(rx + r.w - win.pillW - margin, margin, maxX),
-                    y: clamp(ry + Appearance.sizes.barHeight + win.gap, margin, maxY)
-                };
+                return null;   // no room outside the take: see `visible` above
             }
 
             // No region known: the corner it has always used, below the bar so
@@ -238,8 +270,8 @@ Scope {
         }
 
         margins {
-            top: Math.round(win.spot.y)
-            left: Math.round(win.spot.x)
+            top: Math.round(win.spot?.y ?? 0)
+            left: Math.round(win.spot?.x ?? 0)
         }
 
         // The surface sizes to its content's IMPLICIT size (an explicit width
@@ -281,7 +313,7 @@ Scope {
                 ColorAnimation { duration: 160 }
             }
 
-            opacity: win.hideAnim
+            opacity: win.drawn ? win.hideAnim : 0
             scale: 0.9 + 0.1 * win.hideAnim
             transformOrigin: Item.TopRight
 

@@ -80,11 +80,49 @@ Singleton {
     // may fork. 60ms is inside a single frame budget's worth of slack and far
     // shorter than anything a person can perceive in the bar's contents.
     property bool clientsDirty: false
+    // ── ...and kept OUT of a desktop switch (2026-11-26) ──────────────────
+    //
+    // The coalescing above bounds how OFTEN the read happens, not WHEN. A
+    // switch emits its own burst (workspace, focusedmon, and usually an
+    // activewindow as the focus lands), so the 60 ms timer fired inside the
+    // switch and the fork+parse landed exactly while the desktop was moving.
+    // Measured with the shell's own profiler (`status perf`) over 20
+    // switches: 66 client reads, 27.5 ms of blocked UI thread each, and event
+    // loop ticks up to 416 ms late -- the compositor's own share of the same
+    // switch is ~10 ms, i.e. this was the lag, not the slide.
+    //
+    // A switch cannot change a single window's RECORD: no window opens,
+    // closes, moves or changes geometry, and the `visible` field nothing in
+    // this shell reads from the JSON is the only field that would move. So a
+    // read arriving within `switchQuietMs` of a switch event is DEFERRED to
+    // just after that window instead of fired: same data, same consumers,
+    // ~90 ms of UI-thread blocking removed from the one moment the user is
+    // looking at the screen. Any read that arrives later is immediate, as
+    // before, so a window opening right after a switch is still prompt.
+    property bool clientsSoftPending: false
+    property real switchAt: 0
+    readonly property int switchQuietMs: 420
+
     function clientsScheduled() {
         if (root.clientsDirty)
             return; // already scheduled; the burst adds nothing
+        if (Date.now() - root.switchAt < root.switchQuietMs) {
+            root.clientsScheduledSoft();
+            return;
+        }
         root.clientsDirty = true;
         clientsDebounce.restart();
+    }
+
+    // The deferred read. One shot, re-armed by each switch event, so a run of
+    // switches costs at most one read after the LAST of them rather than one
+    // each -- and it stands down entirely if an immediate read was scheduled
+    // in the meantime (a real window change outranks it).
+    function clientsScheduledSoft() {
+        if (root.clientsDirty)
+            return;
+        root.clientsSoftPending = true;
+        clientsSoftTimer.restart();
     }
 
     function updateWindowList() {
@@ -116,6 +154,45 @@ Singleton {
         repeat: false
         onTriggered: {
             const t = Date.now();
+            root.clientsDirty = false;
+            root.clientsSoftPending = false;
+            clientsSoftTimer.stop();
+            getClients.running = true;
+            StatusSignal.perfMark("hyprClientsFork", Date.now() - t);
+        }
+    }
+
+    // The switch-deferred read -- see `switchQuietMs`. Restarts on every
+    // switch event, so the last switch of a burst owns it.
+    //
+    // `clientsDirty` is cleared BEFORE the fork, exactly like the debounce
+    // path above -- it means "a read is already scheduled", not "a read is
+    // running". Setting it true here (as this once did) left it true for
+    // good: nothing else in the file ever clears it except the debounce
+    // timer's own handler, and that timer is only armed by
+    // `clientsScheduled()` -- which REFUSES to arm while the flag is set. So
+    // the first deferred read of a session wedged the window list
+    // permanently: `hyprctl clients -j` was never forked again, and every
+    // consumer kept answering from the records of that moment.
+    //
+    // What that looked like, reported as several separate bugs: the bar's
+    // fullscreen test (`fullscreenOnMonitor` in Bar.qml) reads this list, so
+    // after the first desktop switch every app fullscreened from then on
+    // left the bar sitting on top of it -- including the file manager --
+    // while `hyprctl` itself described the window as fs=2. Measured live:
+    // the bar's own diagnostic said `ws=2 fsHere=0` with a fullscreen window
+    // on workspace 2, and it stayed that way through further window events.
+    // The gesture code fixed on 2026-11-26 made switches far more frequent,
+    // which is why a latent flag bug started biting on the first swipe.
+    Timer {
+        id: clientsSoftTimer
+        interval: root.switchQuietMs
+        repeat: false
+        onTriggered: {
+            if (root.clientsDirty)
+                return;     // an immediate read is coming; it covers this
+            const t = Date.now();
+            root.clientsSoftPending = false;
             root.clientsDirty = false;
             getClients.running = true;
             StatusSignal.perfMark("hyprClientsFork", Date.now() - t);
@@ -270,6 +347,24 @@ Singleton {
                 return;
             }
             if (["screencast"].includes(event.name)) return;
+            // ── Gesture frames are NOT state changes (2026-11-26) ──────────
+            //
+            // A four-finger swipe streams the compositor's own progress events
+            // for as long as the fingers are on the pad (swipebegin /
+            // swipeupdate / swipeend), and this handler treated every one as a
+            // window/workspace change: each frame forked `hyprctl monitors`,
+            // `hyprctl workspaces` and `hyprctl activewindow`, and scheduled the
+            // client-list read on top. A KEYBIND switch emits a handful of
+            // events and is unaffected; a swipe emits them continuously for the
+            // whole drag -- which is exactly the difference between "the
+            // desktops swap fine with the keybind" and "the swipe freezes".
+            //
+            // None of those frames changes any state this file carries: the
+            // gesture is in progress, nothing has switched yet. The commit
+            // publishes its own real events, and those still refresh as usual.
+            // Matched by prefix so every version's spelling is covered (a build
+            // that has no swipe events at all is simply never matched).
+            if (String(event.name).indexOf("swipe") !== -1) return;
             // The one event whose follow-through is silent: the float applies
             // and is announced, but the move/resize that pin a covered window
             // to the monitor's full geometry arrive with no event at all (see
@@ -277,6 +372,12 @@ Singleton {
             // re-reads that will actually catch the final geometry.
             if (String(event.name).startsWith("changefloatingmode"))
                 root.recheckSilentGeometry();
+            // A desktop switch opens the quiet window the client read is kept
+            // out of (see `switchQuietMs`). Stamped BEFORE updateAll() below,
+            // which is what schedules that read.
+            if (["workspace", "workspacev2", "activeworkspace", "activeworkspacev2",
+                "focusedmon", "focusedmonv2"].includes(event.name))
+                root.switchAt = Date.now();
             // Unchanged in shape: every event still refreshes everything it
             // always did. The ONLY difference is that the client read inside
             // `updateAll()` is coalesced (see `clientsDirty`), so a burst of

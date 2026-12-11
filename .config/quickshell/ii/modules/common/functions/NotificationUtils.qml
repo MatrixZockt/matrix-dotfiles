@@ -140,14 +140,31 @@ Singleton {
      * @returns { boolean }
      */
     function isIdentityMuted(identities, mutedApps) {
-        const muted = (mutedApps ?? [])
+        return root.containsIdentity(identities, mutedApps);
+    }
+
+    /**
+     * Is any spelling of this sender on the given list?
+     *
+     * The same whole-identity comparison `isIdentityMuted` documents, without
+     * the mute semantics: "Do not disturb, except these apps" needs exactly
+     * this question asked of a different list, and answering it with a
+     * function named "muted" would invite the two being wired together by
+     * accident.
+     *
+     * @param { string[] } identities
+     * @param { string[] } list
+     * @returns { boolean }
+     */
+    function containsIdentity(identities, list) {
+        const wanted = (list ?? [])
             .map((a) => root.normalizeAppIdentity(a))
             .filter((t) => t.length > 0);
-        if (muted.length === 0)
+        if (wanted.length === 0)
             return false;
         for (const raw of (identities ?? [])) {
             const token = root.normalizeAppIdentity(raw);
-            if (token.length > 0 && muted.indexOf(token) >= 0)
+            if (token.length > 0 && wanted.indexOf(token) >= 0)
                 return true;
         }
         return false;
@@ -205,8 +222,8 @@ Singleton {
     }
 
     function processNotificationBody(body, appName) {
-        let processedBody = body
-        
+        let processedBody = String(body ?? "")
+
         // Clean Chromium-based browsers notifications - remove first line
         if (appName) {
             const lowerApp = appName.toLowerCase()
@@ -222,6 +239,60 @@ Singleton {
                 }
             }
         }
+
+        // ── Keep the body inside the card ────────────────────────────────────
+        //
+        // A notification body is arbitrary HTML from whatever sent it -- and a
+        // browser's is a fragment of a real document. Qt lays rich text out at
+        // the widest intrinsic thing it can find, and a single fixed width in
+        // that fragment (an `<img width="1200">`, a `style="width:900px"` on a
+        // marketing email's wrapper div, a `white-space: pre` line) makes the
+        // whole text document that wide. The visible result is text that wraps
+        // at 1200px inside a 420px card: lines run off the panel and are cut by
+        // its edge, and the row's measured height is a fraction of what it
+        // draws, so the card overlaps the one below it.
+        //
+        // So the fragment is reduced to something a card can hold: no document
+        // machinery, no fixed widths or heights, no whitespace rules that
+        // suppress wrapping, and no `<pre>` (which keeps its own line lengths).
+        // Images are then sized by the `<style>` the call sites prepend.
+        processedBody = processedBody
+            .replace(/<(style|script|head|template)[\s\S]*?<\/\1>/gi, "")
+            .replace(/<(link|meta)[^>]*>/gi, "")
+            .replace(/\s(?:width|height)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+            .replace(/white-space\s*:\s*[^;"']+;?/gi, "")
+            .replace(/<pre\b[^>]*>/gi, "<div>")
+            .replace(/<\/pre>/gi, "</div>")
+            // ── Type size is the card's, never the sender's (2026-12-06) ─────
+            //
+            // The width pass above stops a fragment from being 1200px wide;
+            // this stops it from being 40px TALL per line, which is the other
+            // half of the same failure and the one that was actually on
+            // screen: a browser notification carrying `<h2>`/`font-size`
+            // markup drew its body at two or three times the row's font, so
+            // each line was taller than the line box it was given. The result
+            // read as lines drawn on top of each other -- ascenders from the
+            // next line in the previous line's descenders -- and a thumbnail
+            // notification showed it worst.
+            //
+            // A notification body is a PREVIEW. It is read in a 420px card, in
+            // the same type as the row around it; the document itself is one
+            // click away, at full size, with its headings intact. So headings
+            // become plain blocks, `<big>`/`<small>`/`<font>` lose their
+            // meaning, and any inline `font-size`/`font` declaration is
+            // dropped. Colors and emphasis (b/i/a) are kept -- they carry
+            // meaning without changing the geometry of the row.
+            // A heading's LINE BREAK is kept (it is structure, not type size):
+            // mapped to a `<br/>` rather than to `</div>`, because Qt's rich
+            // text engine ran the block after a div straight on to the end of
+            // it -- "It's called Blender OS.It gives your ..." -- while a br
+            // is exactly "the line ends here" in every engine.
+            .replace(/<h[1-6]\b[^>]*>/gi, "")
+            .replace(/<\/h[1-6]>/gi, "<br/>")
+            .replace(/<\/?(?:big|small)\b[^>]*>/gi, "")
+            .replace(/<\/?font\b[^>]*>/gi, "")
+            .replace(/font-size\s*:\s*[^;"']+;?/gi, "")
+            .replace(/font\s*:\s*[^;"']+;?/gi, "")
 
         processedBody = processedBody.replace(/<img/gi, '\n\n<img');
         

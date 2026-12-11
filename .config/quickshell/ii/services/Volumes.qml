@@ -230,8 +230,22 @@ Singleton {
         // `-h boolean:suppress-sound:true`: no drop over the click. A malformed
         // hint makes notify-send fail outright, so a typo here would take the
         // announcement down with it -- which is the one thing this must not do.
-        Quickshell.execDetached(["notify-send", title, body, "-a", "Shell",
-            "-h", "boolean:suppress-sound:true"]);
+        //
+        // `-h boolean:transient:true` for a phone or a camera (the "Phone or
+        // camera" kind), and only for that kind. Requested 2026-12-05: plugging
+        // a phone in is worth a card in the corner and nothing more -- the
+        // notice is a glance at what just happened, not a row to scroll past in
+        // the sidebar an hour later. The notification service already draws a
+        // transient as a popup and refuses to file it (Notifications.qml:
+        // `isTransient`, `stringifyList`, `flatCards`), so this hint is the
+        // whole change: the popup still appears, the bell and the history never
+        // see it. Sticks, SD cards and drives are NOT transient -- a drive that
+        // arrived is something you may want to find again.
+        const args = ["notify-send", title, body, "-a", "Shell",
+            "-h", "boolean:suppress-sound:true"];
+        if (kind === "phone")
+            args.push("-h", "boolean:transient:true");
+        Quickshell.execDetached(args);
         root.playDeviceSound(inserted);
         root.lastEvent = title + " — " + body;
         root.noticed++;
@@ -539,9 +553,11 @@ Singleton {
     //
     // A phone in file-transfer mode has no /dev node, so it is never in the
     // census above and `mount` is never the answer for it. What it needs is a
-    // FUSE mounter -- aft-mtp-mount, which is already installed and needs no
-    // privilege at all: it mounts under XDG_RUNTIME_DIR as this user, which is
-    // exactly what "no admin password" means for a phone.
+    // FUSE mounter -- and there are two of them, one per kind of device:
+    // aft-mtp-mount for a phone, gphotofs for a camera, chosen per device by
+    // scripts/system/mtp-mount.sh. Neither needs a privilege at all: they mount
+    // under XDG_RUNTIME_DIR as this user, which is exactly what "no admin
+    // password" means for a phone or a camera.
     //
     // Driven by the USB half of the udev stream ABOVE, not by the census: the
     // scan is a walk of /sys/bus/usb, and doing it every three seconds forever
@@ -611,20 +627,21 @@ Singleton {
     }
     // One attempt at a fresh session for a mount point.
     //
-    // It is the only thing that can help, and the take-down half is not
-    // optional: an AFT session that was refused storages answers "nothing" for
-    // its whole life, so mounting on top of it changes nothing. `fusermount -u`
-    // normally takes its process with it, and `pkill` is there for when it does
-    // not -- a leftover holder keeps the phone's single MTP interface claimed,
-    // and a mount that cannot claim it comes up as another empty directory
-    // (measured on this machine: libusb_claim_interface() reports device is
-    // busy, and aft-mtp-mount still exits 0).
-    function mtpMountCommand(dir) {
-        const d = root.shq(dir);
-        return `mkdir -p ${d}`
-            + `; fusermount3 -u ${d} >/dev/null 2>&1 || fusermount -u ${d} >/dev/null 2>&1 || umount ${d} >/dev/null 2>&1`
-            + `; pkill -x -f ${root.shq("aft-mtp-mount " + dir)} >/dev/null 2>&1`
-            + `; aft-mtp-mount ${d} >/dev/null 2>&1 || { echo "phone mount failed: ${dir}"; fail=1; }`;
+    // The mounting itself is scripts/system/mtp-mount.sh -- the SAME script the
+    // file manager's own Mount button runs, so a device mounted at plug time and
+    // one mounted by hand cannot disagree. It is a script because the choice of
+    // library is per device and is not a detail: libmtp (aft-mtp-mount) has no
+    // cameras in its device table at all, so a camera used to be answered with
+    // whatever phone was on the cable -- the phone's storages under the camera's
+    // name, unreadable -- and cameras belong to libgphoto2 (gphotofs) instead.
+    // The script picks, names exactly one device, takes down the session that
+    // was there before (a refused AFT session answers "nothing" for its whole
+    // life, and its leftover process keeps the device claimed), and resets a
+    // camera's port when the camera is wedged.
+    readonly property string mtpMountScript: Quickshell.shellPath("scripts/system/mtp-mount.sh")
+    function mtpMountCommand(dir, name) {
+        return ["bash", root.shq(root.mtpMountScript), "mount", root.shq(dir), root.shq(name)].join(" ")
+            + ` || { echo "phone mount failed: ${dir}"; fail=1; }`;
     }
     function autoMountPhones(text) {
         root.mtpScans++;
@@ -684,7 +701,7 @@ Singleton {
             if (act) {
                 repairs[dir] = made + 1;
                 opened[dir] = true;
-                cmds.push(root.mtpMountCommand(dir));
+                cmds.push(root.mtpMountCommand(dir, d.name));
             } else if (made > 0 || ours) {
                 // Still not readable and no longer asking: remembered as tried
                 // so the budget is not renewed by a scan that changes nothing,

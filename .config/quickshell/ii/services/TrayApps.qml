@@ -52,7 +52,23 @@ Singleton {
         // through apps.singleInstance's "thunderbird" by segment (isSingleInstance).
         { cls: "org.mozilla.Thunderbird", name: "Thunderbird", iconName: "org.mozilla.Thunderbird",
           launch: "/usr/bin/thunderbird",
-          bins: ["thunderbird"] }
+          bins: ["thunderbird"] },
+        // Wispr Flow (2026-11-29, asked for: "wisprflow doesnt minimize to
+        // tray when closing"). It is a GTK app with NO StatusNotifier item of
+        // its own, so there is nothing to put in the tray unless the shell
+        // draws it -- which is exactly what this registry is for.
+        //
+        // The window side is local: its close button parks the window in
+        // `special:tray` (a local, uncommitted patch in the app checkout)
+        // instead of destroying it, and shutdown -- which stops the dictation
+        // daemon -- is no longer reached. This entry then does the rest: the
+        // icon exists while the window is parked (liveRegistry), a click runs
+        // show() and the window comes back attached to the current desktop,
+        // and `launch` covers the case where the app is not running at all
+        // (`open` is single-instance and re-presents a hidden window).
+        { cls: "io.github.matrixzockt.WisprFlow", name: "Wispr Flow", iconName: "wisprflow",
+          launch: "/home/matrix/.local/bin/wispr-flow open",
+          bins: ["wispr-flow"] }
     ]
 
     // ── Window state ────────────────────────────────────────────────────────
@@ -618,6 +634,59 @@ Singleton {
         root.grantedAt = gs;
     }
 
+    // ── An unsolicited reveal of the vault ──────────────────────────────────
+    // Returns true when a close was dispatched.
+    //
+    // Read off the MONITOR, not off activeWindow: opening a special workspace
+    // does not move focus into it on this build (measured: vault open,
+    // activeWindow still the window on workspace 6), so a focus-based test
+    // could never see the reveal. And toggled with the bare-name form --
+    // `toggle_special("tray")` is the one that opens and closes THIS vault
+    // (measured: monitor reads `special:tray` and activeWindow becomes the
+    // parked app); the `{ name = "special:tray" }` form targets a different
+    // special workspace entirely and left the vault on screen.
+    //
+    // Called straight from the monitor event as well as from the 150ms tick.
+    // A reveal is a VISIBLE takeover -- every parked app on screen at once,
+    // fullscreen, which is the flash that reads as "the app opened itself and
+    // the mail client too for a split second" -- so it must not wait out the
+    // debounce meant for park/raise bursts. One attempt per 750ms is what
+    // stops the burst itself from alternating open/close: this verdict comes
+    // from a monitor record every handler in the burst reads identically, so
+    // the cooldown keeps one reveal to one dispatch (measured: five dispatches
+    // from one reveal before it).
+    function closeStrayVault() {
+        const monitors = HyprlandData.monitors ?? [];
+        const vaultOpen = monitors.some(m => m && m.specialWorkspace
+            && m.specialWorkspace.name === "special:tray");
+        if (!vaultOpen)
+            return false;
+        // A class counts as "parked" when it has windows and NONE of them is
+        // out on a desktop. The permission is deliberately not consulted: it
+        // says "an app of this class may be on screen", it does not say the
+        // vault may cover the desktop, and reading it as the latter is what
+        // made a reveal STICK -- click the tray icon (permission granted),
+        // close the window again (window parked, permission still inside its
+        // 25s launch shield), and every later reveal was judged legitimate:
+        // the vault stayed up with the app fullscreen in it. A class that has
+        // a window out is skipped, so restoring via show() is untouched.
+        const inside = root.registry.some(e => {
+            const wins = root.windowsOf(e.cls);
+            if (wins.length === 0)
+                return false;
+            const parked = wins.filter(w => w.workspace && w.workspace.name === "special:tray");
+            return parked.length > 0 && parked.length === wins.length;
+        });
+        // The cooldown lets the fresh read land; if the vault is STILL showing
+        // after it, that is a real failure and it retries.
+        if (!inside || Date.now() - root.vaultCloseAt <= 750)
+            return false;
+        root.vaultCloseAt = Date.now();
+        console.log(`[TrayApps] ${new Date().toISOString().slice(11, 23)} vault revealed with no app allowed out -> closing it`);
+        Hyprland.dispatch('hl.dsp.workspace.toggle_special("tray")');
+        return true;
+    }
+
     function enforceTray() {
         // First tick that has real window data: adopt what is already on
         // screen. A config reload (every QML save) or a shell restart wipes
@@ -654,25 +723,7 @@ Singleton {
         // activeWindow becomes the parked app); the `{ name = "special:tray" }
         // form targets a different special workspace entirely and left the
         // vault on screen, which is the bug this replaces.
-        const monitors = HyprlandData.monitors ?? [];
-        const vaultOpen = monitors.some(m => m && m.specialWorkspace
-            && m.specialWorkspace.name === "special:tray");
-        if (vaultOpen) {
-            const inside = root.registry.some(e => root.trayIntent[e.cls] !== true
-                && root.windowsOf(e.cls).some(w => w.workspace && w.workspace.name === "special:tray"));
-            // One attempt per 750ms: a reveal arrives as a burst (monitors,
-            // workspaces, active window all change together), every handler
-            // in that burst re-reads the SAME still-open monitor record and
-            // would dispatch again -- toggles then alternate open/close and
-            // the app flashes. Measured: five dispatches from one reveal.
-            // The cooldown lets the fresh read land; if the vault is STILL
-            // showing after it, that is a real failure and it retries.
-            if (inside && Date.now() - root.vaultCloseAt > 750) {
-                root.vaultCloseAt = Date.now();
-                console.log(`[TrayApps] ${new Date().toISOString().slice(11, 23)} vault revealed with no app allowed out -> closing it`);
-                Hyprland.dispatch('hl.dsp.workspace.toggle_special("tray")');
-            }
-        }
+        root.closeStrayVault();
         const seen = Object.assign({}, root.hadWindows);
         for (const e of root.registry) {
             const cls = e.cls;
@@ -840,9 +891,13 @@ Singleton {
         function onWindowListChanged() { root.requestEnforce(); }
         function onActiveWindowChanged() { root.requestEnforce(); }
         function onActiveWorkspaceChanged() { root.requestEnforce(); }
-        // The vault showing up is a MONITOR fact (see enforceTray): this is
-        // what turns the reveal into a close without waiting for the 1s tick.
-        function onMonitorsChanged() { root.requestEnforce(); }
+        // The vault showing up is a MONITOR fact (see closeStrayVault): this
+        // is what turns the reveal into a close -- immediately, before the
+        // reveal has had time to sit on screen, and as the 1s net behind it.
+        function onMonitorsChanged() {
+            root.closeStrayVault();
+            root.requestEnforce();
+        }
     }
 
     // One run per BURST, not one per event: a reveal, a raise or a move
@@ -1060,11 +1115,43 @@ Singleton {
     // pattern-matches `"cls": true` in config.json's tray.closeToTray, so a
     // default of on here would show the switch enabled while the keybind
     // closed for real. Absent -> off (the map ships empty).
+    //
+    // tray.closeToTrayAll is the one-click version: while it is true EVERY
+    // class counts as opted in, including one started after the switch was
+    // flipped (the map below is written as well, but the flag is what covers
+    // apps that do not have a tray icon yet).
     function closeToTrayEnabled(cls) {
         if (!cls)
             return false;
+        if (Config.options.tray.closeToTrayAll === true)
+            return true;
         const m = Config.options.tray.closeToTray ?? {};
         return m[cls] === true;
+    }
+
+    // State of the master switch itself (BarConfig's "All apps" row), NOT
+    // "are all apps currently enabled": a per-app map can be fully on while
+    // the bulk switch reads off, which is the honest answer.
+    function allCloseToTrayEnabled() {
+        return Config.options.tray.closeToTrayAll === true;
+    }
+
+    // One click for every app: on writes the flag AND fills the map with
+    // everything that can be minimized right now, so the per-app rows below
+    // agree immediately instead of waiting for each app to restart. Off
+    // clears both -- an empty map is the same "nothing opted in" the file
+    // shipped with.
+    function setCloseToTrayAll(on) {
+        const m = Object.assign({}, Config.options.tray.closeToTray ?? {});
+        if (on) {
+            for (const app of root.capableApps())
+                m[app.cls] = true;
+        } else {
+            for (const key of Object.keys(m))
+                delete m[key];
+        }
+        Config.options.tray.closeToTray = m;
+        Config.options.tray.closeToTrayAll = on === true;
     }
 
     // Reassign the whole map: mutating keys of a var property in place does
@@ -1074,6 +1161,14 @@ Singleton {
         if (!cls)
             return;
         const m = Object.assign({}, Config.options.tray.closeToTray ?? {});
+        // With the master switch on, turning ONE app off must leave the rest
+        // on: fold the bulk into the map first, then drop the flag, so the
+        // app that was switched off is the only difference.
+        if (Config.options.tray.closeToTrayAll === true) {
+            for (const app of root.capableApps())
+                m[app.cls] = true;
+            Config.options.tray.closeToTrayAll = false;
+        }
         if (on)
             m[cls] = true;
         else
@@ -1132,7 +1227,14 @@ Singleton {
             return `toggle(${cls}) -> running=${root.isRunning(cls)} hidden=${root.isHidden(cls)}`;
         }
 
-        function show(cls: string): string {
+        // Named showApp rather than show: the root object already declares
+        // show(cls) with the same arity, and the two registrations were
+        // ambiguous -- measured, `qs -c ii ipc call trayapps show <cls>`
+        // answered "the following argument was not expected", i.e. the call
+        // landed on the root signature and the class never arrived. Every
+        // other handler here (toggle, park, allow) is unambiguous by name or
+        // arity, which is why only this one was affected.
+        function showApp(cls: string): string {
             root.show(cls);
             return `show(${cls}) -> hidden=${root.isHidden(cls)}`;
         }

@@ -2869,6 +2869,18 @@ Scope {
         description: "Toggles the desktop overview (SUPER + Tab, SUPER + Z, the bar's empty stretches)"
 
         onPressed: {
+            // ONE TAP, ONE TOGGLE. The bare-SUPER press that raises SUPER for
+            // this chord reaches `superPressEdge` first, and while the grid is
+            // up that edge closes it and marks `superDismissedOnPress` -- so a
+            // flip here would put the grid straight back, and SUPER+Tab/Z
+            // could never shut it (the same double-fire that stopped a second
+            // SUPER tap closing the app search card). When the press already
+            // dismissed it, this chord is the second half of that dismissal
+            // and does nothing.
+            if (GlobalStates.superDismissedOnPress) {
+                GlobalStates.superDismissedOnPress = false;
+                return;
+            }
             GlobalStates.desktopOverviewOpen = !GlobalStates.desktopOverviewOpen;
         }
     }

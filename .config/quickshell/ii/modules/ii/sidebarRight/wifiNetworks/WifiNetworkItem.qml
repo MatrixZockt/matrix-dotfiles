@@ -79,10 +79,16 @@ DialogListItem {
             // The signal glyph is now purely a signal reading -- the state and
             // the lock moved into the meta line, so the icon is free to be the
             // thing it is actually good at: how strong the network is.
+            //
+            // The table lives in Network.wifiIconForStrength(), not here: this
+            // list had its own copy (80/60/40/20 with `>`), the bar had another
+            // (83/67/50/33/17), and the two disagreed at every boundary -- the
+            // same network drew a different glyph in the bar and in this menu,
+            // and exactly 80% was not full here either.
             MaterialSymbol {
                 iconSize: Appearance.font.pixelSize.larger
                 property int strength: root.wifiNetwork?.strength ?? 0
-                text: strength > 80 ? "signal_wifi_4_bar" : strength > 60 ? "network_wifi_3_bar" : strength > 40 ? "network_wifi_2_bar" : strength > 20 ? "network_wifi_1_bar" : "signal_wifi_0_bar"
+                text: Network.wifiIconForStrength(strength)
                 color: root.isConnected
                     ? Appearance.colors.colPrimary
                     : Appearance.colors.colOnSurfaceVariant

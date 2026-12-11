@@ -53,7 +53,9 @@ MouseArea {
     onClicked: {
         if (contentItem.x !== 0)
             return;
-        Notifications.focusSender(root.notification);
+        // The deep-link path first (see services/Notifications.qml); focusing
+        // the app is its fallback.
+        Notifications.openSender(root.notification);
     }
 
     drag {

@@ -370,7 +370,12 @@ MouseArea { // Notification group area
     function openSenderApp() {
         if (!root.notifications || root.notifications.length === 0)
             return;
-        Notifications.focusSender(root.notifications[0]);
+        // `openSender`, NOT `focusSender`: a notification that carries the
+        // sender's own `default` action is the one that can open the message
+        // itself, and that action is the click's whole point (see the note in
+        // services/Notifications.qml). Raising the app is what happens when
+        // there is nothing better to do.
+        Notifications.openSender(root.notifications[0]);
     }
 
     DragManager { // Drag manager
@@ -482,12 +487,18 @@ MouseArea { // Notification group area
         // floating in the middle of the panel, with the copy and delete icons
         // sitting on it and nothing else in the row visible.
         //
-        // `colBackgroundSurfaceContainer` is the popup's card token, which is
-        // transparentized against `backgroundTransparency` (small) rather than
-        // against the user's content transparency -- which is exactly the
-        // difference between "a surface" and "a tint of whatever is behind".
-        // One card, one fill, sidebar and popup.
-        color: Appearance.colors.colBackgroundSurfaceContainer
+        // `Appearance.m3colors.m3surfaceContainerHigh` and NOT
+        // `colSurfaceContainerHigh` (2026-12-06). Both `colBackgroundSurfaceContainer`
+        // and `colSurfaceContainerHigh` are `solveOverlayColor(..., 1 -
+        // transparency)` -- i.e. they carry an alpha -- so neither is a solid
+        // fill, and switching between them changed nothing: at a content
+        // transparency of 0.25 the card was still 25% see-through, and two
+        // stacked notifications showed each other's text through the card in
+        // a dim grey block. A card that is read has to be opaque. This is the
+        // RAW palette token, same hue as the layer above the sidebar's fill
+        // but with no solved alpha, so nothing behind the card can print on
+        // top of the notification.
+        color: Appearance.m3colors.m3surfaceContainerHigh
         radius: Appearance.rounding.normal
         Behavior on anchors.leftMargin {
             enabled: !dragManager.dragging
@@ -897,7 +908,13 @@ MouseArea { // Notification group area
                     // stripped -- a dead band of card with nothing in it.
                     visible: !root.isSignal
                     spacing: root.shownExpanded ? 5 : 3
-                    // clip: true
+                    // A row is allowed to be taller than the height the view
+                    // measured for it -- rich text can report one height and
+                    // draw another. Without this the extra lines were painted
+                    // straight over the next card in the list. The card itself
+                    // still clips at its own edge; this stops a row from ever
+                    // reaching that edge in the first place.
+                    clip: true
                     interactive: false
                     Behavior on spacing {
                         animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(this)

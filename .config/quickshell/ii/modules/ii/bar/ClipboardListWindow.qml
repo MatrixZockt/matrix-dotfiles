@@ -108,15 +108,18 @@ Scope {
     // changes while it is up: a screenshot taken with the popup open still
     // shows its snapshot. Cliphist owns the batch and the generation counter
     // the rows bind to (see decodeImagePreviews there).
-    // Only the rows the card actually shows: the history is capped at
-    // maxEntries on screen, and decoding the whole store (measured: 234 PNGs,
-    // ~23 MB) to display twenty rows is work nobody sees.
-    // The ROWS that are drawn, not the raw history: `entries` is the whole
-    // store (measured: 234 images), while the card shows at most a screenful.
+    // The entries decoded in one batch when the card opens: the top of the
+    // list, i.e. the rows a scrolling user reaches first. Decoding the whole
+    // store (measured: 234 PNGs, ~23 MB) was why the list used to be cut to
+    // twenty; now the rest are decoded a row at a time as they come on screen
+    // (Cliphist.ensureImagePreview), so the batch only has to cover the first
+    // screenful.
     function visibleEntries() {
         const out = [];
-        for (const row of root.listRows)
+        for (const row of root.listRows) {
+            if (out.length >= root.previewBatchSize) break;
             if (row && row.entry) out.push(row.entry);
+        }
         return out;
     }
     onOpenChanged: {
@@ -234,8 +237,15 @@ Scope {
     readonly property color cardSelectionHover: ColorUtils.applyAlpha(Appearance.m3colors.m3surfaceContainerHigh, 0.97)
 
     // ── The rows ───────────────────────────────────────────────────────────
-    // At most this many entries are ever listed; beyond that the list scrolls.
-    readonly property int maxEntries: 20
+    // The whole history is listed. It used to stop at twenty ("beyond that the
+    // list scrolls" was the intent, but the twenty-first entry was never IN the
+    // model, so there was nothing below to scroll to): the header counted all
+    // 100 entries while the list held 20 of them, and the rest were unreachable.
+    // The list virtualizes its rows, so a long history costs nothing to scroll;
+    // the expensive part -- decoding a PNG per image row -- is now requested
+    // per row as it comes on screen instead of in one batch up front (see
+    // visibleEntries and Cliphist.ensureImagePreview).
+    readonly property int previewBatchSize: 24
 
     // Two-step clear-all: the first press arms it, the second one wipes.
     property bool wipeArmed: false
@@ -442,8 +452,7 @@ Scope {
         // you are looking for a thing, not organising.
         if (root.searching) {
             const hits = Cliphist.fuzzyQuery(root.searchText.trim())
-                .filter(entry => root.matchesFilter(entry))
-                .slice(0, root.maxEntries);
+                .filter(entry => root.matchesFilter(entry));
             if (hits.length > 0)
                 rows.push({ kind: "header", label: Translation.tr("Results") });
             for (let i = 0; i < hits.length; i++)
@@ -455,8 +464,7 @@ Scope {
         // something says you want it, whatever kind it is.
         if (root.filter !== "all") {
             const listed = Cliphist.pinnedEntriesWithPinnedFirst()
-                .filter(entry => root.matchesFilter(entry))
-                .slice(0, root.maxEntries);
+                .filter(entry => root.matchesFilter(entry));
             if (listed.length > 0)
                 rows.push({ kind: "header", label: root.filterLabel });
             for (let i = 0; i < listed.length; i++)
@@ -465,7 +473,7 @@ Scope {
         }
         const all = Cliphist.pinnedEntriesWithPinnedFirst();
         const pinned = all.filter(entry => Cliphist.isPinned(entry));
-        const rest = all.filter(entry => !Cliphist.isPinned(entry)).slice(0, root.maxEntries);
+        const rest = all.filter(entry => !Cliphist.isPinned(entry));
         if (pinned.length > 0) {
             rows.push({ kind: "header", label: Translation.tr("Pinned") });
             for (let i = 0; i < pinned.length; i++)
@@ -1549,7 +1557,14 @@ Scope {
         // list used to reshape it under the pointer.
         readonly property bool expanded: entryRoot.entry === root.expandedEntry
 
-        Component.onCompleted: root.rowRefs = root.rowRefs.concat([entryRoot])
+        Component.onCompleted: {
+            root.rowRefs = root.rowRefs.concat([entryRoot]);
+            // A row that has scrolled into view gets its thumbnail now rather
+            // than up front: the list holds the whole history, and a batch
+            // over all of it is a decode of every image ever copied.
+            if (entryRoot.isImage)
+                Cliphist.ensureImagePreview(entryRoot.entry);
+        }
         Component.onDestruction: root.rowRefs = root.rowRefs.filter(r => r !== entryRoot)
 
         readonly property bool pinned: Cliphist.isPinned(entry)

@@ -48,7 +48,22 @@ if pgrep -f '[q]s -c ii' >/dev/null; then
     sleep 0.5
 fi
 
-setsid qs -c ii > /tmp/qs-restart.log 2>&1 < /dev/null &
+# Through shell.sh, NOT `qs -c ii` directly.
+#
+# This line used to be `setsid qs -c ii`, which made this file a THIRD launcher
+# with its own environment: everything shell.sh pins for the shell and every app
+# it launches -- XCURSOR_THEME, PATH with ~/.local/bin, and XDG_DATA_DIRS with
+# the flatpak export dirs -- simply did not apply to a restart from here. The
+# symptom is a desktop that behaves differently depending on which launcher
+# started it, which is how the cursor and the app search have each broken before
+# (see the XCURSOR_THEME note above: it is stated twice for this exact reason).
+#
+# shell.sh is the one place those pins live, and after the pkill above there is
+# no shell for its guard to find, so it starts one. Its stamp-file check ("a
+# shell started in the last 10 s") is the only thing that can make this a no-op,
+# and a restart within 10 s of the last start is a duplicate by definition.
+setsid bash "$HOME/.config/quickshell/ii/scripts/launch/shell.sh" \
+    > /tmp/qs-restart.log 2>&1 < /dev/null &
 sleep 4
 count=$(pgrep -cf '[q]s -c ii')
 new=$(pgrep -f '[q]s -c ii' | head -1)

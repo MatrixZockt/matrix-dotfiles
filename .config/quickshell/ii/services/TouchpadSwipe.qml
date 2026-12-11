@@ -63,6 +63,16 @@ Singleton {
     /// whole screen as the "that direction does not work" feedback. This is
     /// the data that detection reads.
     property real htotal: 0
+    /// Absolute lateral travel of this gesture (sum of |dx|, pad widths).
+    ///
+    /// `htotal` is SIGNED, and a soft swipe that wanders out and back lands it
+    /// near zero -- which is how such a swipe kept being finished as a tap and
+    /// ran showDesktop() in the middle of a sideways push. This one only ever
+    /// grows, so it is the honest answer to "did this gesture go sideways?".
+    /// The tracker refuses to call it a tap at all past the same ratio; this
+    /// copy is for the shell's guard, which must also ignore a tap that
+    /// arrives as the tail of such a gesture.
+    property real hmoved: 0
     /// Where the fingers are ON THE PAD, 0..1, top-left origin. A touchpad is
     /// an absolute device, so this is how a gesture says WHERE it happened --
     /// which is the whole basis of the bar's two-finger brightness/volume
@@ -82,6 +92,26 @@ Singleton {
     /// about 0.017 on this pad), so the dismiss drag cannot start flashing
     /// the pill by leaning slightly sideways.
     readonly property real horizontalSwipeRatio: 0.05
+    /// Lateral travel that means "the user is swiping the desktops sideways",
+    /// as opposed to a hand drifting while it taps. Deliberately far below
+    /// `horizontalSwipeRatio`: that one decides whether a swipe was DELIVERED
+    /// (and far below it is still a real push of the hand), this one only
+    /// decides whether a four-finger tap that arrives now should be believed.
+    ///
+    /// The same 0.01 the tracker uses to refuse calling a sideways gesture a
+    /// tap (TAP_MAX_H_TRAVEL there), so the two halves of the guard agree
+    /// about what "went somewhere sideways" means.
+    readonly property real horizontalTapGuardRatio: 0.01
+    /// When the current/last gesture last carried real sideways travel, or 0.
+    ///
+    /// Stamped from the live `update` frames rather than from a phase, and
+    /// that is the fix for the stray tap: a soft swipe whose fingers lift out
+    /// of order finishes as a `tap` (or as a fresh, tiny gesture right after
+    /// one), so no `end` is published and nothing else in the shell knows a
+    /// swipe just happened -- which is how a four-finger tap fired in the
+    /// middle of a sideways push and jumped to an empty desktop. The shell's
+    /// tap guard reads this clock (see swipeTailAgeMs).
+    property double lastHorizontalAt: 0
     /// Last line the tracker wrote to stderr, kept for diagnostics.
     property string note: ""
     /// True once the tracker has failed too many times in a row to keep
@@ -383,6 +413,7 @@ Singleton {
             root.total = report.total ?? 0;
             root.delta = 0;
             root.htotal = report.htotal ?? 0;
+            root.hmoved = report.hmoved ?? 0;
             root.xpos = report.x ?? -1;
             root.ypos = report.y ?? -1;
             // The dismiss drag belongs to the FOUR-finger gesture alone. The
@@ -406,6 +437,13 @@ Singleton {
             // signals fire and every listener stays untouched.
             root.active = false;
             root.dragSession = false;
+            // The tap's OWN travel goes out with it, and the shell's guard
+            // reads it: a tap whose gesture carried sideways travel is a
+            // swipe's tail, whatever the tracker called it. (Left to the old
+            // value, this would report the last frame of whatever gesture
+            // came before.)
+            root.htotal = report.htotal ?? root.htotal;
+            root.hmoved = report.hmoved ?? root.hmoved;
             root.tapTriggered(report.start ?? 0);
             break;
         case "update":
@@ -413,8 +451,22 @@ Singleton {
             root.delta = report.dy ?? 0;
             root.total = report.total ?? root.total;
             root.htotal = report.htotal ?? root.htotal;
+            root.hmoved = report.hmoved ?? root.hmoved;
             if (report.x !== undefined) root.xpos = report.x;
             if (report.y !== undefined) root.ypos = report.y;
+            // Every frame that carries real sideways travel arms the shell's
+            // tap guard, so "swiping left and right" and "a four-finger tap"
+            // cannot be the same moment even if the gesture is finished as a
+            // tap later on.
+            //
+            // On the ABSOLUTE path, not the signed sum: a soft swipe wanders
+            // out and back and its signed total stays small while the hand
+            // genuinely pushed sideways. Measured on this machine: a 1.4%
+            // sideways push that curved back netted under 1% signed and slipped
+            // through the old check, so the guard never armed and the tail tap
+            // jumped the desktop.
+            if (root.hmoved >= root.horizontalTapGuardRatio)
+                root.lastHorizontalAt = Date.now();
             root.moved(report.dy ?? 0, root.xpos, root.ypos,
                 report.fingers ?? root.fingers, report.start ?? root.fingers);
             if (root.dragSession) {

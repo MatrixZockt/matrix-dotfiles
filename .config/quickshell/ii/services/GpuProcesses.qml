@@ -4,6 +4,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.modules.common
 
 /**
  * GpuProcesses — WHICH program is using the graphics card, not just how busy
@@ -17,25 +18,38 @@ import Quickshell.Io
  *
  * WHERE THE NUMBERS COME FROM
  * ---------------------------
- * `nvidia-smi pmon -c 1` is the only interface that attributes work to a PID
- * for GRAPHICS clients. `--query-compute-apps` lists compute only, which on a
- * desktop session is usually nothing at all; the plain `nvidia-smi` process
- * table gives memory per PID but no utilisation. pmon gives both kinds, one
- * line per client, with `sm` (shader cores busy, a percentage of the sample
- * window) and `mem` (memory-controller busy).
+ * Two sources, because no single one covers a laptop with two graphics chips:
  *
- * What it does NOT give is memory in bytes; that lives in the process table.
- * The column therefore shows utilisation, which is the number that answers
- * "what is working", and the memory figure stays where it already was — in the
- * card-wide readout (SystemNow's VRAM row).
+ *   1. **DRM fdinfo, per process** (`scripts/system/gpu_processes.py`). Every
+ *      process holding a graphics device open has cumulative per-engine
+ *      nanosecond counters in `/proc/<pid>/fdinfo/<fd>`:
+ *
+ *          drm-engine-render:   1234567890 ns
+ *          drm-engine-copy:            0 ns
+ *
+ *      Two reads against the wall clock give the share of the card that
+ *      process used in between — the same rate arithmetic the process table
+ *      already does for CPU. Works for Intel (i915/xe) and amdgpu, and it is
+ *      the kernel's own accounting rather than an estimate.
+ *
+ *   2. **`nvidia-smi pmon -c 1`**, the only NVIDIA interface that names a PID
+ *      for GRAPHICS clients, for work that runs on the dGPU. It is consulted
+ *      only while it is answering with numbers: this driver prints `-` for
+ *      `sm` on every client, and parsing that as "0" is exactly how the whole
+ *      column read 0% for every app while the compositor was plainly drawing.
+ *      The helper asks once per boot and stops asking if the answer is `-`
+ *      everywhere, because each spawn wakes a card that had gone to sleep.
+ *
+ * Neither gives memory in bytes for a process; that stays where it was, in the
+ * card-wide readout (SystemNow's VRAM row). This column is utilisation — the
+ * number that answers "what is working".
  *
  * COST, AND WHY IT IS GATED
  * -------------------------
- * Each sample is one process spawn, and nvidia-smi OPENS the device — a card
- * that has managed to reach its low-power state is woken by the read. So this
- * runs only while the task manager's table is actually on screen (`setActive`,
- * the same owner convention ProcessList and HardwareStats use), at 2 s, which
- * is the process table's own cadence. Closed task manager, no spawns, no wakes.
+ * One short python spawn per sample (no nvidia-smi on a driver that does not
+ * answer), gated by `setActive` — the same owner convention ProcessList and
+ * HardwareStats use — at 2 s, the process table's own cadence. Closed task
+ * manager, no spawns; an idle boot is never woken by this file.
  */
 Singleton {
     id: root
@@ -62,9 +76,11 @@ Singleton {
     }
 
     // ── State ────────────────────────────────────────────────────────────
-    // True once a sample actually named at least one client. A machine with no
-    // NVIDIA card (or no driver) reads false, and the column shows "—" rather
-    // than a wall of zeroes that would look like measured idleness.
+    // True when the machine publishes per-process GPU counters at all. A
+    // desktop that does (Intel, amdgpu, or a driver that answers pmon) reads
+    // true even while everything is idle — that is a measurement of zero. Only
+    // a machine with nothing to read shows "—", rather than a wall of zeroes
+    // that would look like measured idleness — the bug this replaced.
     property bool available: false
     // pid -> { sm, mem }, replaced wholesale per sample.
     property var perPid: ({})
@@ -93,34 +109,33 @@ Singleton {
     }
 
     function parse(text): void {
+        let data = null;
+        try {
+            data = JSON.parse(String(text ?? ""));
+        } catch (error) {
+            // A partial read is not a measurement: keep the last table rather
+            // than blanking the column to zeroes.
+            return;
+        }
+        if (!data || typeof data.pids !== "object" || data.pids === null)
+            return;
         const next = {};
-        let named = false;
-        const lines = String(text ?? "").split("\n");
-        for (const line of lines) {
-            const trimmed = line.trim();
-            // "# gpu pid type sm mem enc dec jpg ofa command" is a header, and
-            // pmon prints two of them.
-            if (trimmed.length === 0 || trimmed.charAt(0) === "#")
+        const table = data.pids;
+        for (const pid in table) {
+            const entry = table[pid];
+            if (!entry)
                 continue;
-            const f = trimmed.split(/\s+/);
-            // gpu, pid, type, sm, mem at minimum before the command name.
-            if (f.length < 5)
-                continue;
-            const pid = Number(f[1]);
-            if (!Number.isFinite(pid) || pid <= 0)
-                continue;
-            // "-" is pmon's "this client had no activity in the window", which
-            // is a real zero, not an unknown: the client is open and idle.
-            const sm = f[3] === "-" ? 0 : Number(f[3]);
-            const mem = f[4] === "-" ? 0 : Number(f[4]);
+            const pct = Number(entry.pct);
             next[pid] = {
-                sm: Number.isFinite(sm) ? sm : 0,
-                mem: Number.isFinite(mem) ? mem : 0
+                sm: Number.isFinite(pct) ? pct : 0,
+                mem: Number(entry.mem ?? 0) || 0
             };
-            named = true;
         }
         root.perPid = next;
-        root.available = named;
+        // Driven by the machine, not by the sample: a desktop that publishes
+        // engine counters but happens to be idle is "0%", which is a reading.
+        // Only a machine that publishes none at all gets the "—" column.
+        root.available = data.available === true;
         root.revision++;
     }
 
@@ -132,7 +147,7 @@ Singleton {
 
     Process {
         id: pollProc
-        command: ["sh", "-c", "nvidia-smi pmon -c 1 2>/dev/null"]
+        command: ["python3", `${Directories.scriptPath}/system/gpu_processes.py`]
         stdout: StdioCollector {
             onStreamFinished: root.parse(this.text)
         }

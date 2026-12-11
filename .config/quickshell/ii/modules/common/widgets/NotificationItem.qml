@@ -345,6 +345,8 @@ Item { // Notification item area
                     elide: Text.ElideRight
                     wrapMode: Text.Wrap // Needed for proper eliding????
                     maximumLineCount: 1
+                    Layout.minimumWidth: 0
+                    clip: true
                     textFormat: Text.StyledText
                     text: {
                         return NotificationUtils.processNotificationBody(notificationObject.body, notificationObject.appName || notificationObject.summary).replace(/\n/g, "<br/>")
@@ -549,10 +551,11 @@ Item { // Notification item area
 
                         // Hover backdrop, and the hover box.
                         //
-                        // 26x26, exactly as it always was, and this square is
-                        // also the pointer target -- the one you have to hit.
-                        // Growing it to 38 was wrong; see the note on
-                        // `actionSize`.
+                        // 26x26, exactly as it always was. Growing the PLATE to
+                        // 38 was wrong; see the note on `actionSize`. The
+                        // pointer target is still `actionHitSize` (26 + 4 a
+                        // side), but the target is now one area that both
+                        // hovers and presses -- see below.
                         //
                         // The colour is a translucent `colPrimary` wash rather
                         // than a layer token, and that is the whole trick:
@@ -569,7 +572,7 @@ Item { // Notification item area
                             anchors.fill: parent
                             radius: Appearance.rounding.small
                             color: Appearance.colors.colPrimary
-                            opacity: deleteHover.containsMouse ? 0.14 : 0
+                            opacity: deleteHit.containsMouse ? 0.14 : 0
 
                             Behavior on opacity {
                                 NumberAnimation {
@@ -583,52 +586,53 @@ Item { // Notification item area
                             anchors.centerIn: parent
                             text: "close"
                             iconSize: root.actionIconSize
-                            color: deleteHover.containsMouse
+                            color: deleteHit.containsMouse
                                 ? Appearance.colors.colPrimary
                                 : Appearance.m3colors.m3outline
                         }
 
-                        // The hover SOURCE, and the tap.
+                        // ONE area doing both jobs: the hover source and the
+                        // press.
                         //
-                        // `anchors.fill: parent` -- the SAME square as the
-                        // plate above, so `containsMouse` is true exactly
-                        // where the plate lights and nowhere else. That
-                        // coincidence is the whole point, and it is why this
-                        // must never be sized independently of the plate: a
-                        // target larger than its plate gives you a ring around
-                        // the button that lights nothing and dismisses
-                        // nothing, and a target smaller than it gives you a
-                        // plate you cannot click the middle of.
+                        // It used to be two, over one button. A zero-button
+                        // MouseArea reported the hover and was 34x34 (centred
+                        // on the 26px slot); the TapHandler that actually
+                        // dismissed covered only the slot. Two rectangles for
+                        // one control, and the 8px between them is the bug:
+                        // in that ring the plate lights, because hover is the
+                        // bigger box, while the press falls through to the
+                        // card underneath -- which expands instead of
+                        // dismissing. So the × glows, the click does
+                        // something else, and the strip that behaves that way
+                        // is 4px on every side of a 26px target: most of the
+                        // way in. That is the "it only responds once I hover
+                        // a few more times": those attempts are the ones that
+                        // happen to land inside the smaller box.
                         //
-                        // The glyph is 15 inside a 26 box, so the trigger is
-                        // the box. You never have to hit the × itself.
-                        //
-                        // A zero-button MouseArea, declared FIRST so it reports
-                        // hover without taking the tap from the handler that
-                        // performs it. Not the TapHandler, which has no
-                        // `hovered` anywhere in its Qt 6 chain (such a read is
-                        // silently `undefined`), and not a HoverHandler, which
-                        // was tried here and reported `hovered` stuck TRUE on
-                        // every row at once. A MouseArea is what this card's
-                        // own hover uses (see NotificationGroup's
-                        // `root.containsMouse`), so the two agree by
-                        // construction.
+                        // Accepting the button is the other half, and it is
+                        // not decoration. Declining it (`acceptedButtons:
+                        // Qt.NoButton`) let anything below take the grab
+                        // while this area stayed lit -- the row's DragManager
+                        // or the group's click-to-expand. One MouseArea that
+                        // takes the press makes "what glows is what is
+                        // pressed" true by construction rather than by two
+                        // geometries happening to agree.
                         MouseArea {
-                            id: deleteHover
+                            id: deleteHit
                             // Centred on the plate and 4px larger on every
                             // side -- `anchors.fill` would clamp it back to
-                            // the plate and put us where we started.
+                            // the plate, and that bleed is what makes a 15px
+                            // glyph comfortable to hit. Past the card's own
+                            // edge the ancestor clip trims it, so the target
+                            // is only ever smaller at the panel boundary and
+                            // never misleading in the middle of a row.
                             anchors.centerIn: parent
                             width: root.actionHitSize
                             height: root.actionHitSize
                             hoverEnabled: true
-                            acceptedButtons: Qt.NoButton
-                            propagateComposedEvents: true
-                        }
-
-                        TapHandler {
-                            id: deleteMouse
-                            onTapped: root.destroyWithAnimation()
+                            acceptedButtons: Qt.LeftButton
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.destroyWithAnimation()
                         }
                     }
                 }
@@ -686,6 +690,15 @@ Item { // Notification item area
                         animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(this)
                     }
                     Layout.fillWidth: true
+                    // A rich-text body's implicit width is the width of its
+                    // widest line or image, and a layout takes that as its
+                    // MINIMUM width unless told otherwise -- which is how one
+                    // wide notification pushed the whole card past the panel
+                    // instead of wrapping inside it. Zero minimum + clip keeps
+                    // the body inside the column it was given, whatever the
+                    // sender's markup asks for.
+                    Layout.minimumWidth: 0
+                    clip: true
                     font.pixelSize: root.fontSize
                     color: Appearance.colors.colSubtext
                     wrapMode: Text.Wrap

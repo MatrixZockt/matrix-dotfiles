@@ -95,6 +95,12 @@ Item {
     readonly property string homeDir: Quickshell.env("HOME") ?? "/"
     readonly property string userName: Quickshell.env("USER") ?? "user"
     readonly property int userUid: 1000
+    // Where `gio trash` puts things -- the same directory Delete moves a file
+    // to (see trashItems), so the sidebar's Recycle bin is the truth and not a
+    // second, look-alike folder. It does not exist until something is trashed,
+    // which is why bring-up creates it.
+    readonly property string trashDir: (Quickshell.env("XDG_DATA_HOME")
+        || (Quickshell.env("HOME") + "/.local/share")) + "/Trash/files"
 
     // ── View state ──────────────────────────────────────────────────────
     property bool showHidden: false
@@ -887,6 +893,45 @@ Item {
         }
         onExited: (code, status) => root.handleShellDone(shellProc.mode, shellProc.payload, code)
     }
+    // ── The two steps a paste walks THROUGH before any byte moves ────────
+    //
+    // Reading the desktop clipboard, and asking which names already exist,
+    // are both ON the paste's critical path: if either answer never arrives
+    // the paste simply does not happen -- no dialog, no error, no line in the
+    // status bar, which is exactly the "Ctrl+V does nothing" report.
+    //
+    // They used to run on `shellProc`, the window's ONE shared command slot,
+    // and that slot is restarted by the next sh() call. A folder re-listing, a
+    // preview probe or a refresh that landed in that window (very likely right
+    // after a paste, which is when the pane re-reads itself) replaced the
+    // question while it was starting, so onExited answered for the WRONG mode:
+    // the conflict check never reported, `pendingTransfer` stayed set, and the
+    // clipboard adoption never came back. A live paste with a folder refresh
+    // racing it is a coin toss, and a coin toss is what "copy/paste works
+    // sometimes" is made of.
+    //
+    // So each of the two gets a process of its own, like the transfer and the
+    // clipboard publisher already have. A paste cannot be replaced by anything
+    // the window happens to be doing.
+    Process {
+        id: pasteAdoptProc
+        property string output: ""
+        property string dest: ""
+        command: []
+        stdout: StdioCollector {
+            onStreamFinished: pasteAdoptProc.output = String(this.text ?? "")
+        }
+        onExited: (code, status) => root.handleAdoptedClipboard(pasteAdoptProc.output, pasteAdoptProc.dest)
+    }
+    Process {
+        id: conflictProc
+        property string output: ""
+        command: []
+        stdout: StdioCollector {
+            onStreamFinished: conflictProc.output = String(this.text ?? "")
+        }
+        onExited: (code, status) => root.handleConflictCheck(conflictProc.output)
+    }
     // The transfer's own process. Same shape as shellProc, one deliberate
     // difference: its stdout is read LINE BY LINE as it arrives (SplitParser)
     // rather than collected at exit (StdioCollector), because the whole point
@@ -1097,18 +1142,8 @@ Item {
         // Asked of the helper so the answer and the transfer read the same
         // filesystem: a name that appears between the question and the copy is
         // still handled by the policy the person chose.
-        if (mode === "conflict-check") {
-            const found = root.parseConflicts(shellProc.output);
-            const p = root.pendingTransfer;
-            if (found.length === 0) {
-                root.pendingTransfer = null;
-                if (p) root.runTransfer(p.sources, p.dest, p.move, p.cleanup, "keep");
-                return;
-            }
-            root.conflictEntries = found;
-            root.conflictAsking = true;
-            return;
-        }
+        // "conflict-check" is NOT here: see handleConflictCheck below, and
+        // conflictProc -- the answer to it must not share this slot.
         // The save prompt's "does this name exist" check. `exists` opens the
         // replace prompt; `free` answers the dialog the way it always did.
         if (mode === "save-check") {
@@ -1151,7 +1186,12 @@ Item {
             const body = String(shellProc.output ?? "");
             root.previewText = body;
             const e = root.previewEntry;
-            if (e && e.size > 4000)
+            if (e && e.size === 0)
+                // A new, empty file is a real preview of nothing, not a read
+                // still in flight: without this the pane said "Reading…" about a
+                // file whose answer was already known.
+                root.previewNote = Translation.tr("Empty file");
+            else if (e && e.size > 4000)
                 root.previewNote = Translation.tr("first 4 KB of") + " " + root.fmtSize(e.size, false);
             return;
         }
@@ -1287,6 +1327,19 @@ Item {
                 return;
             }
             root.openAnnounced = root.baseName(payload);
+            // A 0-byte file is opened by the app the NAME resolves to, not by
+            // `gio open`: gio sniffs the bytes, and zero bytes sniff as
+            // `application/x-zerosize`, which has no handler -- so a file just
+            // created here answered "Failed to find default application for
+            // content type 'application/x-zerosize'" and nothing opened. The
+            // helper resolves the type by name (the way every desktop does
+            // first) and launches that app itself.
+            if (checked?.empty === true) {
+                root.sh(root.announcePrefix(root.openAnnounced)
+                    + "python3 " + root.shq(Quickshell.shellPath("scripts/system/open-with.py"))
+                    + " run " + root.shq(payload) + " " + root.shq(handler), "open", payload);
+                return;
+            }
             root.sh(root.announcePrefix(root.openAnnounced) + "gio open " + root.shq(payload), "open", payload);
             return;
         }
@@ -1382,18 +1435,27 @@ Item {
             }
             if (answer === "dir") {
                 root.navigateTo(target);
+                root.syncIfRemote();
                 return;
             }
             root.navigateTo(root.dirName(target));
             root.pendingSelectName = root.baseName(target);
             pendingSelectTimer.attempts = 0;
             pendingSelectTimer.restart();
+            root.syncIfRemote();
             return;
         }
         if (mode === "mount") {
             root.mountingPath = "";
             if (code !== 0) {
                 root.statusNote = "";
+                // A transfer that asked for this mount is dropped, not left
+                // waiting: the folder it named is the MOUNT POINT, and with
+                // nothing mounted there it is the empty directory underneath --
+                // writing into that puts the files where they disappear the
+                // moment the drive really is mounted.
+                if (root.afterMount && root.afterMount.device === String(payload ?? ""))
+                    root.afterMount = null;
                 const why = root.firstLine(shellProc.output) || root.volumeLabelOf(payload);
                 // Kept on the row as well as pushed as a notification: the
                 // notification is a card that leaves, and the reason a drive did
@@ -1483,23 +1545,7 @@ Item {
         // path. Kept as its own mode rather than folded into "paste" because
         // this one CONTINUES a paste (a second sh() from inside onExited is
         // legal -- the process has already exited) while "paste" ENDS one.
-        if (mode === "paste-adopt") {
-            const dest = String(root.pendingPasteDest ?? "");
-            root.pendingPasteDest = "";
-            const list = root.parseAdoptedClipboard(String(shellProc.output ?? ""));
-            if (list.length === 0) {
-                // Nothing on the desktop clipboard either. It used to clear the
-                // "Pasting…" note and stop, which is a keypress that leaves no
-                // trace anywhere -- the second half of "Ctrl+V does nothing".
-                // One line, and the same card a failed paste would raise.
-                root.statusNote = Translation.tr("Nothing to paste");
-                root.ipcSignalToast(Translation.tr("Nothing to paste"), "content_paste_off");
-                return;
-            }
-            root.clipboard = list;
-            root.pasteInto(dest.length > 0 ? dest : root.currentFolderPath());
-            return;
-        }
+        // "paste-adopt" is NOT here either: see handleAdoptedClipboard below.
         // Zip and unzip. The same shape as the mutations below -- clear the
         // note, explain a failure, re-read the folder -- plus the row that was
         // MADE is selected: the archive you just asked for is the thing you are
@@ -1521,6 +1567,56 @@ Item {
             root.refresh();
             return;
         }
+        // ── Rewind ────────────────────────────────────────────────────────
+        // Its own mode rather than a case in the mutation block below: an undo
+        // ends by putting a row BACK, so it navigates and selects instead of
+        // only re-reading, and it drops the stack entry only once the
+        // filesystem agreed.
+        if (mode === "rewind") {
+            const job = root.rewindJob;
+            root.rewindJob = null;
+            root.rewinding = false;
+            const out = String(shellProc.output ?? "");
+            const lines = out.split("\n");
+            const restored = lines.filter(l => l.indexOf("RESTORED ") === 0)
+                .map(l => l.slice("RESTORED ".length));
+            const taken = lines.some(l => l.indexOf("TAKEN") === 0);
+            const moved = lines.indexOf("MOVED") !== -1;
+            const ok = (job?.kind === "rename") ? (code === 0 && moved) : restored.length > 0;
+            if (!job || !ok) {
+                root.refresh();
+                root.notify(Translation.tr("Could not rewind"),
+                    taken ? Translation.tr("Something else is using that name now.")
+                          : (root.firstLine(out) || Translation.tr("It is not in the trash any more.")),
+                    true);
+                return;
+            }
+            // Only the entry that was undone. A delete that landed while this
+            // was running is a NEW entry on top, and dropping it would lose it.
+            const left = (job.paths ?? []).filter(p => restored.indexOf(p) === -1);
+            const at = root.rewindStack.indexOf(job);
+            if (job.kind === "trash" && left.length > 0) {
+                const next = root.rewindStack.slice();
+                if (at !== -1) next[at] = { kind: "trash", paths: left };
+                root.rewindStack = next;
+            } else if (at !== -1) {
+                root.popRewind();
+            }
+            const target = (job.kind === "rename") ? job.from : restored[0];
+            const dir = root.dirName(target);
+            if (root.currentFolderPath() !== dir) root.navigateTo(dir);
+            else root.refresh();
+            // AFTER the re-read, not before: refresh() and navigateTo both
+            // clear the status line, so a note set first is a note nobody sees.
+            root.statusNote = Translation.tr("Rewound") + " · " + root.baseName(target);
+            // Land on what came back: the point of the whole gesture is the
+            // file you just recovered, and hunting for it in a long listing is
+            // the tax it exists to remove.
+            root.pendingSelectName = root.baseName(target);
+            pendingSelectTimer.attempts = 0;
+            pendingSelectTimer.restart();
+            return;
+        }
         // Mutations land here: the listing has to be re-read, and a selection
         // that pointed at a name that just moved is dropped rather than left
         // pointing at nothing.
@@ -1534,8 +1630,21 @@ Item {
             // -- and a permanent delete nobody mentioned is the one surprise
             // this window must never spring.
             if (mode === "trash") {
-                const gone = String(shellProc.output ?? "").split("\n")
-                    .filter(line => line.indexOf("DELETE ") === 0);
+                const out = String(shellProc.output ?? "").split("\n");
+                const gone = out.filter(line => line.indexOf("DELETE ") === 0);
+                // What can be taken back, and what cannot: the helper already
+                // answers per path, and these two lists are that answer kept
+                // as the rewind entry.
+                const trashed = out.filter(line => line.indexOf("TRASH ") === 0)
+                    .map(line => line.slice("TRASH ".length));
+                if (trashed.length > 0) {
+                    root.pushRewind({ kind: "trash", paths: trashed });
+                } else if (gone.length > 0) {
+                    // Nothing on this drive had a trash to go to. Rewind still
+                    // remembers the delete, so pressing it says WHY the file
+                    // will not come back instead of pretending nothing happened.
+                    root.pushRewind({ kind: "gone", paths: gone.map(l => l.slice("DELETE ".length)) });
+                }
                 if (gone.length > 0) {
                     root.notify(Translation.tr("Deleted for good"),
                         (gone.length === 1
@@ -1546,6 +1655,14 @@ Item {
                     root.statusNote = Translation.tr("Deleted") + " " + gone.length;
                 }
             }
+            if (mode === "rename" && code === 0 && root.pendingRenameTo.length > 0)
+                root.pushRewind({ kind: "rename", from: String(payload ?? ""), to: root.pendingRenameTo });
+            // A permanent delete (rm, and only ever behind the dialog that asks
+            // for it) leaves nothing to pull back. Recorded all the same, so
+            // Rewind can name the reason rather than look empty.
+            if (mode === "delete" && code === 0 && String(payload ?? "").length > 0)
+                root.pushRewind({ kind: "gone", paths: String(payload).split("\n") });
+            root.pendingRenameTo = "";
             root.refresh();
         }
     }
@@ -1553,6 +1670,17 @@ Item {
     // selected -- the create is named in the dialog before it exists, so there
     // is no second rename step waiting for it here.
     property string pendingSelectName: ""
+    // The folder that is selected only because it is the one just walked OUT
+    // of (navigateTo's reveal). It is a marker, not a choice: a paste must not
+    // read it as "put it in here".
+    //
+    // Without this, the ordinary flow -- cut a file inside a subfolder, go up
+    // to the folder it belongs in, paste -- answered "Already in this folder"
+    // about the SUBFOLDER (which the walk out had just selected), so the file
+    // went nowhere. Selection is a destination only when a PERSON pointed at
+    // it, which is what revealSelecting tells the two apart.
+    property string revealedFolderPath: ""
+    property bool revealSelecting: false
     Timer {
         id: pendingSelectTimer
         interval: 160
@@ -1562,7 +1690,9 @@ Item {
             if (root.pendingSelectName.length === 0) { stop(); return; }
             const i = root.indexOfPath(root.currentFolderPath() + "/" + root.pendingSelectName);
             if (i >= 0) {
+                root.revealSelecting = true;
                 root.selectIndex(i, false, false);
+                root.revealSelecting = false;
                 root.scrollToIndex(i);
                 root.pendingSelectName = "";
                 stop();
@@ -1609,10 +1739,33 @@ Item {
     // Local folders keep the model: it is faster there and it watches for
     // changes, which `find` does not.
     //
-    // The same guard covers MTP phones (fuse.aft-mtp-mount) and anything else
-    // on fuse/nfs/cifs, which have the same failure mode for the same reason.
+    // The same guard covers MTP devices (fuse.aft-mtp-mount for a phone,
+    // fuse.gphotofs for a camera) and anything else on fuse/nfs/cifs, which have
+    // the same failure mode for the same reason.
     property bool remoteListing: false
     property bool remoteLoading: false
+    // ── Nothing is read until someone asks ──────────────────────────────
+    //
+    // A network folder is drawn from its CACHE and the mount is not touched on
+    // arrival (see beginListing). `remoteNotLoaded` is the honest third answer
+    // between "here are the files" and "this folder is empty": nothing has
+    // been read from here yet, so the cache has no opinion. It is what the
+    // empty pane and the status bar say out loud, and what Sync answers.
+    property bool remoteNotLoaded: false
+    // Whether opening a network folder reads it, or shows the cache and waits
+    // for Sync. Persisted (Persistent.states.fileManagerAutoSyncNetwork) so a
+    // person sets it once; the View menu row is the switch.
+    readonly property bool autoSyncNetwork: Persistent.states.fileManagerAutoSyncNetwork === true
+    function setAutoSyncNetwork(on) {
+        const want = on === true;
+        if (Persistent.states)
+            Persistent.states.fileManagerAutoSyncNetwork = want;
+        // Turning it on while standing in a network folder does what it says
+        // NOW, rather than on the next folder opened -- otherwise the switch
+        // looks like it did nothing to the folder it was flipped in.
+        if (want && root.remoteListing)
+            root.syncRemote();
+    }
     property var remoteEntries: []
     // Bumped by every network read. A cancelled process can still report its
     // exit (and a 20s timeout can still fire) after a newer read owns the view;
@@ -1774,7 +1927,13 @@ Item {
 
     // Start reading `dest`. The ONE door navigation goes through, so a network
     // path can never reach folderModel.folder.
-    function beginListing(dest) {
+    //
+    // `forceRead` is the difference between WALKING INTO a network folder and
+    // pressing Sync on it. Walking in shows what the cache already has and
+    // returns without a single round trip -- which is the whole point: a Drive
+    // folder must open as fast as a local one. Sync (refresh, the toolbar
+    // button, a paste landing here) passes true and does the read.
+    function beginListing(dest, forceRead) {
         const p = String(dest ?? "");
         // A mount that appeared after this window opened (Drive connected,
         // phone plugged in) is not in the copy read at construction.
@@ -1788,10 +1947,10 @@ Item {
                 folderModel.folder = root.asUrl(p);
             else
                 root.rebuildRows();
+            root.armListingWatch();
             return;
         }
         root.remoteListing = true;
-        root.remoteLoading = true;
         // Anything already known about this folder is drawn first; the read
         // below refreshes it. Stale rows beat an empty window.
         const known = root.remoteCache[p];
@@ -1800,6 +1959,19 @@ Item {
         root.rawCount = 0;
         if (known)
             root.rebuildRows();
+        // No read unless this is the read someone asked for. Entering a folder
+        // is not asking: the cache answers instantly and the mount stays
+        // quiet, so a Drive tree is walked at local speed and Sync is the only
+        // gesture that costs bandwidth.
+        root.remoteNotLoaded = known === undefined;
+        // The one exception to "opening is not asking": the auto-sync
+        // preference, which says opening IS asking for this person.
+        if (forceRead !== true && !root.autoSyncNetwork) {
+            root.remoteLoading = false;
+            return;
+        }
+        root.remoteNotLoaded = false;
+        root.remoteLoading = true;
         // A read already in flight cannot just be restarted: assigning
         // `running` while it is true is a no-op, and the exit of the OLD
         // process cannot be told apart from the new one's -- which is how the
@@ -1843,6 +2015,9 @@ Item {
             return;
         if (String(target) !== String(root.path) || !root.remoteListing)
             return;
+        // The folder HAS been read now, whatever came back (an empty answer is
+        // an answer -- see below). "Not loaded" stops being true here.
+        root.remoteNotLoaded = false;
         const out = [];
         const lines = String(text ?? "").split("\n");
         const base = String(root.path ?? "").replace(/\/+$/, "");
@@ -2116,6 +2291,7 @@ Item {
         if (leftName.length > 0
                 && (dest.replace(/\/+$/, "") || "/") === root.dirName(leaving)) {
             root.pendingSelectName = leftName;
+            root.revealedFolderPath = leaving.replace(/\/+$/, "") || "/";
             pendingSelectTimer.attempts = 0;
             pendingSelectTimer.restart();
         }
@@ -2175,11 +2351,25 @@ Item {
         if (root.shownOnce) return;
         root.shownOnce = true;
         if (root.atThisPc) return;
+        // A network folder is not refreshed on being shown: this is the "open
+        // the dialog on Google Drive" moment, and a read here is exactly the
+        // wait that made the app feel stuck. Its cached rows are already on
+        // screen and Sync is one click away. (The rescue below is about Qt's
+        // model, which a network folder does not use.)
+        if (root.remoteListing) return;
         // Unconditionally, including when the model still calls itself Loading:
         // a read that never came back leaves exactly that state behind, and it
         // is the case this has to rescue. Nothing else is competing for the
         // read here -- this is only reached on a claim that named no folder.
         root.refresh();
+    }
+    // "Somebody asked to SEE something in here" -- the desktop's "show in file
+    // manager", a browser's finished download. That is a request for the truth,
+    // not for the cache: the file named may be newer than anything this window
+    // knows, so the read is made rather than waiting for a Sync press.
+    function syncIfRemote() {
+        if (root.remoteListing)
+            root.syncRemote();
     }
     function refresh() {
         // Re-assigning the same URL is a no-op, so the re-read is forced with
@@ -2189,15 +2379,89 @@ Item {
         // that moment (a probe, a click, the new item's own refresh) saw a
         // root folder instead of the one on screen.
                   if (root.remoteListing) {
-              root.beginListing(root.path);
+              // A refresh on a network folder is a SYNC: the one gesture that
+              // is allowed to reach the mount.
+              root.beginListing(root.path, true);
               root.statusNote = "";
               root.setStatusError("");
               return;
           }
           const cur = String(folderModel.folder ?? "");
-          folderModel.folder = cur.endsWith("//") ? cur.slice(0, -1) : cur + "/";
+          // A model whose first read was aborted reads back as `""`, and
+          // `"" + "/"` is the filesystem ROOT -- the trick below would send the
+          // view to `/` rather than re-read the folder on screen. Name the
+          // folder explicitly in that case; there is nothing to toggle.
+          folderModel.folder = cur.length === 0
+              ? root.asUrl(root.path)
+              : (cur.endsWith("//") ? cur.slice(0, -1) : cur + "/");
+          if (!root.listingHealed)
+              listingWatchdog.restart();
           root.statusNote = "";
           root.setStatusError("");
+    }
+
+    // ── Sync ────────────────────────────────────────────────────────────
+    //
+    // The one button a network folder gets. Everything else in the pane is
+    // answered from the cache, so this is the deliberate moment to spend
+    // bandwidth: it re-reads the folder on screen and hands the answer to the
+    // rows. In the file-open dialog it is the button that makes a Drive folder
+    // usable at all -- without it the dialog would open knowing nothing and
+    // have no way to ask.
+    function syncRemote() {
+        if (!root.remoteListing) {
+            root.refresh();
+            return;
+        }
+        if (root.remoteLoading)
+            return;
+        root.beginListing(root.path, true);
+        root.statusNote = "";
+        root.setStatusError("");
+    }
+
+    // ── A read that never answered is asked once more ────────────────────
+    //
+    // REPORTED: "when it's opening to add a file, and it's opening from a
+    // previous folder, the contents of that folder are not showing and I have
+    // to repick the entire path so they show again."
+    //
+    // Retyping the path is `refresh()`, which forces a SECOND read -- so the
+    // cure is a read, and the illness is a listing whose read was never heard.
+    // That is a real state and not a guess: a navigation can land while the
+    // previous folder's scan is still running, and Qt's FolderListModel does
+    // not announce a read it never finished (the same hole that `whenShown`
+    // above rescues a claimed spare from). The model then sits on Loading with
+    // no rows, or never commits the folder at all, and every later navigation
+    // to that same path is a no-op rebuild -- an empty pane under the right
+    // breadcrumb, until something asks again.
+    //
+    // So a listing request is followed by one question, a moment later: did
+    // the model actually answer? Answered means it committed a folder and is
+    // not Loading -- an EMPTY folder answers that way too, and is left alone.
+    // Only the no-answer state (still Loading, or no folder committed) with
+    // nothing on screen is re-asked, and only once per navigation: a second
+    // attempt on a wedged model would just repeat, and looping reads is worse
+    // than the blank pane.
+    property bool listingHealed: false
+    function armListingWatch() {
+        root.listingHealed = false;
+        listingWatchdog.restart();
+    }
+    Timer {
+        id: listingWatchdog
+        // Long enough that a local folder has answered many times over, short
+        // enough that the re-read lands before a dialog is even drawn.
+        interval: 700
+        onTriggered: {
+            if (root.atThisPc || root.remoteListing) return;
+            if (root.rows.length > 0) return;
+            const answered = folderModel.status !== FolderListModel.Loading
+                && String(folderModel.folder ?? "").length > 0;
+            if (answered || root.listingHealed) return;
+            root.listingHealed = true;
+            root.refresh();
+        }
     }
 
     // ── Open with ───────────────────────────────────────────────────────
@@ -2363,6 +2627,10 @@ Item {
         // Clicking a row IS using the list: whatever Tab had the keyboard on,
         // the keyboard is back on the files now, and the ring says so.
         root.setFocusArea("list");
+        // A selection a person made ends the "this is only the folder I left"
+        // marker; the walk-out's own reveal sets revealSelecting so it does not
+        // erase the marker it is about to rely on.
+        if (!root.revealSelecting) root.revealedFolderPath = "";
         if (i < 0 || i >= root.rows.length) {
             if (!additive)
                 root.selection = [];
@@ -2499,11 +2767,246 @@ Item {
         if (root.tabs.length <= 1) return;
         root.syncTab();
         const list = root.tabs.slice();
+        const wasActive = root.activeTab;
         list.splice(i, 1);
         root.tabs = list;
+        // Closing a tab you are NOT looking at is a pure subtraction: the view
+        // stays where it is. This used to applyTab() the neighbour of the
+        // closed chip every time, so closing a tab behind you yanked the window
+        // into another folder -- with the X on a background tab, or a middle
+        // click, that is the last thing the click meant. Only the index can
+        // move, and only when the closed chip sat to the LEFT of the active one.
+        if (i !== wasActive) {
+            root.activeTab = i < wasActive ? wasActive - 1 : wasActive;
+            return;
+        }
+        // The tab on screen was the one closed: something has to take its
+        // place, and the neighbour that slid into its slot does.
         root.activeTab = -1;
         root.applyTab(Math.max(0, Math.min(i, list.length - 1)));
     }
+    // ── Putting a tab where you dropped it ───────────────────────────────
+    //
+    // The strip is a Row, so the only thing a drag has to do is say "this tab
+    // goes at position N" and let the Row rebuild once, on release. The chip
+    // under the pointer follows it through a Translate (the Row keeps its
+    // slot, which is what makes room read as a gap), and a 3px accent caret
+    // shows where it will land.
+    //
+    // The order IS `root.tabs`: there is no second list to keep in step, and
+    // saveTabs() already writes the paths in order, so a drop survives the
+    // next launch for free.
+    property int tabDragFrom: -1
+    property int tabDropIndex: -1
+    property real tabDragOffset: 0
+    // How far each chip is displaced while a drag is live, so the row can
+    // open a hole at the drop point. Keyed by tab index; an index that is
+    // absent has not moved. Reassigned as a whole object, which is what makes
+    // the chips' bindings re-evaluate -- mutating it would change nothing.
+    property var tabShifts: ({})
+
+    function tabShiftAt(i) {
+        const m = root.tabShifts;
+        const v = m ? m[i] : 0;
+        return typeof v === "number" ? v : 0;
+    }
+
+    // The layout the row WOULD have if the dragged chip were lifted out and
+    // put back at `tabDropIndex`. The chips before the hole do not move; the
+    // ones between its old place and its new one slide over by exactly the
+    // chip's width plus the row's own gap; the rest stay where they are.
+    function computeTabShifts() {
+        const from = root.tabDragFrom;
+        if (from < 0) {
+            if (root.tabShifts && Object.keys(root.tabShifts).length > 0) root.tabShifts = ({});
+            return;
+        }
+        const n = root.tabs.length;
+        const spacing = tabsRow.spacing;
+        const widthOf = i => {
+            const c = tabsRepeater.itemAt(i);
+            return c ? c.width : 0;
+        };
+        const slotOf = i => {
+            const c = tabsRepeater.itemAt(i);
+            return c ? c.x : 0;
+        };
+        const others = [];
+        for (let i = 0; i < n; i++)
+            if (i !== from) others.push(i);
+        const out = {};
+        let x = 0;
+        for (let p = 0; p <= others.length; p++) {
+            if (p === root.tabDropIndex) x += widthOf(from) + spacing;
+            if (p === others.length) break;
+            const idx = others[p];
+            out[idx] = x - slotOf(idx);
+            x += widthOf(idx) + spacing;
+        }
+        root.tabShifts = out;
+    }
+    property real tabDragGrab: 0
+    property int tabPresses: 0
+    property int tabMoves: 0
+    property string tabDragLog: ""
+
+    function beginTabDrag(i, grabX) {
+        if (i < 0 || i >= root.tabs.length) return;
+        root.tabDragFrom = i;
+        root.tabDropIndex = i;
+        root.tabDragGrab = grabX;
+        root.tabDragOffset = 0;
+        root.tabShifts = ({});
+        root.tabDragLog = `begin ${i} grab=${Math.round(grabX)}`;
+    }
+
+    // Where the pointer sits in the ROW: the chip's own place plus the
+    // translate it currently carries plus the local pointer position. Not a
+    // scene coordinate -- a MouseArea's MouseEvent does not populate
+    // `scenePosition`, and the chips are inside a transformed Flickable child
+    // anyway.
+    function updateTabDrag(chipX, mouseX) {
+        if (root.tabDragFrom < 0) return;
+        const pointer = chipX + root.tabDragOffset + mouseX;
+        root.tabDragOffset = pointer - root.tabDragGrab - chipX;
+        // How many of the OTHER chips the pointer has passed. That count IS the
+        // insertion index once the dragged chip is taken out of the list.
+        //
+        // Against the chips as they are DRAWN (their slot plus the shift the
+        // last frame gave them), not their slots: once the row has opened a
+        // hole, the slot of a chip is no longer where the pointer sees it.
+        let passed = 0;
+        for (let i = 0; i < root.tabs.length; i++) {
+            if (i === root.tabDragFrom) continue;
+            const chip = tabsRepeater.itemAt(i);
+            if (!chip) continue;
+            if (pointer > chip.x + root.tabShiftAt(i) + chip.width / 2) passed++;
+        }
+        root.tabDropIndex = passed;
+        root.computeTabShifts();
+        root.tabDragLog += ` | move offset=${Math.round(root.tabDragOffset)} drop=${passed}`;
+    }
+
+    // The caret's x in the row, at the boundary the chip would drop into.
+    // Chip centres, mapped to the CONTENT's coordinates (the probe's caller adds
+    // the window's own place). Diagnostic only -- the drag itself never reads
+    // this.
+    // Puts the strip in the state a drag would leave it in -- without a
+    // pointer -- so the look of a drag (the lifted chip, the caret, the break
+    // in the baseline) can be seen and photographed. `from` -1 ends it.
+    function probeTabDragView(from, offset) {
+        root.tabDragFrom = from < 0 ? -1 : Math.min(from, root.tabs.length - 1);
+        root.tabDragOffset = root.tabDragFrom < 0 ? 0 : Number(offset);
+        if (root.tabDragFrom < 0) {
+            root.tabDropIndex = -1;
+            return;
+        }
+        // The same insertion count updateTabDrag does, taken from the chip's
+        // own centre carried by the translate (a probe has no pointer).
+        const d = tabsRepeater.itemAt(root.tabDragFrom);
+        if (!d) {
+            root.tabDropIndex = root.tabDragFrom;
+            return;
+        }
+        const pointer = d.x + d.width / 2 + root.tabDragOffset;
+        let passed = 0;
+        for (let i = 0; i < root.tabs.length; i++) {
+            if (i === root.tabDragFrom) continue;
+            const chip = tabsRepeater.itemAt(i);
+            if (!chip) continue;
+            if (pointer > chip.x + chip.width / 2) passed++;
+        }
+        root.tabDropIndex = passed;
+        root.computeTabShifts();
+    }
+
+    function tabChipProbe() {
+        const out = [];
+        for (let i = 0; i < root.tabs.length; i++) {
+            const chip = tabsRepeater.itemAt(i);
+            if (!chip) { out.push(null); continue; }
+            const p = chip.mapToItem(root, chip.width / 2, chip.height / 2);
+            out.push([Math.round(p.x), Math.round(p.y)]);
+        }
+        return out;
+    }
+
+    // The break in the baseline, as numbers: where the gap sits in the bar and
+    // what the two surviving segments of the line measure. A gap that is not
+    // exactly under the dragged chip shows up here as a mismatch.
+    function probeTabGap() {
+        const d = root.tabDragFrom >= 0 ? tabsRepeater.itemAt(root.tabDragFrom) : null;
+        return JSON.stringify({
+            on: addressBar.gapOn,
+            x0: Math.round(addressBar.gapX0),
+            x1: Math.round(addressBar.gapX1),
+            head: Math.round(tabBaseline.width),
+            tail: tabBaselineTail.visible ? Math.round(tabBaselineTail.width) : 0,
+            barWidth: Math.round(addressBar.width),
+            chip: d ? [Math.round(d.mapToItem(addressBar, 0, 0).x),
+                       Math.round(d.mapToItem(addressBar, 0, 0).x + d.width)] : null
+        });
+    }
+
+    function probeTabs() {
+        return JSON.stringify({
+            order: root.tabs.map(t => root.tabLabel(t)),
+            activeTab: root.activeTab,
+            chips: root.tabChipProbe(),
+            dragFrom: root.tabDragFrom,
+            dropIndex: root.tabDropIndex,
+            offset: Math.round(root.tabDragOffset),
+            presses: root.tabPresses,
+            moves: root.tabMoves,
+            log: root.tabDragLog
+        });
+    }
+
+    function tabCaretX() {
+        const from = root.tabDragFrom;
+        const others = [];
+        for (let i = 0; i < root.tabs.length; i++)
+            if (i !== from) others.push(i);
+        if (others.length === 0) return 0;
+        // Read off the chips as they are drawn, shifts included: the caret has
+        // to sit in the hole the row just opened, not at the slot.
+        if (root.tabDropIndex >= others.length) {
+            const idx = others[others.length - 1];
+            const last = tabsRepeater.itemAt(idx);
+            return last ? last.x + root.tabShiftAt(idx) + last.width + 1 : 0;
+        }
+        const idx = others[root.tabDropIndex];
+        const chip = tabsRepeater.itemAt(idx);
+        return chip ? chip.x + root.tabShiftAt(idx) - 2 : 0;
+    }
+
+    function endTabDrag() {
+        const from = root.tabDragFrom;
+        const to = root.tabDropIndex;
+        root.tabDragFrom = -1;
+        root.tabDropIndex = -1;
+        root.tabDragOffset = 0;
+        root.tabShifts = ({});
+        if (from < 0 || to < 0 || to === from) return;
+        root.moveTab(from, to);
+    }
+
+    // Moves a tab and keeps THE SAME TAB open. The open tab is tracked by
+    // index, so a reorder has to carry that index with the object it belongs
+    // to -- moving the chip you are looking at must not switch the folder on
+    // screen, and moving a chip from behind it must not either.
+    function moveTab(from, to) {
+        if (from < 0 || to < 0 || from >= root.tabs.length) return;
+        root.syncTab();
+        const activeTab = root.tabs[root.activeTab];
+        const list = root.tabs.slice();
+        const moved = list.splice(from, 1)[0];
+        list.splice(Math.min(to, list.length), 0, moved);
+        root.tabs = list;
+        const nextActive = list.indexOf(activeTab);
+        if (nextActive >= 0) root.activeTab = nextActive;
+    }
+
     // ── Saving and restoring the tabs ──────────────────────────────────────
     // Called from onTabsChanged/onActiveTabChanged: every new tab, close,
     // switch and navigation rewrites the saved set, so the file on disk is
@@ -2838,8 +3341,102 @@ Item {
                 }
             }
         }
+        // ── The paste or drop that had to wait for a mount ───────────────
+        // "Copy this off the camera and put it on my PC drive" is one gesture,
+        // and a drive that is attached but not mounted is not a reason to
+        // refuse it -- the drive list already has a Mount verb, so the paste
+        // asks for it and carries on. The wish is cleared only when it is
+        // GRANTED, like the one above: a refresh that loses the race against
+        // the kernel's mount table must not throw the transfer away.
+        const waiting = root.afterMount;
+        if (waiting) {
+            for (const v of root.volumes) {
+                if (v.path !== waiting.device || v.mountpoint.length === 0) continue;
+                root.afterMount = null;
+                if (waiting.kind === "paste") root.pasteInto(waiting.path);
+                else if (waiting.kind === "drop") root.receiveDrop(waiting.urls, waiting.path, waiting.move);
+                break;
+            }
+        }
     }
     property string mountOpenAfter: ""
+    // A transfer waiting on a mount: { kind, device, path, urls, move }.
+    property var afterMount: null
+    // ── A destination that is a drive, and not mounted ─────────────────
+    //
+    // Returns the unmounted volume whose own mount point is the destination or
+    // an ancestor of it, so a paste aimed at /run/media/u/SSD-475GB/Users/me/…
+    // is recognised even when the folder it names does not exist yet -- which
+    // is exactly what a restored tab onto an unmounted drive looks like.
+    // Mounted volumes, phones and drives with no filesystem are not this: a
+    // phone mounts through its own verb, and a partition with no filesystem
+    // has nothing to mount yet.
+    function unmountedVolumeForPath(p) {
+        const key = String(p ?? "").replace(/\/+$/, "") || "/";
+        for (const v of root.volumes) {
+            if (v.kind === "mtp" || !v.hasFs || v.mountpoint.length > 0) continue;
+            const mp = root.mountPointFor(v);
+            if (key === mp || key.indexOf(mp + "/") === 0) return v;
+        }
+        return null;
+    }
+    // Fire the mount and remember what was waiting for it. `true` means the
+    // caller must stop: the work continues from applyVolumes.
+    function mountForTransfer(what) {
+        const v = root.unmountedVolumeForPath(what.path);
+        if (!v) return false;
+        root.afterMount = Object.assign({ device: v.path }, what);
+        root.mountVolume(v);
+        return true;
+    }
+    // ── A device that can only be READ ───────────────────────────────────
+    //
+    // A camera is a mount this window walks, not a place files can be put.
+    // Measured on the Nikon D7000 through gphotofs: `touch` inside the mount
+    // answers ENOENT, `cp` answers "cannot create regular file: No such file
+    // or directory", and rsync fails on its own temp file ("mkstemp ...
+    // failed: No such file or directory") -- three spellings of "creating a
+    // file is not an operation this mounter implements". They used to be the
+    // whole answer too: a raw rsync line in the status bar, or "the copy did
+    // not complete" and no reason at all.
+    //
+    // So the question is asked BEFORE any bytes are attempted, from the volume
+    // list the pane already carries, and answered in one sentence. Which
+    // mounter it is decides whether there is anything to refuse: see
+    // refuseDeviceDestination below.
+    function deviceMountForPath(p) {
+        const key = String(p ?? "").replace(/\/+$/, "") || "/";
+        const prefix = root.mtpRoot + "/";
+        if (key !== root.mtpRoot && key.indexOf(prefix) !== 0) return null;
+        const name = key === root.mtpRoot ? "" : key.slice(prefix.length).split("/")[0];
+        for (const v of root.volumes) {
+            if (v.kind !== "mtp") continue;
+            if (v.mountpoint.length === 0) continue;
+            if (name.length === 0) return { volume: v, dir: v.mountpoint };
+            const dir = root.mtpMountPoint(v.mtp);
+            if (dir === prefix + name) return { volume: v, dir: dir };
+        }
+        return null;
+    }
+    // `true` means the caller must stop: the destination cannot take files and
+    // the person has been told why.
+    //
+    // ONLY for a camera mount (fuse.gphotofs). A phone's aft-mtp-mount can
+    // upload, so it is left to try the copy it was asked for -- and if that
+    // fails, the reason now says the device stopped answering rather than
+    // quoting rsync's temp file (see explainTransferError).
+    function refuseDeviceDestination(dest) {
+        const found = root.deviceMountForPath(dest);
+        if (!found) return false;
+        if (String(root.mtpMountKinds[found.dir] ?? "") !== "fuse.gphotofs") return false;
+        const v = found.volume;
+        const label = root.volumeLabel(v);
+        root.statusNote = "";
+        root.setStatusError(Translation.tr("%1 cannot take files — copy them from it instead.").arg(label));
+        root.notify(Translation.tr("Cannot copy to %1").arg(label),
+            Translation.tr("This device is read-only here: files can be copied from it, not onto it."), true);
+        return true;
+    }
     function volumeByPath(p) {
         for (const v of root.volumes)
             if (v.path === String(p ?? ""))
@@ -3236,10 +3833,14 @@ Item {
     // WHAT REPLACED IT. The device is found where it is actually visible --
     // sysfs, via scripts/system/mtp-devices.sh, which reads the one descriptor
     // that identifies MTP (interface class 06, Still Imaging). It is read by
-    // mounting it with aft-mtp-mount (from android-file-transfer) under this
-    // user's own runtime directory. No root, no pkexec, no polkit prompt: the
-    // session's ACL on the USB device node is already enough for the person
-    // sitting at the machine, and MTP needs nothing else.
+    // FUSE mounters under this user's own runtime directory: aft-mtp-mount
+    // (android-file-transfer) for phones, gphotofs (libgphoto2) for cameras --
+    // and scripts/system/mtp-mount.sh picks between them per device, because
+    // they are not interchangeable (libmtp has no camera in its device table at
+    // all, so a camera handed to it got whatever phone was on the cable). No
+    // root, no pkexec, no polkit prompt: the session's ACL on the USB device
+    // node is already enough for the person sitting at the machine, and neither
+    // protocol needs anything else.
     //
     // Once mounted it IS a path, so the list, the preview pane, the thumbnails,
     // opening, copying and the status bar all work on a phone with no special
@@ -3250,6 +3851,10 @@ Item {
     // TRIM or format.
     property var mtpDevices: []
     property var mtpMounts: ({})
+    // Which mounter is serving each mount point (fuse.gphotofs / fuse.aft-mtp-mount).
+    // The two answer differently for WRITING: gphotofs is libgphoto2's read-only
+    // view of a camera, aft-mtp-mount can upload. See refuseDeviceDestination.
+    property var mtpMountKinds: ({})
     // ── The phone that mounted and then said nothing ────────────────────
     //
     // A Samsung in file-transfer mode mounts whether or not it has agreed to
@@ -3273,6 +3878,21 @@ Item {
     property var mtpRevived: ({})
     readonly property string mtpRoot: (Quickshell.env("XDG_RUNTIME_DIR") ?? "/tmp") + "/mtp"
     readonly property string mtpScanScript: Quickshell.shellPath("scripts/system/mtp-devices.sh")
+    // ── One mounter, shared with the shell ──────────────────────────────
+    //
+    // A phone and a camera are NOT the same thing to mount, and the one line
+    // this used to be (`aft-mtp-mount <dir>`) could not tell them apart: aft
+    // connects to the first device its library knows, libmtp has no cameras in
+    // its table at all, and so a camera's mount point came up holding the PHONE
+    // on the same cable -- "Internal storage" under the camera's name, every
+    // file in it failing with an I/O error. The script does the choosing now
+    // (libmtp for phones, libgphoto2 for cameras, each named to exactly one
+    // device), and services/Volumes.qml calls the same script so a device
+    // mounted at plug time and one mounted by hand are mounted identically.
+    readonly property string mtpMountScript: Quickshell.shellPath("scripts/system/mtp-mount.sh")
+    function mtpMountCmd(args) {
+        return "bash " + root.shq(root.mtpMountScript) + " " + args;
+    }
     Process {
         id: mtpScanProc
         command: ["bash", root.mtpScanScript]
@@ -3306,11 +3926,14 @@ Item {
         const mounts = {};
         const refusing = {};
         const dead = {};
+        // Which mounter owns each mount point (parts[3] of a mounts line):
+        // gphotofs for a camera, aft-mtp-mount for a phone.
+        const kinds = {};
         const devices = [];
         for (const raw of String(text ?? "").split("\n")) {
             const line = raw.trim();
             if (line.startsWith("mounts|")) {
-                // mounts|<dir>|<entries>. The count is how "mounted" and
+                // mounts|<dir>|<entries>|<fstype>. The count is how "mounted" and
                 // "readable" are told apart: an AFT session that was refused
                 // storages is a real, empty directory that keeps answering
                 // nothing for its whole life, and the shell mounts one of
@@ -3320,6 +3943,8 @@ Item {
                 const parts = line.split("|");
                 const dir = String(parts[1] ?? "").trim();
                 if (dir.length === 0) continue;
+                const fsname = String(parts[3] ?? "").trim();
+                if (fsname.length > 0) kinds[dir] = fsname;
                 // Recorded as mounted EITHER WAY: the mount really is there,
                 // and the row that says "mounted, but the phone is not showing"
                 // is the one that explains how to fix it. A refusing phone is
@@ -3348,6 +3973,7 @@ Item {
             });
         }
         root.mtpMounts = mounts;
+        root.mtpMountKinds = kinds;
         root.mtpDevices = devices;
         // One record per device, shaped like a volume -- because that is what
         // the list, the menu and the navigation pane already know how to draw.
@@ -3429,11 +4055,13 @@ Item {
             }
         }
     }
-    // Mounting is the whole point, so the two failure modes are answered in
-    // words instead of a blank folder:
+    // Mounting is the whole point, so every failure mode is answered in words
+    // instead of a blank folder:
     //
-    //   * no mounter installed -- say which package provides it, because
+    //   * no mounter installed -- the script names the package, because
     //     "nothing happened" is the report this feature exists to end;
+    //   * a device that did not answer -- one line saying so, instead of an
+    //     empty folder that looks like a broken app;
     //   * mounted but EMPTY -- which is not a failure of this app at all. When
     //     a phone has not been unlocked, or the "allow access to phone data"
     //     prompt on its screen has not been answered, MTP answers with no
@@ -3448,31 +4076,25 @@ Item {
         delete retried[dir];
         root.mtpRetried = retried;
         root.statusNote = Translation.tr("Opening") + " " + root.mtpLabel(d) + "…";
-        root.sh("command -v aft-mtp-mount >/dev/null 2>&1 || { "
-            + "echo 'aft-mtp-mount is not installed (pacman -S android-file-transfer)'; exit 127; }; "
-            + "mkdir -p " + root.shq(dir)
-            + " && aft-mtp-mount " + root.shq(dir) + " 2>&1",
+        root.sh(root.mtpMountCmd("mount " + root.shq(dir) + " " + root.shq(d.name)),
             "mtp-mount", d.name);
     }
     function unmountMtp(d) {
         if (!d) return;
         const dir = root.mtpMountPoint(d);
         root.statusNote = Translation.tr("Ejecting") + " " + root.mtpLabel(d) + "…";
-        root.sh("fusermount3 -u " + root.shq(dir) + " 2>&1 || fusermount -u " + root.shq(dir)
-            + " 2>&1 || umount " + root.shq(dir) + " 2>&1", "mtp-unmount", d.name);
+        root.sh(root.mtpMountCmd("unmount " + root.shq(dir)), "mtp-unmount", d.name);
     }
     // Taking down a session that no longer answers. No status line and no
     // complaint: the person did not ask for this, and there is nothing they
-    // could do about it. The leftover process has to go with the mount, for
-    // the same reason remountMtp kills it -- a survivor keeps the phone's
-    // single MTP interface claimed, and then the mount that follows claims
-    // nothing and comes up empty.
+    // could do about it. The leftover process goes with the mount -- a survivor
+    // keeps the device's single MTP interface claimed, and then the mount that
+    // follows claims nothing and comes up empty -- which is the script's job,
+    // whichever of the two mounters is up.
     function dropMtpMount(dir) {
         const at = String(dir ?? "");
         if (at.length === 0) return;
-        root.sh("fusermount3 -u " + root.shq(at) + " >/dev/null 2>&1 || fusermount -u "
-            + root.shq(at) + " >/dev/null 2>&1 || umount " + root.shq(at) + " >/dev/null 2>&1; "
-            + "pkill -x -f " + root.shq("aft-mtp-mount " + at) + " >/dev/null 2>&1; true",
+        root.sh(root.mtpMountCmd("unmount " + root.shq(at)) + " >/dev/null 2>&1; true",
             "mtp-unmount", "");
     }
     // Is the phone actually showing its files? Asked of the mount itself, which
@@ -3556,17 +4178,11 @@ Item {
         if (!d) return;
         const dir = root.mtpMountPoint(d);
         root.statusNote = Translation.tr("Looking again for") + " " + root.mtpLabel(d) + "…";
-        // The take-down has TWO halves, and the second one is not tidiness.
-        // Unmounting normally takes the FUSE process with it; when it does not,
-        // that leftover keeps the phone's single MTP interface claimed, and the
-        // mount that follows can claim nothing and comes up as another empty
-        // directory -- measured on this machine as libusb_claim_interface()
-        // reporting "device is busy" while aft-mtp-mount still exited 0. That is
-        // how a retry fails silently and the phone stays empty forever.
-        root.sh("fusermount3 -u " + root.shq(dir) + " >/dev/null 2>&1 || fusermount -u "
-            + root.shq(dir) + " >/dev/null 2>&1 || umount " + root.shq(dir) + " >/dev/null 2>&1; "
-            + "pkill -x -f " + root.shq("aft-mtp-mount " + dir) + " >/dev/null 2>&1; "
-            + "sleep 1; mkdir -p " + root.shq(dir) + " && aft-mtp-mount " + root.shq(dir) + " 2>&1",
+        // A fresh session, which is the only thing that can pick up a permission
+        // granted late. Taking the old one down -- mount and mounter process
+        // both, or the device stays claimed and the next mount comes up empty --
+        // is the script's first step for exactly this reason.
+        root.sh(root.mtpMountCmd("mount " + root.shq(dir) + " " + root.shq(d.name)),
             "mtp-mount", d.name);
     }
     // A few automatic tries, spaced, after a silent answer: the hand that plugs
@@ -4024,6 +4640,10 @@ Item {
                 Translation.tr("A file or folder with that name already exists."));
             return;
         }
+        // Where the name is going, for the success handler that records it as
+        // something Rewind can take back. Set before the process starts, so a
+        // fast exit cannot outrun it.
+        root.pendingRenameTo = root.dirName(p) + "/" + clean;
         root.sh("gio move " + root.shq(p) + " " + root.shq(root.dirName(p) + "/" + clean) + " 2>&1",
             "rename", p);
     }
@@ -4049,6 +4669,113 @@ Item {
         if (list.length === 0) return;
         root.sh(list.map(p => "rm -rf -- " + root.shq(p)).join("; ") + " 2>&1",
             "delete", list.join("\n"));
+    }
+    // ── Rewind ──────────────────────────────────────────────────────────
+    // The last ten mutations this window made, newest last, so one row (and
+    // one keystroke) can take one back. Only the two that make something
+    // VANISH from where the person left it are kept: a delete, which is pulled
+    // back out of the trash, and a rename, which is moved back to its old name.
+    // A create or a copy leaves a row that is right there and can be removed by
+    // hand; a delete leaves nothing to point at.
+    //
+    // A STACK, not a single entry, because "I deleted the wrong one, and then
+    // the next one too" is the ordinary way a delete happens: pressing Rewind
+    // twice has to walk back out of both, which is what Explorer's undo does.
+    property var rewindStack: []
+    readonly property var rewindEntry: root.rewindStack.length > 0
+        ? root.rewindStack[root.rewindStack.length - 1] : null
+    // While a rewind is moving files, so a second press cannot start a second
+    // one on the same entry. And the job itself is held here rather than
+    // re-read off the stack when the process exits: a delete that landed in
+    // between must not change which entry is being undone.
+    property bool rewinding: false
+    property var rewindJob: null
+    // Set by renameItem just before it runs, so its success handler knows
+    // where the name went. One rename at a time: the prompt is a dialog.
+    property string pendingRenameTo: ""
+
+    function pushRewind(entry) {
+        const next = root.rewindStack.slice();
+        next.push(entry);
+        // Bounded: ten steps is past what anyone reaches for, and an unbounded
+        // list would hold every path this window ever deleted.
+        while (next.length > 10) next.shift();
+        root.rewindStack = next;
+    }
+    function popRewind() {
+        const next = root.rewindStack.slice();
+        next.pop();
+        root.rewindStack = next;
+    }
+    function rewindName(paths) {
+        const list = paths ?? [];
+        if (list.length === 0) return "";
+        return list.length === 1 ? root.baseName(list[0])
+                                 : list.length + " " + Translation.tr("items");
+    }
+    // The row the empty-space menu offers, and the one Ctrl+Z runs. It exists
+    // even with nothing to take back -- a button that only appears after you
+    // have already deleted something is a button nobody finds.
+    function rewindLabel() {
+        const e = root.rewindEntry;
+        if (!e) return Translation.tr("Nothing to rewind");
+        if (e.kind === "trash")
+            return Translation.tr("Rewind delete") + " — " + root.rewindName(e.paths);
+        if (e.kind === "rename")
+            return Translation.tr("Rewind rename") + " — " + root.baseName(e.to);
+        return Translation.tr("That delete cannot be rewound");
+    }
+    function rewindMenuItem() {
+        const e = root.rewindEntry;
+        return {
+            id: "rewind",
+            label: root.rewindLabel(),
+            icon: "undo",
+            enabled: !!e && e.kind !== "gone"
+        };
+    }
+    // The rewind row as it would be drawn, in one line for the suite.
+    function probeRewind() {
+        const e = root.rewindEntry;
+        return JSON.stringify({
+            depth: root.rewindStack.length,
+            kind: e ? e.kind : "",
+            label: root.rewindLabel(),
+            enabled: !!e && e.kind !== "gone"
+        });
+    }
+    function rewind() {
+        if (root.rewinding) return;
+        const e = root.rewindEntry;
+        if (!e) {
+            root.notify(Translation.tr("Nothing to rewind"),
+                Translation.tr("No delete or rename to take back yet."));
+            return;
+        }
+        // A delete on a drive with no trash -- Google Drive, a phone -- went
+        // for good when it happened. Saying so once is the honest answer, and
+        // the entry is dropped so the next press reaches the one before it.
+        if (e.kind === "gone") {
+            root.popRewind();
+            root.notify(Translation.tr("That delete cannot be rewound"),
+                Translation.tr("This drive has no trash, so it was deleted for good."), true);
+            return;
+        }
+        root.rewinding = true;
+        root.rewindJob = e;
+        if (e.kind === "trash") {
+            const helper = root.shq(Quickshell.shellPath("scripts/system/trash-restore.sh"));
+            root.sh("bash " + helper + " <<'EOF'\n" + e.paths.join("\n") + "\nEOF",
+                "rewind", "trash");
+            return;
+        }
+        // A rename goes back the same way it came, and refuses rather than
+        // replaces: if something else has taken the old name in the meantime,
+        // moving onto it would destroy that file -- the one thing this window
+        // must never do.
+        root.sh("if [ -e " + root.shq(e.from) + " ]; then echo TAKEN; exit 3; fi; "
+            + "gio move " + root.shq(e.to) + " " + root.shq(e.from) + " 2>&1 && echo MOVED",
+            "rewind", "rename");
     }
     function copyPath(p) {
         // An array is a multi-selection: several paths, one per line --
@@ -4260,6 +4987,66 @@ Item {
             || root.officeExts.indexOf(s) !== -1
             || root.docPreviewExts.indexOf(s) !== -1;
     }
+    // What a TILE may draw in the folder that is open right now. On local disk
+    // that is the whole list above -- everything is a local read. On a network
+    // folder the cheap kinds are always on (a picture, one frame of a clip, the
+    // first couple of KB of a text file: one small read, cached for ever), and
+    // a PDF page or an office document is on too, because a folder of reports
+    // with no pages in it is the same complaint as a folder of photos with no
+    // pictures. What keeps that from being a pile of downloads is three things
+    // working together: only the tiles actually built (the viewport) ask, the
+    // heavy renders wait in ThumbnailQueue's one-at-a-time lane, and a file past
+    // `remoteDocPreviewMax` keeps its icon instead.
+    readonly property real remoteDocPreviewMax: 16 * 1024 * 1024
+    function tilePreviewable(entry) {
+        if (!entry || entry.isDir) return false;
+        if (!root.hasThumbnailSource(entry.name)) return false;
+        if (!root.remoteListing) return true;
+        const k = root.previewKindFor(entry);
+        if (k === "image" || k === "video") return true;
+        if (root.tilePreviewHeavy(entry)) {
+            const bytes = Number(entry.size ?? 0);
+            // A page render reads the document itself; 16 MB of that is already
+            // more than a tile is worth, and one click opens the file.
+            if (bytes > root.remoteDocPreviewMax) return false;
+        }
+        return true;
+    }
+    // ── A Google Doc: a document with no bytes on the mount ───────────────
+    //
+    // A remote office document with NO bytes is a Google Doc, not an empty
+    // file: it has no content in the cloud to read, only an EXPORT that Google
+    // generates on request. rclone makes that export when it copies the
+    // object, which takes seconds to tens of seconds per document, and the
+    // result is cached (scripts/system/gdoc-export.sh) from then on.
+    //
+    // Every one of them gets a page, the same way a PDF does -- but the export
+    // is a HEAVY render (see tilePreviewHeavy), and that lane runs ONE job at a
+    // time. A folder of ten documents is therefore ten conversions in a row,
+    // not ten at once, which is what keeps the mount and rclone's quota
+    // answering while the pages fill in.
+    function isCloudDoc(entry) {
+        if (!entry || entry.isDir || !root.remoteListing) return false;
+        if (root.previewKindFor(entry) !== "office") return false;
+        return Number(entry.size ?? 0) <= 0;
+    }
+    // Which network files are drawn as a PAGE of TEXT: the office documents, and
+    // the plain-text kinds whose first lines are the whole preview a page can
+    // give. Shared by the TILE and the PANE so the wall and the pane beside it
+    // show the same picture of the same file -- one helper, two readers.
+    function tileTextPage(entry) {
+        if (!entry) return false;
+        const k = root.previewKindFor(entry);
+        return k === "office" || k === "markdown"
+            || root.docPreviewExts.indexOf(root.suffixOf(entry.name)) !== -1;
+    }
+    // Which network tile is the EXPENSIVE render: a PDF (Poppler seeking through
+    // the document) or an office document (its zip read for the text). A .txt,
+    // .md or .csv is a `head -c 2000`, which is not in the same class.
+    function tilePreviewHeavy(entry) {
+        const k = root.previewKindFor(entry);
+        return k === "pdf" || k === "office";
+    }
     function previewKindFor(e) {
         if (!e) return "";
         if (e.isDir) return "folder";
@@ -4306,7 +5093,8 @@ Item {
         // video frame, a rendered page, text, a table or a file list that is
         // on screen does not also need a sentence saying so.
         if (root.previewView === "image" || root.previewView === "video"
-            || root.previewView === "pdf" || root.previewView === "text"
+            || root.previewView === "pdf" || root.previewView === "page"
+            || root.previewView === "text"
             || root.previewView === "table" || root.previewView === "list")
             return "";
         if (!e)
@@ -4342,6 +5130,48 @@ Item {
         const e = root.previewEntry;
         if (!e) return;
         const kind = root.previewKind;
+        // ── Network folders: the previews that cost ONE cached read ─────
+        //
+        // An image, a clip or a PAGE (a PDF's first page, a document's opening
+        // text, a Google Doc's export) is drawn from the shared thumbnail
+        // cache, exactly as it is on disk: the file is fetched once and every
+        // later look -- and every later visit to the folder -- is local. That
+        // is also why it is not the pane's business to measure the bandwidth:
+        // ThumbnailImage queues it, and the one file the person selected does
+        // not wait behind the wall of tiles.
+        //
+        // Everything else below READS the file ON EVERY SELECTION: `head`,
+        // ffprobe, `ls` plus a `du` tree walk, or the python reader. On local
+        // disk that is milliseconds; through rclone it is a download per
+        // keystroke through the list, and the folder preview's `du` is a walk
+        // of the whole Drive tree. Those keep their name, kind, size and date
+        // -- everything the listing already gave, which costs nothing -- and
+        // say why there is no picture.
+        if (root.remoteListing) {
+            if (kind === "image" || kind === "video") {
+                root.previewView = kind;
+                return;
+            }
+            // A page -- a PDF's first page, a document's opening text, or a
+            // Google Doc's export -- is drawn the same way the TILE draws it:
+            // scripts/system/file-thumbnail.sh into the shared thumbnail cache,
+            // one file per selection, so a second look is local. The pane
+            // therefore shows the same page the wall does instead of a note
+            // about having none.
+            if (kind === "pdf" || root.tileTextPage(e)) {
+                root.previewView = "page";
+                return;
+            }
+            root.previewView = "remote";
+            // Everything else below READS the file: a `du` tree walk, ffprobe,
+            // the python reader, or the whole archive listing. None of it is a
+            // page, and on rclone each is a download per selection, so those
+            // keep their name, kind, size and date -- everything the listing
+            // already gave, which costs nothing -- and say why there is no
+            // preview.
+            root.previewNote = Translation.tr("Network folder — previews here are read on demand. Open the file to see its contents.");
+            return;
+        }
         // The kinds whose view is the kind: what is drawn needs no decoding, so
         // it can be named here and drawn at once.
         if (kind === "image" || kind === "video" || kind === "pdf"
@@ -4634,8 +5464,32 @@ Item {
         root.pendingTransfer = { sources: list, dest: String(destDir ?? ""),
                                  move: !!move, cleanup: !!cleanup };
         root.conflictEntries = [];
-        root.sh(root.conflictsCommand(list, destDir), "conflict-check");
+        // conflictProc, never sh(): the window's shared slot is restarted by
+        // the next refresh, and a destination pane re-reads itself at exactly
+        // this moment (see the note on conflictProc).
+        conflictProc.output = "";
+        conflictProc.command = ["bash", "-c", root.conflictsCommand(list, destDir)];
+        conflictProc.running = false;
+        conflictProc.running = true;
         return list.length;
+    }
+    // The names that are already in the destination, answered.
+    //
+    // A helper that could not run at all (it is gone, the destination was
+    // unmounted under it) is NOT a reason to sit here waiting forever: there is
+    // no collision to ask about, so the transfer starts and reports whatever is
+    // actually wrong with the destination itself. Silence was the old outcome,
+    // and silence is the one answer a paste must never give.
+    function handleConflictCheck(output) {
+        const found = root.parseConflicts(String(output ?? ""));
+        const p = root.pendingTransfer;
+        if (found.length === 0) {
+            root.pendingTransfer = null;
+            if (p) root.runTransfer(p.sources, p.dest, p.move, p.cleanup, "keep");
+            return;
+        }
+        root.conflictEntries = found;
+        root.conflictAsking = true;
     }
     function answerConflict(policy) {
         const p = root.pendingTransfer;
@@ -4718,6 +5572,12 @@ Item {
         // temporary file and a number, and a status bar elides the useful half
         // if it comes second. Colons and dashes keep the cause recognisable.
         const hints = [
+            // A cut of something on a read-only device (a camera) lands the
+            // copy and cannot take the original with it. The copy IS there, so
+            // the sentence has to say that first or the person deletes nothing
+            // and copies it again.
+            [/copied but the original could not be removed/i,
+                Translation.tr("Copied — but the original could not be deleted from the source.")],
             [/text file busy|device or resource busy|resource busy/i,
                 Translation.tr("The file is in use — a program has it open.")],
             [/permission denied|operation not permitted/i,
@@ -4732,8 +5592,8 @@ Item {
                 Translation.tr("The name is too long for the destination.")],
             [/not a directory/i,
                 Translation.tr("A file is in the way of the destination.")],
-            [/input\/output error/i,
-                Translation.tr("The drive reported an I/O error.")]
+            [/input\/output error|transport endpoint is not connected/i,
+                Translation.tr("The drive stopped answering — unplug it and plug it back in.")]
         ];
         for (const h of hints)
             if (h[0].test(s)) return h[1];
@@ -4840,14 +5700,17 @@ Item {
     // Both formats a file copy can carry are read in ONE shell line: the GTK
     // flavour first -- it carries the ACTION ("copy" or "cut"), which the URI
     // list does not -- then text/uri-list, which every app that publishes files
-    // offers. The cut flag is only trusted from the GTK flavour: a URI-list
-    // paste is always treated as a copy, because moving another app's source
-    // without being asked destroys it.
+    // offers, then KDE's cut marker for a copy made in Dolphin or Konsole.
+    //
+    // A cut is trusted from GNOME's action or, when there is none, from KDE's
+    // "1". A plain URI list is always treated as a COPY, because moving another
+    // app's source without being asked destroys it.
     function parseAdoptedClipboard(text) {
         const lines = String(text ?? "").split("\n");
         let section = "";
         let cut = false;
         let gnomeActionSeen = false;
+        let kdeActionSeen = false;
         const paths = [];
         // BOTH flavours describe the SAME selection -- the gnome flavour and
         // the uri-list are two spellings of one copy -- so a file seen once is
@@ -4859,10 +5722,19 @@ Item {
             const line = lines[i].replace(/\r$/, "");
             if (line === "##GNOME##") { section = "g"; continue; }
             if (line === "##URIS##") { section = "u"; continue; }
+            if (line === "##KDE##") { section = "k"; continue; }
             if (line.length === 0) continue;
             if (section === "g" && !gnomeActionSeen) {
                 gnomeActionSeen = true;
                 cut = line.trim() === "cut";
+                continue;
+            }
+            // KDE's marker is one byte of action before the same URI list.
+            if (section === "k" && !kdeActionSeen) {
+                kdeActionSeen = true;
+                // GNOME's action wins when both are there -- it is the one
+                // every toolkit writes, and two answers must not fight.
+                if (!gnomeActionSeen) cut = line.trim() === "1";
                 continue;
             }
             if (line.startsWith("file://")) {
@@ -4894,9 +5766,32 @@ Item {
     // into the folder on screen.
     function pasteDestination() {
         const sel = root.selection;
-        if (sel.length === 1 && root.isDirPath(sel[0]))
+        if (sel.length === 1 && sel[0] !== root.revealedFolderPath
+                && root.isDirPath(sel[0]))
             return String(sel[0]);
         return root.currentFolderPath();
+    }
+    // The adopted desktop clipboard arrived: paste it through the normal path.
+    //
+    // Kept as its own function rather than folded into the sh() modes because
+    // this one CONTINUES a paste -- it calls pasteInto again, which may now go
+    // all the way to a transfer. That is the whole cross-drive flow: copy over
+    // there, Ctrl+V in here.
+    function handleAdoptedClipboard(output, dest) {
+        root.pendingPasteDest = "";
+        const list = root.parseAdoptedClipboard(String(output ?? ""));
+        if (list.length === 0) {
+            // Nothing on the desktop clipboard either. It used to clear the
+            // "Pasting…" note and stop, which is a keypress that leaves no
+            // trace anywhere -- the second half of "Ctrl+V does nothing".
+            // One line, and the same card a failed paste would raise.
+            root.statusNote = Translation.tr("Nothing to paste");
+            root.ipcSignalToast(Translation.tr("Nothing to paste"), "content_paste_off");
+            return;
+        }
+        root.clipboard = list;
+        const to = String(dest ?? "");
+        root.pasteInto(to.length > 0 ? to : root.currentFolderPath());
     }
     function pasteInto(dir) {
         const dest = String(dir ?? "").length > 0 ? String(dir) : root.pasteDestination();
@@ -4911,11 +5806,25 @@ Item {
             // cross-drive flow this window was asked for, so the local list is
             // a cache rather than the source of truth: an empty cache reads
             // the desktop's list first and then pastes through the same path.
-            root.pendingPasteDest = dest;
+            // Every flavour a file copy can carry, on its own process so a
+            // refresh cannot take the question away mid-read:
+            //   GNOME/GTK  x-special/gnome-copied-files  (the ACTION lives here)
+            //   KDE        application/x-kde-cutselection ("1" = cut, "0" = copy)
+            //   everyone   text/uri-list
+            // The `echo` before each marker is what separates them: `wl-paste
+            // --no-newline` leaves the last line unterminated, so without it the
+            // next marker arrives glued to the last path and is never matched --
+            // a copy from KDE or from a GTK app without a trailing newline then
+            // read as no clipboard at all.
+            pasteAdoptProc.output = "";
+            pasteAdoptProc.dest = dest;
             root.statusNote = Translation.tr("Pasting") + "…";
-            root.sh("echo '##GNOME##'; wl-paste --no-newline --type x-special/gnome-copied-files 2>/dev/null; "
-                + "echo '##URIS##'; wl-paste --no-newline --type text/uri-list 2>/dev/null",
-                "paste-adopt", dest);
+            pasteAdoptProc.command = ["bash", "-c",
+                "echo '##GNOME##'; wl-paste --no-newline --type x-special/gnome-copied-files 2>/dev/null; echo; "
+                + "echo '##URIS##'; wl-paste --no-newline --type text/uri-list 2>/dev/null; echo; "
+                + "echo '##KDE##'; wl-paste --no-newline --type application/x-kde-cutselection 2>/dev/null"];
+            pasteAdoptProc.running = false;
+            pasteAdoptProc.running = true;
             return;
         }
         // A cut is consumed by the paste; a copy stays on the clipboard, which
@@ -4931,6 +5840,14 @@ Item {
         // whole of the reported "cut and paste does not work".
         const cutting = root.clipboard.every(c => c.cut);
         const sources = root.clipboard.map(c => c.path);
+        // The drive is attached but not mounted: mount it, then paste. A tab
+        // restored onto an unmounted drive names a folder that does not exist
+        // yet, so without this the paste could only fail.
+        if (root.mountForTransfer({ kind: "paste", path: dest })) return;
+        // A camera or a phone takes no files (see deviceMountForPath): say so
+        // before the transfer starts, instead of letting rsync fail on a temp
+        // file and reporting the kernel's line.
+        if (root.refuseDeviceDestination(dest)) return;
         // A cut pasted back into the folder it was cut FROM is not a paste: every
         // source is already there, so the batch can only collide with itself.
         // Said plainly instead of asked about.
@@ -5056,6 +5973,12 @@ Item {
         const dest = root.dropPathKey(destDir);
         const work = root.dropWorkList(root.dropPathsOf(urls), dest, move);
         if (work.length === 0) return 0;
+        // Dropped onto a drive that is attached but not mounted: mount it and
+        // finish the drop afterwards, the same way a paste does.
+        if (root.mountForTransfer({ kind: "drop", path: dest, urls: urls, move: !!move }))
+            return work.length;
+        // Same answer a paste gets: a device mount is a place to read from.
+        if (root.refuseDeviceDestination(dest)) return 0;
         root.statusNote = (move ? Translation.tr("Moving") : Translation.tr("Copying")) + "…";
         root.startTransfer(work, dest, move, false);
         return work.length;
@@ -5100,6 +6023,11 @@ Item {
             root.sep(),
             { id: "togglePreviewPane", label: root.previewPane ? Translation.tr("Hide the preview pane") : Translation.tr("Show the preview pane"), icon: "preview", enabled: !root.pickerMode },
             { id: "toggleTilePreviews", label: root.tilePreviews ? Translation.tr("Hide file previews in tiles") : Translation.tr("Show file previews in tiles"), icon: "image", enabled: true },
+            // A working habit, not a per-folder view: it is the difference
+            // between a Drive folder opening from its cache and opening with a
+            // read. Kept next to the other View switches, in every folder, so
+            // it can be set without having to be inside one first.
+            { id: "toggleAutoSync", label: root.autoSyncNetwork ? Translation.tr("Read network folders only on Sync") : Translation.tr("Read network folders when opened"), icon: "cloud_sync", enabled: true },
             root.sep(),
             { id: "toggleHidden", label: root.showHidden ? Translation.tr("Hide hidden files") : Translation.tr("Show hidden files"), icon: "visibility", enabled: true },
             { id: "toggleExtensions", label: root.showExtensions ? Translation.tr("Hide file extensions") : Translation.tr("Show file extensions"), icon: "extension", enabled: true }
@@ -5120,6 +6048,10 @@ Item {
         return [
             ...root.createMenuItems(),
             root.sep(),
+            // The rewind row sits with the editing verbs, above Paste: it is
+            // the one action here about something that is no longer on screen,
+            // so it has to be findable without a row left to right-click.
+            root.rewindMenuItem(),
             { id: "paste", label: Translation.tr("Paste"), icon: "content_paste", enabled: true },
             { id: "selectAll", label: Translation.tr("Select all"), icon: "select_all", enabled: true },
             { id: "newTab", label: Translation.tr("Open in new tab"), icon: "tab", enabled: root.tabsAvailable && !root.atThisPc },
@@ -5134,6 +6066,7 @@ Item {
             { id: "viewTiles", label: Translation.tr("Tiles view"), icon: "grid_view", enabled: true },
             { id: "togglePreviewPane", label: root.previewPane ? Translation.tr("Hide the preview pane") : Translation.tr("Show the preview pane"), icon: "preview", enabled: !root.pickerMode },
             { id: "toggleTilePreviews", label: root.tilePreviews ? Translation.tr("Hide file previews in tiles") : Translation.tr("Show file previews in tiles"), icon: "image", enabled: true },
+            { id: "toggleAutoSync", label: root.autoSyncNetwork ? Translation.tr("Read network folders only on Sync") : Translation.tr("Read network folders when opened"), icon: "cloud_sync", enabled: true },
             { id: "toggleHidden", label: root.showHidden ? Translation.tr("Hide hidden files") : Translation.tr("Show hidden files"), icon: "visibility", enabled: true },
             { id: "toggleExtensions", label: root.showExtensions ? Translation.tr("Hide file extensions") : Translation.tr("Show file extensions"), icon: "extension", enabled: true },
             root.sep(),
@@ -5175,6 +6108,10 @@ Item {
             // than renaming only the row under the pointer (see menuTargets).
             { id: "rename", label: Translation.tr("Rename"), icon: "edit", enabled: root.menuTargets(p).length === 1 },
             { id: "trash", label: Translation.tr("Delete"), icon: "delete", enabled: true },
+            // A row's own menu carries the rewind too, but only when there IS
+            // something to take back: the folder's menu is where the button
+            // lives permanently, and a greyed row under every file is noise.
+            ...(root.rewindEntry ? [root.rewindMenuItem()] : []),
             root.sep(),
             { id: "copyPath", label: Translation.tr("Copy path"), icon: "link", enabled: true },
             { id: "terminal", label: Translation.tr("Open in terminal"), icon: "terminal", enabled: true },
@@ -5545,6 +6482,7 @@ Item {
         case "viewTiles": root.setViewMode("tiles"); break;
         case "togglePreviewPane": root.previewPane = !root.previewPane; break;
         case "toggleTilePreviews": root.tilePreviews = !root.tilePreviews; break;
+        case "toggleAutoSync": root.setAutoSyncNetwork(!root.autoSyncNetwork); break;
         case "toggleHidden": root.showHidden = !root.showHidden; break;
         case "toggleExtensions": root.showExtensions = !root.showExtensions; break;
         case "sortName": root.setSort(0); break;
@@ -5559,6 +6497,7 @@ Item {
         // right-clicked row -- see menuTargets().
         case "trash": root.trashItems(root.menuTargets(target)); break;
         case "delete": root.deleteItems(root.menuTargets(target)); break;
+        case "rewind": root.rewind(); break;
         case "copyPath": root.copyPath(root.menuTargets(target)); break;
         case "terminal": root.openInTerminal(target); break;
         case "openTerminalDevice": if (vol) root.openInTerminal(vol.mountpoint); break;
@@ -5962,7 +6901,13 @@ Item {
     function answerSave(path) {
         const p = String(path ?? "");
         if (p.length === 0) return;
-        root.pickerAccepted([root.fileUri(p)]);
+        // `uriFor`, not `fileUri`: this string leaves the desktop and is
+        // parsed by the calling app, so a space in the name has to be
+        // percent-encoded the way the portal contract says
+        // (`file:///home/me/My%20File.png`). `fileUri` is for things Qt
+        // already understands, and a raw space in a portal answer is read as
+        // the end of the URI -- or as an unsupported file.
+        root.pickerAccepted([root.uriFor(p)]);
     }
     function acceptSaveReplace() {
         if (!root.confirmingSave) return;
@@ -6024,13 +6969,13 @@ Item {
         if (root.pickerDirectory) {
             // A folder picker's answer is the folder being LOOKED AT, which is
             // why the Open button is the only way to say yes here.
-            root.pickerAccepted([root.fileUri(root.currentFolderPath())]);
+            root.pickerAccepted([root.uriFor(root.currentFolderPath())]);
             return;
         }
         if (root.selection.length === 0) return;
         // Several files at once is a valid answer for a file picker, so a
-        // multi-selection is handed over whole.
-        root.pickerAccepted(root.selection.map(p => root.fileUri(p)));
+        // multi-selection is handed over whole -- encoded, one URI per file.
+        root.pickerAccepted(root.selection.map(p => root.uriFor(p)));
     }
 
     // ── Breadcrumbs ─────────────────────────────────────────────────────
@@ -6694,8 +7639,31 @@ Item {
                         id: tabsRepeater
                         model: root.tabs
                         delegate: Rectangle {
+                            id: tabChipRect
                             required property var modelData
                             required property int index
+                            // The chip under the pointer, mid-drag: it rides a
+                            // translate instead of its layout slot, sits above
+                            // its neighbours, and lifts a hair so the slot it
+                            // came from reads as an empty one.
+                            readonly property bool tabDragging: root.tabDragFrom === index
+                            z: tabDragging ? 2 : 0
+                            scale: tabDragging ? 1.03 : 1
+
+                            // Two different motions on one axis: the dragged
+                            // chip rides the pointer, and every other chip
+                            // glides into the place the drop would leave it in,
+                            // so the row opens a gap instead of letting the
+                            // dragged title print through its neighbours.
+                            transform: Translate {
+                                x: tabChipRect.tabDragging
+                                    ? root.tabDragOffset
+                                    : root.tabShiftAt(index)
+                                Behavior on x {
+                                    enabled: !tabChipRect.tabDragging
+                                    animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(this)
+                                }
+                            }
                             // implicitHeight, not Layout.preferredHeight:
                             // this Row is a plain Row inside the lane, and a
                             // plain Row sizes its children from their
@@ -6709,67 +7677,53 @@ Item {
                             // chrome the folder could be using.
                             implicitWidth: Math.min(176, tabText.implicitWidth + 40)
                             radius: Appearance.rounding.small
-                            // Tabs you can SEE: the chips are mixed LIGHTER
-                            // than the window's own grey (colTerminalSurfaceSolid,
-                            // #141414 in dark). The earlier alternating blacks
-                            // (#0D0D0D and #070707 on #141414) sat within a few
-                            // levels of the surface and read as no chips at all.
-                            //
-                            // ColorUtils.mix(c1, c2, p) is p of c1, so the light
-                            // tone is first and p is its share: 8% for even
-                            // tabs and 14% for odd. A hairline outline bounds
-                            // each chip so the edge survives on a bright
-                            // wallpaper too.
-                            //
-                            // The open folder keeps THE BAR'S OWN COLOUR and
-                            // joins the address bar through the baseline break:
-                            // the chip, the hairline (erased for its span) and
-                            // the bar below are one continuous surface, exactly
-                            // like a browser's active tab. The primary bar on
-                            // its left is the accent that marks it.
-                            readonly property color tabSurface: Appearance.colors.colTerminalSurfaceSolid
-                            readonly property color tabShade: CF.ColorUtils.mix(
-                                Appearance.colors.colOnLayer0, tabSurface,
-                                index % 2 === 0 ? 0.08 : 0.14)
+                            // The chip is a LABEL ON THE WINDOW, not a key
+                            // pushed up out of it. It used to be a pale block
+                            // with a 1 px outline (8% / 14% of the text colour
+                            // over the surface), and against the folder below
+                            // -- which is the same surface -- that read as a
+                            // separate band cut off under the window's top
+                            // edge. Nothing here is filled at rest now: the
+                            // title alone marks a tab, a whisper of the text
+                            // colour answers the pointer, and the open tab
+                            // carries a shade you have to look for plus the
+                            // accent bar. No outline at all -- the hairline
+                            // was the other half of the hard edge.
                             readonly property bool tabActive: index === root.activeTab
-                            // Whatever the alternation gives this chip is what
-                            // it keeps when it becomes the open one: a tab is
-                            // not a status light. (Hover stays a hover -- the
-                            // bridge below reads this very property, so the
-                            // join follows even that.)
-                            // The open chip IS the toolbar's colour and keeps
-                            // it under the pointer: a hover lift here would
-                            // break the one continuous surface that makes it
-                            // read as open. The closed chips keep their hover.
-                            color: tabActive
-                                ? tabSurface
-                                : (tabHover.containsMouse
-                                    ? CF.ColorUtils.mix(Appearance.colors.colOnLayer0, tabShade, 0.12)
-                                    : tabShade)
-                            border.width: 1
-                            border.color: tabActive
-                                ? CF.ColorUtils.transparentize(Appearance.colors.colOutlineVariant, 0.8)
-                                : CF.ColorUtils.mix(Appearance.colors.colOutlineVariant, tabShade, 0.55)
+                            // transparentize(c, p) leaves (1 - p) of the
+                            // alpha, so these are 10% and 5.5% of the text
+                            // colour over whatever is behind -- a tint, not a
+                            // fill.
+                            color: tabDragging
+                                // A dragged chip is a card BETWEEN the window
+                                // and the pointer: it needs its own opaque
+                                // plate, or its title and the neighbour's are
+                                // drawn through each other. The colour is the
+                                // window's own, so the chip looks exactly as it
+                                // did -- it just stops being see-through.
+                                ? Appearance.colors.colTerminalSurfaceSolid
+                                : (tabActive
+                                    ? CF.ColorUtils.transparentize(Appearance.colors.colOnLayer0, 0.90)
+                                    : (tabHover.containsMouse
+                                        ? CF.ColorUtils.transparentize(Appearance.colors.colOnLayer0, 0.945)
+                                        : "transparent"))
+                            // A fraction of a fill, not a border: {width: 0}
+                            // would still leave the Rectangle allocating its
+                            // own edge, and the whole point is that there is
+                            // no edge to see. The dragged chip is the one
+                            // exception: its plate is a real edge in the air.
+                            border.width: tabDragging ? 1 : 0
+                            border.color: CF.ColorUtils.transparentize(Appearance.colors.colOutlineVariant, 0.45)
                             // A tab title is cut at the tab's own wall: the
                             // 210 px cap is the tab's width, and the title stops
                             // there (elided) instead of running on through the
                             // close glyph and the next tab -- MEASURED before
                             // this: a 124 px slot painting 381 px at 0.3
                             // opacity, over two other tabs and the "+".
-                            // Squares the chip's BOTTOM: a Rectangle rounds
-                            // all four corners, and a browser tab is round on
-                            // top and flat where it meets the line. This
-                            // fills the two bottom corner arcs with the chip's
-                            // own colour, so the bottom edge runs straight
-                            // into the baseline instead of hovering over it
-                            // with rounded feet.
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                height: Appearance.rounding.small
-                                color: parent.color
-                            }
+                            // (The flat-bottom filler that used to sit here
+                            // squared the chip's feet onto the baseline; with
+                            // no fill to square there is nothing under the
+                            // title but the window.)
                             CutLabel {
                                 id: tabText
                                 anchors.left: parent.left
@@ -6793,8 +7747,26 @@ Item {
                                 // between them, and the strip's own chips are
                                 // short nouns, not sentences.
                                 font.pixelSize: Appearance.font.pixelSize.smallie
-                                color: Appearance.colors.colOnLayer0
+                                // The open tab is the one at full strength;
+                                // the others are the same ink held back, so the
+                                // strip reads as one quiet row of names and
+                                // the folder you are in is the lit one.
+                                color: (tabActive || tabChipRect.tabDragging)
+                                    ? Appearance.colors.colOnLayer0
+                                    : (tabHover.containsMouse
+                                        ? CF.ColorUtils.transparentize(Appearance.colors.colOnLayer0, 0.12)
+                                        : CF.ColorUtils.transparentize(Appearance.colors.colOnLayer0, 0.34))
                             }
+                            // Whether the pointer is over the X's own hit box.
+                            // It is a BOX INSIDE the chip's single MouseArea
+                            // now, not a second MouseArea stacked on top of
+                            // it. That second area (22 px down the right
+                            // edge) took the PRESS -- so on a short chip like
+                            // "release" half the tab could not be grabbed at
+                            // all, and a drag started there did nothing.
+                            readonly property bool overClose: tabHover.containsMouse
+                                && tabHover.mouseX > width - 24
+                                && !tabDragging
                             MaterialSymbol {
                                 id: tabCloseGlyph
                                 anchors.right: parent.right
@@ -6807,8 +7779,9 @@ Item {
                                 // and its join to the bar below, not by
                                 // recolouring its furniture. Under the pointer
                                 // it brightens instead, because it is a real
-                                // target now (see tabClose).
-                                color: tabClose.containsMouse
+                                // target (the press's x decides in the chip's
+                                // own MouseArea: see onClicked).
+                                color: tabChipRect.overClose
                                     ? Appearance.colors.colOnLayer0
                                     : Appearance.m3colors.m3outline
                             }
@@ -6836,39 +7809,71 @@ Item {
                                 radius: 1.5
                                 color: Appearance.colors.colPrimary
                             }
+                            // ── Click to open, drag to reorder ───────────────
+                            //
+                            // One MouseArea holds the grab for both: a press
+                            // that stays within 6px is a click (open the tab,
+                            // middle click closes), a press that moves further
+                            // is a reorder. `preventStealing` is what keeps the
+                            // strip's own Flickable from eating the horizontal
+                            // drag before it starts.
                             MouseArea {
                                 id: tabHover
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: mouse => {
-                                    if (mouse.button === Qt.LeftButton) root.selectTab(index);
-                                    else root.closeTab(index);
+                                cursorShape: tabHover.wasDrag
+                                    ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                preventStealing: true
+                                property real pressLocalX: 0
+                                property real pressLocalY: 0
+                                property bool wasDrag: false
+
+                                onPressed: mouse => {
+                                    pressLocalX = mouse.x;
+                                    pressLocalY = mouse.y;
+                                    wasDrag = false;
+                                    root.tabPresses += 1;
                                 }
-                            }
-                            // ── The X, which had no click of its own ──────────
-                            // The chip's MouseArea covers the WHOLE chip, so a
-                            // click on the close glyph was a left click on the
-                            // tab -- it selected the tab it was meant to close,
-                            // and the X read as decoration. This is that
-                            // target: a band down the right edge, drawn last so
-                            // it takes the click before the chip does (later
-                            // siblings are on top), wide enough to hit without
-                            // aiming and clear of the title's wall (the text
-                            // stops 39 px from the right, this band starts 24).
-                            // The last tab is still refused by closeTab -- there
-                            // would be nothing left on screen.
-                            MouseArea {
-                                id: tabClose
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                width: 22
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.closeTab(index)
+                                onPositionChanged: mouse => {
+                                    if (!pressed) return;
+                                    root.tabMoves += 1;
+                                    if (!wasDrag) {
+                                        // EITHER axis arms the drag: a hand
+                                        // that pulls a tab out sideways starts
+                                        // with a little down-and-over, and the
+                                        // old test only looked at x -- so a
+                                        // slightly diagonal grab sat there
+                                        // doing nothing until it straightened
+                                        // out. 4 px on the larger axis, the
+                                        // step a pointer has to travel before a
+                                        // click stops being a click.
+                                        const movedX = Math.abs(mouse.x - pressLocalX);
+                                        const movedY = Math.abs(mouse.y - pressLocalY);
+                                        if (movedX < 4 && movedY < 4) return;
+                                        wasDrag = true;
+                                        root.beginTabDrag(index, pressLocalX);
+                                    }
+                                    root.updateTabDrag(tabChipRect.x, mouse.x);
+                                }
+                                onReleased: if (wasDrag) root.endTabDrag()
+                                onCanceled: {
+                                    if (wasDrag) root.endTabDrag();
+                                    wasDrag = false;
+                                }
+                                onClicked: mouse => {
+                                    if (wasDrag) { wasDrag = false; return; }
+                                    if (mouse.button !== Qt.LeftButton) {
+                                        root.closeTab(index);
+                                        return;
+                                    }
+                                    // The X is a hit box inside this press, not
+                                    // a control layered over it (see
+                                    // `overClose`): 24 px down the right edge
+                                    // close, everywhere else open.
+                                    if (mouse.x > tabChipRect.width - 24) root.closeTab(index);
+                                    else root.selectTab(index);
+                                }
                             }
                         }
                     }
@@ -6895,6 +7900,23 @@ Item {
                         height: 28
                         onActivated: root.newTab("")
                     }
+                }
+
+                // Where the dragged chip will land. A sibling of the Row rather
+                // than a child: a Row lays out everything in it, so a caret
+                // inside would push the chips around as it moved. In the lane's
+                // own coordinates it tracks `tabCaretX()` (the Row's slot
+                // arithmetic), minus the lane's own scroll.
+                Rectangle {
+                    id: tabDropCaret
+                    visible: root.tabDragFrom >= 0
+                    x: root.tabCaretX() - tabLane.contentX
+                    y: (28 - height) / 2
+                    width: 3
+                    height: 22
+                    radius: 1.5
+                    color: Appearance.colors.colPrimary
+                    z: 5
                 }
             }
             // The "+" used to stand here, on the far side of a fill-width
@@ -6928,6 +7950,52 @@ Item {
             color: "transparent"
             FocusRing { area: "address" }
 
+            // ── The gap in the baseline ────────────────────────────────────
+            //
+            // The hairline below is the line the chips STAND on. A chip that
+            // is being dragged is not standing on it any more -- it is off the
+            // row, following the pointer -- so the line has to break behind it:
+            // shown before the chip and after it, never through it. The gap is
+            // the dragged chip's own box, measured live from its slot plus the
+            // translate it carries.
+            //
+            // Two segments rather than a strip painted over the line: the
+            // window behind the chips is not a colour this file owns (it can
+            // be translucent over a wallpaper), so nothing here guesses at it.
+            property bool gapOn: false
+            property real gapX0: 0
+            property real gapX1: 0
+
+            function updateTabGap() {
+                if (!root.tabsAvailable || root.tabDragFrom < 0) {
+                    gapOn = false;
+                    return;
+                }
+                const d = tabsRepeater.itemAt(root.tabDragFrom);
+                const l = tabLane.mapToItem(addressBar, 0, 0);
+                if (!d || !l) {
+                    gapOn = false;
+                    return;
+                }
+                // Centre from the slot and the drag's translate, width from the
+                // chip's own (it lifts by 3% while dragging, and a gap one pixel
+                // narrower than the chip shows as a nick in its edge).
+                const centre = d.x + d.width / 2 + root.tabDragOffset;
+                const w = d.width * d.scale;
+                const left = l.x + centre - w / 2 - tabLane.contentX;
+                // Clipped to what the lane actually shows: flicked partly out
+                // of view, the gap follows the visible part of the chip.
+                const x0 = Math.max(l.x, left);
+                const x1 = Math.min(l.x + tabLane.width, left + w);
+                if (x1 - x0 < 2) {
+                    gapOn = false;
+                    return;
+                }
+                gapX0 = x0;
+                gapX1 = x1;
+                gapOn = true;
+            }
+
             // ── The baseline the tabs sit on ────────────────────────
             // A browser's tab bar is a LINE that the chips stand ON, not a
             // strip of floating pills. The chips are squared flat at the
@@ -6951,9 +8019,27 @@ Item {
                 // extent is the bar's own: the chips sit inside the same 6 px
                 // inset, so the line runs edge to edge under them.
                 anchors.left: parent.left
+                height: 1
+                // Stops at the dragged chip (see updateTabGap): the line runs
+                // up to it, and the tail below picks up on its far side.
+                width: addressBar.gapOn ? Math.max(0, addressBar.gapX0) : parent.width
+                // Half strength: a hairline the tabs stand on, not a rule
+                // that fences the strip off from the folder below it.
+                color: CF.ColorUtils.transparentize(Appearance.colors.colOutlineVariant, 0.55)
+            }
+            // The line on the far side of the dragged chip -- absent whenever
+            // nothing is being dragged, which is what makes the break only ever
+            // appear under a chip that is off the row.
+            Rectangle {
+                id: tabBaselineTail
+                visible: root.tabsAvailable && addressBar.gapOn
+                    && parent.width - addressBar.gapX1 > 1
+                anchors.bottom: parent.top
+                anchors.bottomMargin: root.addressBarTopMargin
                 anchors.right: parent.right
                 height: 1
-                color: Appearance.colors.colOutlineVariant
+                width: Math.max(0, parent.width - addressBar.gapX1)
+                color: tabBaseline.color
             }
             Rectangle {
                 id: tabBridge
@@ -7007,20 +8093,33 @@ Item {
             }
             Connections {
                 target: tabLane
-                function onContentXChanged() { addressBar.updateTabBridge() }
-                function onWidthChanged() { addressBar.updateTabBridge() }
+                function onContentXChanged() {
+                    addressBar.updateTabBridge();
+                    addressBar.updateTabGap();
+                }
+                function onWidthChanged() {
+                    addressBar.updateTabBridge();
+                    addressBar.updateTabGap();
+                }
             }
             Connections {
                 target: root
                 function onActiveTabChanged() { addressBar.updateTabBridge() }
                 function onTabsChanged() { addressBar.updateTabBridge() }
+                // The drag itself: the gap has to follow the chip as it moves,
+                // and close again the moment the drag ends.
+                function onTabDragFromChanged() { addressBar.updateTabGap() }
+                function onTabDragOffsetChanged() { addressBar.updateTabGap() }
             }
             Connections {
                 // A chip's own width moves with its title (a rename, a longer
                 // folder name) and every tab before it shifts when one closes:
                 // the bridge tracks the ROW's extent, not only the tab list.
                 target: tabsRow
-                function onChildrenRectChanged() { addressBar.updateTabBridge() }
+                function onChildrenRectChanged() {
+                    addressBar.updateTabBridge();
+                    addressBar.updateTabGap();
+                }
             }
             Component.onCompleted: Qt.callLater(addressBar.updateTabBridge)
 
@@ -7676,6 +8775,26 @@ Item {
                 }
                 QuietCommand { label: Translation.tr("Delete"); tip: Translation.tr("Delete"); enabled: root.hasSelection; visible: !root.pickerMode; onActivated: root.trashItems(root.selection) }
                 QuietCommand { label: Translation.tr("Refresh"); tip: Translation.tr("Refresh"); visible: !root.pickerMode; onActivated: root.refresh() }
+                // ── Sync ────────────────────────────────────────────────
+                // Only inside a network folder, and the only control that
+                // reads one. Walking into Google Drive answers from the cache
+                // and stops there; this is the gesture that asks the mount for
+                // the truth. It is also the button the file-OPEN dialog needs,
+                // which is why it is not hidden in picker mode the way the file
+                // commands are.
+                QuietCommand {
+                    id: syncCommand
+                    label: root.remoteLoading
+                        ? Translation.tr("Syncing") + "\u2026"
+                        : Translation.tr("Sync")
+                    primary: root.remoteNotLoaded
+                    tip: root.remoteNotLoaded
+                        ? Translation.tr("Load this folder from the network drive")
+                        : Translation.tr("Read this folder again from the network drive")
+                    enabled: root.remoteListing && !root.remoteLoading
+                    visible: root.remoteListing
+                    onActivated: root.syncRemote()
+                }
                 Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 20; color: Appearance.colors.colOutlineVariant; visible: !root.pickerMode }
                 IconButton {
                     id: sortBtn
@@ -8790,15 +9909,39 @@ Item {
                                     // 40 MP photos from being decoded at full size
                                     // hundreds of times -- and a clip from being
                                     // scanned hundreds of times, since its frame comes
-                                    // out of the same cache. Everything else (folders,
-                                    // documents, archives) keeps its icon.
+                                    // out of the same cache. A PDF is its first page and
+                                    // a document its opening text; folders and archives
+                                    // keep their icon.
                                     Item {
                                         Layout.alignment: Qt.AlignHCenter
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
+                                        // The picture is on its way -- being
+                                        // downloaded on a network mount, queued
+                                        // behind other tiles, or converted (a
+                                        // Google Doc). The tile is NOT empty and
+                                        // NOT broken: something has to say so.
+                                        // Without this the square sat blank, and
+                                        // a 35 KB PNG that took a few seconds to
+                                        // cross the network looked exactly like a
+                                        // file with no preview at all.
+                                        readonly property bool previewPending: tilePreview.item !== null
+                                            && !tilePreview.item.hasPicture
+                                            && !tilePreview.item.undecodable
                                         MaterialSymbol {
                                             anchors.centerIn: parent
-                                            visible: !tilePreview.active || tilePreview.item === null || tilePreview.item.undecodable
+                                            // The icon stays while the picture is
+                                            // being fetched -- dimmed, because it
+                                            // is a stand-in and not the answer --
+                                            // and steps aside the moment the
+                                            // picture decodes.
+                                            visible: !tilePreview.active || tilePreview.item === null
+                                                || tilePreview.item.undecodable
+                                                || parent.previewPending
+                                            opacity: parent.previewPending ? 0.4 : 1
+                                            Behavior on opacity {
+                                                NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+                                            }
                                             text: modelData.icon
                                             // The icon grows with the tile, the same way
                                             // the picture does: 40 px at the smallest
@@ -8807,10 +9950,36 @@ Item {
                                             iconSize: Math.max(40, Math.min(128, Math.round((tilesView.cellHeight - 62) * 0.65)))
                                             color: modelData.isDir ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer1
                                         }
+                                        // The moving half of that answer: a page
+                                        // render or a download is a second or
+                                        // more, and a still dim icon reads as
+                                        // "disabled". Only on a network folder,
+                                        // where the wait is long enough to
+                                        // need it -- a local decode is a flicker
+                                        // and a spinner there would be noise.
+                                        MaterialLoadingIndicator {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            anchors.top: parent.verticalCenter
+                                            anchors.topMargin: Math.round((tilesView.cellHeight - 62) * 0.65) / 2 + 6
+                                            implicitSize: 16
+                                            visible: root.remoteListing && parent.previewPending
+                                                && tilePreview.active
+                                            loading: visible
+                                        }
                                         Loader {
                                             id: tilePreview
                                             anchors.fill: parent
-                                            active: root.tilePreviews && modelData.preview
+                                            // On a network folder (Drive, a phone) a tile is a
+                                            // DOWNLOAD: the decoder reads the original through
+                                            // rclone. It is not switched off -- a folder of
+                                            // pictures with no pictures in it is the report this
+                                            // answers -- but a remote thumbnail is metered by
+                                            // ThumbnailQueue (two picture slots, niced, and one
+                                            // heavy lane for a page render or a document
+                                            // extraction) so the mount keeps answering the
+                                            // listing and the scroll behind it. `tilePreviewable`
+                                            // is where the KIND and the size cap are decided.
+                                            active: root.tilePreviews && root.tilePreviewable(modelData)
                                             // Built in the DELEGATE's context, not at the
                                             // file level: `modelData` only exists here.
                                             sourceComponent: Component {
@@ -8818,6 +9987,21 @@ Item {
                                                     id: tileThumb
                                                     anchors.fill: parent
                                                     sourcePath: modelData.path
+                                                    remoteSource: root.remoteListing
+                                                    // A Google Doc has nothing on
+                                                    // the mount to read; the page
+                                                    // comes from an export. That is
+                                                    // slow (a conversion, seconds
+                                                    // to tens of seconds) and it
+                                                    // waits in the heavy lane with
+                                                    // the page renders, one at a
+                                                    // time -- see isCloudDoc.
+                                                    cloudDoc: root.isCloudDoc(modelData)
+                                                    generateThumbnail: true
+                                                    // A page render reads the document;
+                                                    // it waits in its own lane rather
+                                                    // than competing with pictures.
+                                                    remoteHeavy: root.tilePreviewHeavy(modelData)
                                                     // A clip is drawn as one of its
                                                     // own frames, so a folder of
                                                     // videos reads as a wall of
@@ -8830,11 +10014,7 @@ Item {
                                                     // scripts/system/file-thumbnail.sh
                                                     // into the same cache.
                                                     pdfPage: root.previewKindFor(modelData) === "pdf"
-                                                    docPage: {
-                                                        const k = root.previewKindFor(modelData);
-                                                        return k === "office" || k === "markdown"
-                                                            || root.docPreviewExts.indexOf(root.suffixOf(modelData.name)) !== -1;
-                                                    }
+                                                    docPage: root.tileTextPage(modelData)
                                                     fillMode: Image.PreserveAspectFit
                                                 }
                                             }
@@ -8977,15 +10157,17 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             text: root.listingSlow
                                 ? root.listingLine
-                                : (root.currentMtpVolume !== null
-                                    ? root.mtpUnlockHint(root.currentMtpVolume.mtp)
-                                    : (root.filter.length > 0
-                                        ? (root.findRunning || (root.findQuery.length > 0 && !root.findFinished)
-                                            ? Translation.tr("Nothing here — searching the rest of your home…")
-                                            : (root.rawCount > 0
-                                                ? Translation.tr("No items here or anywhere in your home match")
-                                                : Translation.tr("No items match your search")))
-                                        : Translation.tr("This folder is empty")))
+                                : (root.remoteNotLoaded
+                                    ? Translation.tr("Not loaded from the network drive yet — press Sync to read this folder")
+                                    : (root.currentMtpVolume !== null
+                                        ? root.mtpUnlockHint(root.currentMtpVolume.mtp)
+                                        : (root.filter.length > 0
+                                            ? (root.findRunning || (root.findQuery.length > 0 && !root.findFinished)
+                                                ? Translation.tr("Nothing here — searching the rest of your home…")
+                                                : (root.rawCount > 0
+                                                    ? Translation.tr("No items here or anywhere in your home match")
+                                                    : Translation.tr("No items match your search")))
+                                            : Translation.tr("This folder is empty"))))
                             font.pixelSize: Appearance.font.pixelSize.small
                             color: Appearance.colors.colSubtext
                             // ── Empty space: the folder's own menu ──────────
@@ -8999,6 +10181,16 @@ Item {
                             // working press target in this file sits (the drive
                             // rows, the header cells, the nav rows); the pane
                             // and view catchers below cover the rest.
+                            // A prompt nobody can act on is a dead end: in a
+                            // network folder nothing has been read from, the
+                            // whole empty pane IS the Sync button.
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton
+                                enabled: root.remoteNotLoaded
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.syncRemote()
+                            }
                             MouseArea {
                                 id: emptySpaceArea
                                 anchors.fill: parent
@@ -9205,17 +10397,41 @@ Item {
                             // No floor: in a short pane the picture shrinks
                             // instead of pushing the name row out of the card.
                             Layout.minimumHeight: 0
+                            // "page" too: on a network folder a PDF, a document
+                            // and a Google Doc are drawn here as a rendered
+                            // page, through the same widget and the same cache
+                            // the tile uses.
                             visible: root.previewView === "image" || root.previewView === "video"
+                                || root.previewView === "page"
                             Loader {
                                 id: previewImageLoader
                                 anchors.fill: parent
                                 active: root.previewView === "image" || root.previewView === "video"
+                                    || root.previewView === "page"
                                 sourceComponent: Component {
                                     ThumbnailImage {
                                         id: previewImage
                                         anchors.fill: parent
                                         sourcePath: root.previewEntryPath
+                                        // Remote, so it is niced and never falls
+                                        // back to the full original -- and
+                                        // IMMEDIATE, because this is the ONE file
+                                        // the person selected rather than one of
+                                        // forty tiles: it does not queue behind
+                                        // them.
+                                        remoteSource: root.remoteListing
+                                        remoteImmediate: true
                                         videoFrame: root.previewView === "video"
+                                        // A page render: the first page of a PDF,
+                                        // or a document's opening text. A Google
+                                        // Doc is the same page, fetched as an
+                                        // export first (see gdoc-export.sh).
+                                        pdfPage: root.previewView === "page"
+                                            && root.previewKind === "pdf"
+                                        docPage: root.previewView === "page"
+                                            && root.tileTextPage(root.previewEntry)
+                                        cloudDoc: root.previewView === "page"
+                                            && root.isCloudDoc(root.previewEntry)
                                         fillMode: Image.PreserveAspectFit
                                     }
                                 }
@@ -9231,6 +10447,44 @@ Item {
                                 text: root.previewView === "video" ? "movie" : "broken_image"
                                 iconSize: 40
                                 color: Appearance.m3colors.m3outline
+                            }
+                            // Nothing is there YET: a page takes a moment (for a
+                            // Google Doc, tens of seconds of conversion on
+                            // Google's side), and on a network folder even an
+                            // image is a download. So the box says what it is
+                            // waiting for, with a spinner, instead of sitting
+                            // blank -- which is what made a slow picture look
+                            // like a broken one. Locally a decode is a flicker,
+                            // so the words are for pages and for the network.
+                            Column {
+                                anchors.centerIn: parent
+                                width: parent.width
+                                spacing: 8
+                                readonly property bool waiting: previewImageLoader.item !== null
+                                    && !previewImageLoader.item.hasPicture
+                                    && (root.previewView === "page" || root.remoteListing)
+                                visible: waiting
+                                MaterialLoadingIndicator {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    implicitSize: 28
+                                    visible: !(previewImageLoader.item
+                                        && previewImageLoader.item.undecodable)
+                                    loading: visible
+                                }
+                                StyledText {
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    text: (previewImageLoader.item && previewImageLoader.item.undecodable)
+                                        ? Translation.tr("No preview for this file")
+                                        : (previewImageLoader.item && previewImageLoader.item.cloudDoc
+                                            ? Translation.tr("Fetching this document from Google Drive") + "…"
+                                            : (root.remoteListing
+                                                ? Translation.tr("Fetching from Google Drive") + "…"
+                                                : Translation.tr("Rendering") + "…"))
+                                    font.pixelSize: Appearance.font.pixelSize.smallest
+                                    color: Appearance.colors.colSubtext
+                                }
                             }
                         }
 
@@ -9286,7 +10540,7 @@ Item {
                                     id: previewTextBody
                                     width: parent.width
                                     text: root.previewText.length > 0 ? root.previewText
-                                        : Translation.tr("Reading") + "…"
+                                        : (root.previewNote.length > 0 ? "" : Translation.tr("Reading") + "…")
                                     font.family: Appearance.font.family.monospace
                                     font.pixelSize: Appearance.font.pixelSize.smallest
                                     color: Appearance.colors.colOnLayer0
@@ -9857,6 +11111,11 @@ Item {
                                 return root.statusError;
                             if (root.listingSlow)
                                 return root.listingLine;
+                            // Say WHICH folder is on screen but unread, so an
+                            // empty pane over Drive is never read as an empty
+                            // Drive folder.
+                            if (root.remoteNotLoaded)
+                                return Translation.tr("Not synced") + " · " + root.listingTargetName;
                             const n = root.rows.length;
                             const sel = root.selection.length;
                             let s = n + " " + (n === 1 ? Translation.tr("item") : Translation.tr("items"));
@@ -10956,6 +12215,15 @@ Item {
         enabled: root.selection.length === 1 && !root.pickerMode
         onActivated: root.beginRename(root.selection[0])
     }
+    // The same verb on the chord most people reach for. One gate for both:
+    // EXACTLY one item selected, so a multiple selection is left alone instead
+    // of being renamed as a group (the prompt names one path, not a set). The
+    // card opens with the name selected, so typing replaces it.
+    Shortcut {
+        sequence: "Ctrl+R"
+        enabled: root.selection.length === 1 && !root.pickerMode
+        onActivated: root.beginRename(root.selection[0])
+    }
     Shortcut {
         sequence: "Delete"
         enabled: root.hasSelection && !root.pickerMode
@@ -10983,6 +12251,16 @@ Item {
         enabled: !root.pickerMode
         // The selected folder, when there is one -- see pasteDestination.
         onActivated: root.pasteInto(root.pasteDestination())
+    }
+    // Rewind, on the chord every file manager puts it on. Enabled with no
+    // selection and in any folder, because what it acts on is not on screen --
+    // it is the delete or rename that was just made. The two typing areas are
+    // excluded so Ctrl+Z inside them stays the text field's own undo.
+    Shortcut {
+        sequence: "Ctrl+Z"
+        enabled: !root.pickerMode && !root.renaming && !root.editingPath
+            && root.focusArea !== "search" && root.focusArea !== "address"
+        onActivated: root.rewind()
     }
     Shortcut {
         sequence: "Ctrl+Shift+N"
@@ -12243,7 +13521,10 @@ Item {
         { label: Translation.tr("Pictures"), icon: "image", path: root.homeDir + "/Pictures" },
         { label: Translation.tr("Music"), icon: "music_note", path: root.homeDir + "/Music" },
         { label: Translation.tr("Videos"), icon: "movie", path: root.homeDir + "/Videos" },
-        { label: Translation.tr("File system"), icon: "hard_drive", path: "/" }
+        { label: Translation.tr("File system"), icon: "hard_drive", path: "/" },
+        // Last, where Explorer keeps it, and the same folder Delete uses -- a
+        // file swept out of ~/Temp (ii-temp-cleanup) shows up here.
+        { label: Translation.tr("Recycle bin"), icon: "delete", path: root.trashDir }
     ]
 
     // ── Scriptable state ────────────────────────────────────────────────
@@ -12269,6 +13550,18 @@ Item {
             historyLength: root.history.length,
             tabs: root.tabs.length,
             activeTab: root.activeTab,
+            // The order the chips are DRAWN in, and what the drag machinery is
+            // doing -- so a reorder can be checked from a terminal instead of
+            // by eye.
+            tabOrder: root.tabs.map(t => root.tabLabel(t)),
+            tabDrag: {
+                from: root.tabDragFrom,
+                drop: root.tabDropIndex,
+                offset: Math.round(root.tabDragOffset),
+                presses: root.tabPresses,
+                moves: root.tabMoves,
+                log: root.tabDragLog
+            },
             // ── The tab strip as it is drawn ────────────────────────────
             // The "+" is the next tab and has to sit AT THE TABS (asked
             // 2026-11-12), so the assertion is addX against the last chip's
@@ -12334,7 +13627,16 @@ Item {
                 status: folderModel.status,
                 loading: root.listingLoading,
                 slow: root.listingSlow,
-                line: statusLabel.text
+                line: statusLabel.text,
+                // The network half: whether this folder is drawn from the cache
+                // (remote), whether nothing has been read from it yet
+                // (notLoaded), whether a read is running (syncing), and how much
+                // of the Drive tree this session already knows.
+                remote: root.remoteListing,
+                notLoaded: root.remoteNotLoaded,
+                syncing: root.remoteLoading,
+                autoSync: root.autoSyncNetwork,
+                cachedFolders: Object.keys(root.remoteCache).length
             },
             // The transfer line, as it is drawn: the numbers the header shows,
             // whether it is up, and how wide its fill is against its track.
@@ -12543,7 +13845,8 @@ Item {
     // anything is installed that can read one.
     function probeMtp() {
         return JSON.stringify({
-            mounter: root.mtpMounter ? "aft-mtp-mount" : "missing",
+            mounter: root.mtpMounter.length > 0 ? root.mtpMounter : "missing",
+            mountScript: root.mtpMountScript,
             script: root.mtpScanScript,
             root: root.mtpRoot,
             devices: root.mtpDevices.map(d => ({
@@ -14123,6 +15426,9 @@ Item {
         }
     }
     Component.onCompleted: {
+        // The Recycle bin row is in Quick access from the first launch, so its
+        // folder has to exist before the first thing is ever trashed.
+        Quickshell.execDetached(["mkdir", "-p", root.trashDir]);
         root.loadMountNames();
         root.loadColumnWidths();
         // Before the first listing: a network folder read by an earlier run is
@@ -14233,12 +15539,17 @@ Item {
         running: true
         onTriggered: root.refreshVolumes()
     }
-    property bool mtpMounter: false
+    // Which mounter this machine has, by NAME, because there are two and they
+    // read different kinds of device: libmtp for phones, libgphoto2 for cameras.
+    // Empty when neither is installed, which is a state worth reporting rather
+    // than a mistake to hide.
+    property string mtpMounter: ""
     Process {
         id: mtpMounterProbe
-        command: ["bash", "-c", "command -v aft-mtp-mount >/dev/null 2>&1 && echo yes || echo no"]
+        command: ["bash", "-c", "for m in aft-mtp-mount gphotofs; do "
+            + "command -v $m >/dev/null 2>&1 && { echo $m; break; }; done; true"]
         stdout: StdioCollector {
-            onStreamFinished: root.mtpMounter = String(this.text ?? "").trim() === "yes"
+            onStreamFinished: root.mtpMounter = String(this.text ?? "").trim()
         }
     }
     Connections {

@@ -18,6 +18,11 @@ import "../../common/models/quickToggles" as Toggles
 
 Item { // Bar content region
     id: root
+    // Is the fullscreen pin holding the bar out ON THIS DESKTOP? Set by the
+    // bar (Bar.qml's `pinOnThisDesktop`) and handed to the island below: the
+    // pin is per-monitor state, so the island must not read a shell-wide flag
+    // for it.
+    property bool pinnedHere: false
     // ── The liquid pocket's drop-down ───────────────────────────────────
     // Sits BELOW the bar row (parented here, out of the row's bounds): the
     // bar's stretched skin in Bar.qml draws behind it. The hovered widget
@@ -438,7 +443,15 @@ Item { // Bar content region
             + " lblW=" + (lbl ? Math.round(lbl.width) + "/" + Math.round(lbl.implicitWidth) : "?")
             + " valW=" + (val ? Math.round(val.width) + "/" + Math.round(val.implicitWidth) : "?")
             + " loadingText=" + JSON.stringify(GlobalStates.loadingText)
-            + " pending=" + String(GlobalStates.loadingPending);
+            + " pending=" + String(GlobalStates.loadingPending)
+            // The hover guard, beside the fit numbers: whether the pointer is
+            // still on the bar while a pocket is open is the question the
+            // "stuck top bar" is made of, and this is where it is answered.
+            + " cursorIn=" + String(root.cursorInBar)
+            + " ptr=" + Math.round(root.pointerX) + "," + Math.round(root.pointerY)
+            + " known=" + String(root.pointerKnown)
+            + " barH=" + Math.round(root.height)
+            + " retire=" + JSON.stringify(root.pocketRetireNote);
     }
 
     // May this pocket open inside the island? YES for every right-icon
@@ -526,6 +539,16 @@ Item { // Bar content region
         // this used to take the drop, which no longer exists.
         root.inlinePocketId = root.pocketFitsInline(id) ? id : "";
         LiquidBar.setPocket("");
+        // A fresh compositor reading the moment a pocket opens, so the hover
+        // guard above answers "is the pointer still on the bar" from something
+        // current instead of from a poll that may be two seconds old.
+        if (root.inlinePocketId !== "") {
+            // A new pocket starts its own clock: the "no witness" limit below
+            // counts from THIS arm, not from whichever pocket was up before.
+            root.pocketUnknownTicks = 0;
+            pointerPoll.running = false;
+            pointerPoll.running = true;
+        }
         // The pocket may be changing, which changes the content size, and the
         // center has to be re-clamped against the new width. Publishing here
         // covers the arming frame; the content's own size changes re-publish
@@ -623,6 +646,100 @@ Item { // Bar content region
             root.armPocket(root.dwellPocketId, root.dwellCenterX,
                 root.dwellMinX, root.dwellMaxX);
             root.dwellPocketId = "";
+        }
+    }
+
+    // ── A hover pocket may not outlive the pointer ───────────────────────
+    //
+    // The inline pocket is a readout for a pointer RESTING on one of the right
+    // icons: armed by that icon's hover, retired by the same handler's leave.
+    // That pair is not enough on this bar, and both ways it fails leave the
+    // pocket up for the rest of the session:
+    //
+    //   * the island GROWS when a pocket opens, which re-commits the window's
+    //     input region under the pointer -- a leave that lands in that
+    //     re-commit is lost, and then nothing ever asks for the pocket to go;
+    //   * an item that slides out from under a stationary pointer goes on
+    //     reporting hover until the pointer moves again (the same failure
+    //     `movedUnderCursor` exists for on the sound icon), so the icon that
+    //     armed the pocket can no longer be under the pointer while still
+    //     claiming it is.
+    //
+    // Either way the bar stayed extended with a line nobody had asked for:
+    // the "top bar stuck on something" report, where the battery row had been
+    // squeezed to "Plugged in · …" and stayed that way.
+    //
+    // The pointer is the ground truth, and the only source that can answer it
+    // here is the COMPOSITOR (`pointerPoll` -> `pointerX/Y`). The bar's own
+    // hover tracker cannot: a HoverHandler lying under the icons' MouseAreas
+    // is never delivered a hover over an island, which was measured while this
+    // was written -- the pointer parked on the battery reads `cursorIn=false`.
+    // A guard built on that reading would close every pocket the instant it
+    // opened, which is why the check below is `pointerY` and the armed
+    // pocket's own x-bounds, and not `cursorInBar`.
+    //
+    // It closes only HOVER pockets -- the status row and the meter are messages
+    // that own their own clocks, and the now bar's pocket belongs to a swipe.
+    // Which pocket was taken down last, and why -- one line, read by
+    // statusFitDiag. A stuck pocket is invisible from outside the shell, so the
+    // question "was it the guard, and did it fire while the pointer WAS on the
+    // bar?" has to be answerable without a screenshot.
+    property string pocketRetireNote: ""
+    // How many guard ticks the open pocket has survived without a usable
+    // pointer reading. The compositor probe is the guard's only witness, and
+    // "no witness" must not mean "no limit": a pocket armed by a lost leave
+    // event would otherwise stay up for the rest of the session on a machine
+    // where `hyprctl cursorpos` stops answering. Four seconds of not knowing is
+    // enough to take the line down; hover puts it straight back.
+    property int pocketUnknownTicks: 0
+    function retireHoverPocket(reason) {
+        if (root.inlinePocketId === "") return;
+        if (root.inlinePocketId === "status" || root.inlinePocketId === "meter"
+            || root.inlinePocketId === "nowbar")
+            return;
+        root.pocketRetireNote = root.inlinePocketId + ":" + String(reason ?? "")
+        root.pocketUnknownTicks = 0
+        root.armPocket("", LiquidBar.dropCenter, root.pocketMinX, root.pocketMaxX);
+    }
+    Timer {
+        id: pocketHoverGuard
+        // Four times a second: quick enough that a stuck line is gone before it
+        // reads as a bug, free enough to cost nothing while nothing is open.
+        interval: 250
+        repeat: true
+        running: root.inlinePocketId !== ""
+        onTriggered: {
+            if (root.inlinePocketId === "") { stop(); return; }
+            if (!root.pointerKnown || !isFinite(root.pointerY)) {
+                root.pocketUnknownTicks += 1;
+                if (root.pocketUnknownTicks >= 16) {
+                    root.pocketUnknownTicks = 0;
+                    root.retireHoverPocket("pointer-unknown");
+                    return;
+                }
+            } else {
+                // Below the bar row (or above the screen), or sideways out of
+                // the island that armed it. 4px of slack on the row and 12 on
+                // the island: the bar's own height and the island's edge are
+                // both fractional and reflow a hair either way, and being a
+                // pixel out must not read as "the user left".
+                const offBar = root.pointerY > root.height + 4;
+                const offIsland = root.pointerX < root.pocketMinX - 12
+                    || root.pointerX > root.pocketMaxX + 12;
+                if (offBar || offIsland) {
+                    root.retireHoverPocket(offBar
+                        ? "y=" + Math.round(root.pointerY)
+                        : "x=" + Math.round(root.pointerX));
+                    return;
+                }
+            }
+            // Still on it: ask again NOW, so the next tick is judged on a
+            // current reading rather than on one up to two seconds old. Two
+            // ticks is then the worst-case lag between the pointer leaving and
+            // the pocket going, which is why this is a quarter-second timer
+            // and not the two-second poll alone.
+            pointerPoll.running = false;
+            pointerPoll.running = true;
         }
     }
 
@@ -1219,6 +1336,60 @@ Item { // Bar content region
             id: batteryPocket
             visible: pocketHost.resolvedId === "battery"
             inlineEligible: true
+            // ── The tail, in the order it is worth reading ───────────────
+            //
+            // Three facts, and they are not equally important: the STATE is
+            // what makes the line recognisable at a glance, the TIME is what
+            // you looked at it to find, and the DRAW is the detail nobody
+            // misses. So the line is assembled in that order and stops at the
+            // first part that does not fit the slot -- which is a different
+            // thing from eliding, and the difference is the whole bug this
+            // closes: an elided tail is "Plugged in · …", a line cut before
+            // the one word that answers the question.
+            readonly property string batteryStateWords: Battery.isCharging
+                ? Translation.tr("Charging")
+                : (Battery.isPluggedIn ? Translation.tr("Plugged in")
+                    : Translation.tr("On battery"))
+            // The clock, long form ("full in 3 h 20 min") and short ("3 h 20
+            // min"). Both exist because the slot is 122px wide on this bar:
+            // the long form only fits when the centre island is quiet, and the
+            // short one is what keeps the NUMBER -- the thing the line is for --
+            // when it is not. "Plugged in · 3 h 20 min" still reads `full in`
+            // from the state word beside it.
+            readonly property string batteryTimeSpan: {
+                const s = Battery.isCharging ? Battery.timeToFull : Battery.timeToEmpty;
+                if (!(s > 0)) return "";
+                const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+                return h > 0 ? ` ${h} h ${m} min` : ` ${m} min`;
+            }
+            readonly property string batteryTimeWords:
+                batteryPocket.batteryTimeSpan.length > 0
+                    ? (Battery.isCharging ? Translation.tr("full in") : Translation.tr("empty in"))
+                        + batteryPocket.batteryTimeSpan
+                    : ""
+            readonly property string batteryTimeShortWords:
+                batteryPocket.batteryTimeSpan.trim()
+            readonly property string batteryDrawWords: Battery.energyRate.toFixed(1) + " W"
+            // The slot the tail may use, measured from the RUN and not from the
+            // row's own width on purpose: the row's width comes out of the text
+            // it holds, so asking the text to fit its own width is a binding
+            // loop. 64 + 38 are the two fixed cells (gauge, percentage) and 20
+            // is the row's two 10px gaps.
+            readonly property real batteryTailBudget:
+                root.inlineSpace - root.inlineChrome - 64 - 38 - 20
+            function tailFits(candidate) {
+                return batteryTailBudget > 0
+                    && batteryTailMetrics.advanceWidth(candidate) <= batteryTailBudget;
+            }
+            // Measured on the string that is about to be painted, with the
+            // font and size that will paint it -- the same technique the status
+            // row's fit test uses, and for the same reason.
+            FontMetrics {
+                id: batteryTailMetrics
+                font.family: Appearance.font.family.main
+                font.pixelSize: Appearance.font.pixelSize.smallie
+                font.variableAxes: Appearance.font.variableAxes.main
+            }
             RowLayout {
                 id: batteryInlineRow
                 Layout.fillWidth: true
@@ -1275,23 +1446,37 @@ Item { // Bar content region
                 StyledText {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
+                    // Whole parts, never a cut word: each is added only if the
+                    // line still fits WITH it, so what is painted is always a
+                    // sentence somebody can read. Nothing fitting leaves the
+                    // row as just the gauge and the number, which is still the
+                    // answer "79%" -- and is honest, where "…" is not.
                     text: {
-                        const state = Battery.isCharging ? Translation.tr("Charging")
-                            : Battery.isPluggedIn ? Translation.tr("Plugged in")
-                            : Translation.tr("On battery");
-                        const s = Battery.isCharging ? Battery.timeToFull : Battery.timeToEmpty;
-                        let time = "";
-                        if (s > 0) {
-                            const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-                            time = (Battery.isCharging ? Translation.tr("full in") : Translation.tr("empty in"))
-                                + (h > 0 ? ` ${h} h ${m} min` : ` ${m} min`);
+                        // Most informative first, and the FIRST variant that
+                        // fits whole is the one painted: everything, then
+                        // without the draw, then the clock without its "full
+                        // in" prefix, then the state alone, then nothing but
+                        // the gauge and the number. Nothing is ever cut.
+                        const state = batteryPocket.batteryStateWords;
+                        const long = batteryPocket.batteryTimeWords;
+                        const short = batteryPocket.batteryTimeShortWords;
+                        const draw = batteryPocket.batteryDrawWords;
+                        const attempts = [
+                            [state, long, draw],
+                            [state, long],
+                            [state, short],
+                            [state],
+                            []
+                        ];
+                        for (const parts of attempts) {
+                            const line = parts.filter(Boolean).join(" · ");
+                            if (batteryPocket.tailFits(line)) return line;
                         }
-                        const draw = `${Battery.energyRate.toFixed(1)} W`;
-                        return [state, time, draw].filter(Boolean).join(" · ");
+                        return "";
                     }
                     font.pixelSize: Appearance.font.pixelSize.smallie
                     color: Appearance.colors.colSubtext
-                    elide: Text.ElideRight
+                    elide: Text.ElideNone
                 }
             }
             // Inline, the row may now use up to the whole slot between the
@@ -1546,15 +1731,21 @@ Item { // Bar content region
                 // substitution is deliberately narrow.
                 readonly property bool plainWait: GlobalStates.loadingPending
                     && !GlobalStates.loadingFailed && !GlobalStates.loadingInfo
+                // A download rides this same channel (see `value` below) but it
+                // is NOT a launch: the row used to read "Opening GateTest ·
+                // 40%", which is a sentence about the wrong event. It is the
+                // same wait state, so the label has to be asked first.
+                readonly property bool downloadRow: GlobalStates.downloadProgress >= 0
+                    && GlobalStates.downloadName !== ""
                 // A launch in flight announces what is starting, so the row
                 // names the app the user just clicked on and then goes away
                 // again when the window arrives. The label carries "Opening …"
                 // and the value carries the bare app name, so the pair reads
                 // as "Opening Thunderbird" without a generic "Status:" label
                 // in front of it.
-                label: plainWait
-                    ? Translation.tr("Opening")
-                    : Translation.tr("Status")
+                label: downloadRow
+                    ? Translation.tr("Downloading")
+                    : (plainWait ? Translation.tr("Opening") : Translation.tr("Status"))
                 // Priority: battery alert ("Low battery" -- rare, urgent) >
                 // download (name + %) > the launch lifecycle's own sentence
                 // ("Opening Firefox" / "Couldn't open X" / "already open").
@@ -4260,20 +4451,32 @@ Item { // Bar content region
         readonly property bool downloadLive: GlobalStates.downloadProgress >= 0
             && GlobalStates.downloadName !== ""
         visible: opacity > 0.01
-        opacity: downloadCaption.downloadLive ? 1 : 0
+        opacity: downloadCaption.downloadLive && downloadCaption.fits ? 1 : 0
         Behavior on opacity {
             animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(this)
         }
-        // The right island's own left edge minus the island gap: the caption
-        // can never sit on the battery cluster, and anything it needs grows
-        // leftward into the empty strip toward the middle island.
-        anchors {
-            right: barRightSideMouseArea.left
-            rightMargin: Appearance.sizes.hyprlandGapsOut + 8
-            verticalCenter: parent.verticalCenter
-        }
+        // ── The caption keeps to the RUN, and is not shown without one ────
+        //
+        // It grows leftward from the right island's own left edge into the
+        // empty strip toward the centre island -- the ISLAND's edge, not the
+        // right section's. The section begins where the middle section ends,
+        // i.e. inside the strip, so anchoring to it put the caption's body
+        // over the centre island: during a download the pinned bar read "Full
+        // Screen" with another line's words painted straight across it.
+        //
+        // And the run is a budget, not a hint. It is measured every frame
+        // from the island's LIVE left edge, because the island grows leftward
+        // when a pocket opens -- with the status row up there is no run left,
+        // and that row is already naming the download, so the caption is not
+        // painted at all rather than overlapping the island to find room.
+        readonly property real naturalW: captionText.implicitWidth + 20
+        readonly property real runW: Math.max(0, rightIsland.x - root.inlineLimitX
+            - Appearance.sizes.hyprlandGapsOut)
+        readonly property bool fits: downloadCaption.naturalW <= downloadCaption.runW
+        x: rightIsland.x - width - Appearance.sizes.hyprlandGapsOut
+        anchors.verticalCenter: parent.verticalCenter
         height: 22
-        width: captionText.implicitWidth + 20
+        width: Math.min(downloadCaption.naturalW, downloadCaption.runW)
         radius: height / 2
         color: Appearance.colors.colBarBackground
         // Fill-only, like every capsule on the bar: the label inside carries
@@ -4384,6 +4587,7 @@ Item { // Bar content region
 
         NowBar {
             id: nowBar
+            pinnedHere: root.pinnedHere
             anchors.verticalCenter: parent.verticalCenter
         }
 

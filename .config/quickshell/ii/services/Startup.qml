@@ -5,6 +5,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
+import qs
 import qs.modules.common
 import qs.services
 
@@ -182,15 +183,75 @@ Singleton {
     // `tray-allowed` because this is NOT a user asking to see the app: the
     // third word tells open.sh to skip its tray-permission grant, so the
     // close-to-tray watcher is free to park the window the moment it appears.
+    //
+    // ── One copy, ever (2026-12-05) ────────────────────────────────────────
+    // "Start at login" is not a request for a SECOND copy of something that
+    // is already open. WhatsApp is the app that proved it: it keeps no
+    // single-instance lock of its own, so a second binary pointed at the same
+    // profile (~/.config/WhatsApp Desktop) cannot open the profile it is
+    // already locked by, and comes up on WhatsApp Web's login screen -- "my
+    // WhatsApp lost its session" -- while the copy that IS signed in sits
+    // behind it. Enabling Start / Start in tray for an app that was already
+    // running therefore produced a duplicate, not a restart.
+    //
+    // The launcher has always refused to do this (GlobalStates.launchEntry ->
+    // findRunningEntry -> isSingleInstance); startup had no such check, so it
+    // did. A running copy is now ANSWERED instead of duplicated: a tray entry
+    // has its window parked (that is what "Start in tray" promises), anything
+    // else is left where it is -- at login, focusing a window nobody asked
+    // for is its own kind of wrong.
+    function runningWindow(entry) {
+        const hit = GlobalStates.findRunningEntry({
+            id: entry.id,
+            startupClass: entry.cls,
+            name: entry.name,
+        });
+        if (!hit)
+            return null;
+        return GlobalStates.isSingleInstance(hit.class) ? hit : null;
+    }
+
     function launch(entry) {
         if (!entry || !entry.command)
             return;
+        // A tray app already in the bar -- even one that hid its window -- is
+        // already started; starting the binary again is the duplicate.
+        const cls = String(entry.cls ?? "").trim();
+        if (entry.tray && cls.length > 0
+                && (TrayApps.isRunning(cls) || TrayApps.processAlive(cls))) {
+            console.log(`[startup] ${entry.name}: already in the tray, not starting again`);
+            return;
+        }
+        const running = root.runningWindow(entry);
+        if (running) {
+            console.log(`[startup] ${entry.name}: already open, not starting again`);
+            if (entry.tray)
+                root.parkWindow(running);
+            return;
+        }
         Quickshell.execDetached([
             "bash", Quickshell.shellPath("scripts/launch/open.sh"),
             entry.name ?? entry.id, entry.command, "tray-allowed",
         ]);
         if (entry.tray)
             root.watchForPark(entry);
+    }
+
+    // Not a fullscreen window into the vault: it comes out of the tray as a
+    // window later, never as a screen-covering borderless app (the same rule
+    // TrayApps.park keeps). Used by both paths that park -- the window a launch
+    // was waiting for, and a window that was ALREADY open when "Start in tray"
+    // was switched on.
+    function parkWindow(w) {
+        if (!w || !w.address)
+            return;
+        if (w.workspace && w.workspace.name === "special:tray")
+            return;
+        if (w.fullscreen && w.fullscreen !== 0) {
+            Hyprland.dispatch(`hl.dsp.focus({ window = hl.get_window("address:${w.address}") })`);
+            Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })`);
+        }
+        Hyprland.dispatch(`hl.dsp.window.move({ workspace = "special:tray", follow = false, window = "address:${w.address}" })`);
     }
 
     function watchForPark(entry) {
@@ -228,16 +289,8 @@ Singleton {
                 return cls === want || (want.length >= 4 && cls.includes(want));
             }).filter(w => !w.workspace || w.workspace.name !== "special:tray");
             if (hits.length > 0) {
-                for (const w of hits) {
-                    // Not a fullscreen window into the vault: it comes out of
-                    // the tray as a window later, never as a screen-covering
-                    // borderless app (the same rule TrayApps.park keeps).
-                    if (w.fullscreen && w.fullscreen !== 0) {
-                        Hyprland.dispatch(`hl.dsp.focus({ window = hl.get_window("address:${w.address}") })`);
-                        Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })`);
-                    }
-                    Hyprland.dispatch(`hl.dsp.window.move({ workspace = "special:tray", follow = false, window = "address:${w.address}" })`);
-                }
+                for (const w of hits)
+                    root.parkWindow(w);
                 continue; // parked; this entry is done
             }
             if (Date.now() < pending.until)

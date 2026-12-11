@@ -61,6 +61,14 @@ Rectangle {
     implicitHeight: 60
     radius: Appearance.rounding.normal
     color: Appearance.colors.colLayer1
+    // Nothing this card draws may leave it. The height is FIXED at 60 and the
+    // card is one cell of the sidebar's column, so content that wants more room
+    // does not push the card taller -- it paints over the notification card
+    // below, and over the sidebar's edge if it is wide (measured 2026-12-08:
+    // a multi-line player title did both). The text below is capped at one
+    // elided line, so this is the belt to that braces: whatever a player
+    // publishes, it stays inside this rectangle.
+    clip: true
 
     // The card's own press targets, UNDER the play/pause button below (that one
     // is declared later, so it wins the press inside its own circle). A plain
@@ -120,10 +128,21 @@ Rectangle {
 
         // The title, alone on its line -- full width, one row, no artist line
         // squeezed under it.
+        //
+        // `Layout.preferredWidth: 0` is the load-bearing line. A Text's implicit
+        // width is the width of its WHOLE string, and the layout treats that as
+        // the width it would like -- so a long title made the cell wider than
+        // the sidebar instead of shrinking to the space left over, which is also
+        // why the elide below never ran. Asking for zero width says "give me
+        // the leftover, nothing more", and then elide has a smaller width than
+        // the text and actually truncates.
         StyledText {
             Layout.fillWidth: true
+            Layout.preferredWidth: 0
             Layout.alignment: Qt.AlignVCenter
             text: root.title
+            wrapMode: Text.NoWrap
+            maximumLineCount: 1
             elide: Text.ElideRight
             font.pixelSize: Appearance.font.pixelSize.normal
             color: Appearance.colors.colOnLayer1

@@ -263,10 +263,42 @@ PanelWindow {
         root.pickerCancel();
     }
 
+    // ── One URI per file, whatever shape the answer arrives in ───────────
+    //
+    // A signal argument typed `var` does not stay a JavaScript Array: QML
+    // marshals it as a QVariantList (an array-LIKE object), and
+    // `Array.isArray` is false for that. The old one-liner therefore took its
+    // "single value" branch and did `String(list)` on a multi-selection --
+    // which joins the elements with commas. One attachment worked; three
+    // files came back to the app as the single URI
+    //
+    //     file:///a.png,file:///b.png,file:///c.png
+    //
+    // i.e. a path that does not exist, which every caller reports as its own
+    // "unsupported format" error (measured 2026-12-03: a three-file answer
+    // from the real portal frontend carried exactly that one string).
+    function pickerUriList(uris) {
+        if (uris === null || uris === undefined)
+            return [];
+        if (Array.isArray(uris))
+            return uris.map(u => String(u));
+        // Array-like: a QVariantList, or a JS `arguments`/ArrayList. Length is
+        // the honest test, and it keeps a bare STRING (which also has a
+        // length) on the single-value path below.
+        if (typeof uris === "object" && uris.length !== undefined) {
+            const out = [];
+            for (let i = 0; i < uris.length; i++)
+                out.push(String(uris[i]));
+            return out;
+        }
+        return [String(uris)];
+    }
+
     function pickerWriteResult(cancelled, uris) {
         if (!root.pickerToken) return;
-        // The portal contract wants a list; anything single arrives wrapped.
-        const list = Array.isArray(uris) ? uris : (uris ? [String(uris)] : []);
+        // The portal contract wants a list of URIs -- never one run-together
+        // string, never a bare path.
+        const list = root.pickerUriList(uris).filter(u => u.length > 0);
         const payload = JSON.stringify({ cancelled: cancelled, uris: list });
         pickerResultWriter.command = ["bash", "-c",
             `mkdir -p '${root.pickerDir}' && printf '%s' '${payload.replace(/'/g, `'\\''`)}' > '${root.pickerDir}/${root.pickerToken}.result.json'`];

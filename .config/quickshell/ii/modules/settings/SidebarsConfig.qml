@@ -55,11 +55,11 @@ ContentPage {
 
         ConfigSwitch {
             buttonIcon: "fullscreen"
-            text: Translation.tr("Open over fullscreen windows")
+                            text: Translation.tr("Open over fullscreen windows")
             checked: Config.options.sidebar.showInFullscreen
             onCheckedChanged: Config.options.sidebar.showInFullscreen = checked
             StyledToolTip {
-                text: Translation.tr("A fullscreen window is drawn above the layer the sidebars normally live in, which is why opening one while a window was fullscreen looked like nothing happened -- it was open, just underneath.\nOn (default): the sidebar is drawn above the fullscreen window.\nOff: back in the normal layer, where a fullscreen window covers it.")
+                text: Translation.tr("Off (default): while a fullscreen app is on this screen the sidebars do not open at all -- the edge strips, the bar buttons, the corners and the shortcuts all leave the app alone.\nOn: they may open there, and are drawn above the fullscreen window.")
             }
         }
 

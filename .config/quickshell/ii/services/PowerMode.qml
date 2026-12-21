@@ -58,7 +58,7 @@ Singleton {
             "name": Translation.tr("Eco"),
             "icon": "energy",
             "default": false,
-            "description": Translation.tr("Power saver. The processor and graphics are held back to stretch the battery and keep the machine cooler and quieter. Everything still works, it just does it more slowly. The right choice on battery.")
+            "description": Translation.tr("Power saver. The CPU keeps the same limits as Normal so the desktop stays smooth, while the graphics and the panel refresh are held back to stretch the battery. The right choice on battery.")
         },
         {
             "value": "performance",

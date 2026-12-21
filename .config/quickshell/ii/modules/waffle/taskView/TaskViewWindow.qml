@@ -62,7 +62,10 @@ WMouseAreaButton {
     }
 
     function closeWindow() {
-        Hyprland.dispatch(`hl.dsp.window.close({window = "address:${root.hyprlandClient?.address}"})`)
+        if (root.hyprlandClient?.address)
+            Hyprland.dispatch(`(closeWindowDeliberately and closeWindowDeliberately("${root.hyprlandClient.address}") or hl.dsp.window.close({ window = "address:${root.hyprlandClient.address}" }))`)
+        else
+            root.toplevel.close()
     }
 
     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton

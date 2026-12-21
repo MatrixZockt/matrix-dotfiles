@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# ii-audio-watch -- notice a WEDGED output device and get playback going again.
+#
+# THE FAILURE THIS EXISTS FOR. 2026-12-12, and it was not one bug but a chain:
+#
+#   1. the ALC298 codec stopped answering (see hda-codec-guard for that fault),
+#      so the internal-speaker sink accepted a stream and never consumed it;
+#   2. `pipewire` then blocked inside the driver, and EVERY app that played to
+#      that sink blocked with it -- YouTube never started, Thunderbird's audio
+#      thread sat corked and its window looked frozen;
+#   3. nothing in the desktop noticed. Each notification chime spawned a
+#      `pw-play` that waited forever, so one session accumulated 97 of them and
+#      97 corked streams on the dead device.
+#
+# The cure was a two-command repair done by hand: kill the leaked players,
+# restart the audio stack. This does that by itself, and only that, so the next
+# dead device costs five seconds instead of a frozen desktop.
+#
+# ── What a "wedged" sink is ───────────────────────────────────────────────
+# A 100 ms silent WAV is played to the DEFAULT sink under a hard kill deadline.
+# A working sink consumes it and the player exits 0. A wedged one never
+# consumes it, and the player is killed at the deadline. Nothing is audible:
+# the probe is digital silence.
+#
+# That test detects the blocking fault, which is the one that freezes other
+# apps. It does NOT detect a codec that accepts data and plays nothing (the
+# speaker stays silent while every meter moves) -- that needs the root-side
+# codec guard, because only root can reset the controller. Use
+# `ii-audio-repair --status` for that case.
+#
+# ── What it does, in order, and only after TWO failures in a row ─────────
+#   1. kill leaked notification players (the pile-up from step 3 above);
+#   2. restart pipewire, pipewire-pulse and wireplumber -- the exact repair
+#      that was done by hand, and cheap: streams are lost, apps reconnect;
+#   3. probe again. Still dead? Move the default to another sink that passes
+#      the probe, and say so, instead of leaving every app pointed at a device
+#      that cannot play.
+#
+# A restart is skipped while the default sink is fine, which is almost always.
+# Two failures are required so one slow moment (a device waking up, a suspend)
+# cannot tear down a working session.
+#
+#   ii-audio-watch              watch (what the user unit runs)
+#   ii-audio-watch --check      probe once, print the verdict, change nothing
+set -uo pipefail
+
+TAG="ii-audio-watch"
+INTERVAL="${II_AUDIO_WATCH_INTERVAL:-30}"
+FAILS_BEFORE_ACTION="${II_AUDIO_WATCH_FAILS:-2}"
+PROBE_TIMEOUT="${II_AUDIO_WATCH_TIMEOUT:-4}"
+# One repair attempt per device-fault this often. A blocked device is fixed by
+# the restart and the cooldown never applies; a device that is broken beyond a
+# restart (a dead codec) must not make the watchdog restart the session's audio
+# every minute.
+COOLDOWN="${II_AUDIO_WATCH_COOLDOWN:-600}"
+RUNDIR="${XDG_RUNTIME_DIR:-/tmp}/ii-audio-watch"
+PROBE="$RUNDIR/silence.wav"
+
+say() { printf '%s: %s\n' "$TAG" "$*"; }
+
+# The probe must not depend on the desktop shell (which may be down when audio
+# is broken), so it is generated once into the runtime dir.
+probe_file() {
+    [ -s "$PROBE" ] && return 0
+    mkdir -p "$RUNDIR" || return 1
+    python3 - "$PROBE" <<'PY' || return 1
+import sys, wave
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(2)
+    w.setsampwidth(2)
+    w.setframerate(48000)
+    w.writeframes(b"\0\0\0\0" * 4800)      # 100 ms of digital silence
+PY
+}
+
+command -v pw-play >/dev/null 2>&1 || { say "pw-play is missing"; exit 0; }
+probe_file || { say "could not create the probe file"; exit 0; }
+
+default_sink() { pactl get-default-sink 2>/dev/null; }
+all_sinks() { pactl list short sinks 2>/dev/null | awk '{print $2}'; }
+
+# True when this sink consumed the probe before the deadline.
+probe_sink() {
+    local sink="$1"
+    [ -n "$sink" ] || return 1
+    # The mark keeps this probe out of WirePlumber's remembered per-app state
+    # and out of the desktop mixer, so a watchdog tick can never change the
+    # volume of a real player or show up as an app.
+    # The grouping captures the shell's own "Killed" notice for the deadline
+    # kill, which is expected here and would otherwise fill the journal.
+    { timeout -s KILL "$PROBE_TIMEOUT" \
+        pw-play --volume 0.0001 --target "$sink" \
+            --properties '{ application.name = ii-audio-watch node.name = ii-audio-watch state.restore-props = false state.restore-target = false }' \
+            "$PROBE" >/dev/null 2>&1 ; } 2>/dev/null
+}
+
+notify() {
+    command -v notify-send >/dev/null 2>&1 || return 0
+    notify-send -a Audio -i audio-card -t 8000 "$1" "$2" >/dev/null 2>&1 || true
+}
+
+# The leaked chimes from a dead sink. Bounded by a timeout in the shell now,
+# but a watchdog that frees them makes the repair complete rather than partial.
+kill_leaked_chimes() {
+    pkill -f 'pw-play .*assets/sounds/notification\.wav' 2>/dev/null
+    return 0
+}
+
+restart_stack() {
+    systemctl --user restart pipewire.socket pipewire.service wireplumber.service >/dev/null 2>&1
+    sleep 3
+}
+
+recover() {
+    local bad="$1" other
+
+    kill_leaked_chimes
+    say "restarting the audio stack ($bad accepted no data)"
+    restart_stack
+
+    if probe_sink "$bad"; then
+        say "$bad plays again"
+        notify "Audio restarted" "Output is working again."
+        return 0
+    fi
+
+    # The default device is still dead. Point the session at one that works,
+    # so apps play instead of blocking, and name it in the notice.
+    for other in $(all_sinks); do
+        [ "$other" = "$bad" ] && continue
+        if probe_sink "$other"; then
+            pactl set-default-sink "$other" >/dev/null 2>&1
+            say "switched default to $other ($bad cannot play)"
+            notify "Audio output switched" "The old output was stuck. Now using: $other"
+            return 0
+        fi
+    done
+
+    say "no output device accepts data -- the codec may need a reset"
+    notify "Audio is stuck" "No device can play. Try: sudo ii-audio-repair"
+    return 1
+}
+
+check_once() {
+    local sink
+    sink="$(default_sink)"
+    if [ -z "$sink" ]; then
+        echo "no default sink"
+        return 2
+    fi
+    if probe_sink "$sink"; then
+        echo "ok: $sink plays"
+        return 0
+    fi
+    echo "wedged: $sink accepted no data within ${PROBE_TIMEOUT}s"
+    return 1
+}
+
+if [[ "${1:-}" == "--check" ]]; then
+    check_once
+    exit $?
+fi
+
+fails=0
+cooldown_until=0
+while true; do
+    sink="$(default_sink)"
+    if [ -z "$sink" ]; then
+        sleep "$INTERVAL"
+        continue
+    fi
+    if probe_sink "$sink"; then
+        fails=0
+        cooldown_until=0
+    else
+        fails=$((fails + 1))
+        say "default sink $sink did not play the probe ($fails/$FAILS_BEFORE_ACTION)"
+        if [ "$fails" -ge "$FAILS_BEFORE_ACTION" ]; then
+            fails=0
+            now=$(date +%s)
+            if [ "$now" -ge "$cooldown_until" ]; then
+                if ! recover "$sink"; then
+                    cooldown_until=$((now + COOLDOWN))
+                    say "still stuck; next repair attempt in ${COOLDOWN}s"
+                fi
+            fi
+        fi
+    fi
+    sleep "$INTERVAL"
+done

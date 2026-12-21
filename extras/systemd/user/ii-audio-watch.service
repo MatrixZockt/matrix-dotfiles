@@ -1,0 +1,16 @@
+[Unit]
+Description=ii audio watchdog - repair a wedged output device before apps block on it
+# Why this is separate from audio-auto-switch / hs80-dedupe: those decide WHICH
+# device is default when hardware appears. This decides whether the device that
+# IS default can still play, and repairs the audio stack when it cannot. On
+# 2026-12-12 a dead speaker codec took YouTube and Thunderbird down with it and
+# left 97 leaked notification players behind; nothing was watching for that.
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ii-audio-watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

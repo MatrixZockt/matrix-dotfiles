@@ -6,6 +6,7 @@ import qs.modules.common.functions
 import qs.modules.waffle.looks
 import qs.modules.waffle.bar
 import Quickshell
+import Quickshell.Hyprland
 
 AppButton {
     id: root
@@ -131,7 +132,11 @@ AppButton {
                 text: root.multiple ? Translation.tr("Close all windows") : Translation.tr("Close window"),
                 action: () => {
                     for (let toplevel of root.appEntry.toplevels) {
-                        toplevel.close();
+                        const addr = toplevel?.HyprlandToplevel?.address;
+                        if (addr)
+                            Hyprland.dispatch(`(closeWindowDeliberately and closeWindowDeliberately("0x${addr}") or hl.dsp.window.close({ window = "address:0x${addr}" }))`);
+                        else
+                            toplevel.close();
                     }
                 }
             }] : []),

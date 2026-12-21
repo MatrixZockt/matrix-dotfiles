@@ -1044,6 +1044,7 @@ HALLUCINATIONS = {
     "vielen dank fürs zuschauen", "danke fürs zuschauen", "untertitel",
     "untertitel der amara.org-community", "untertitel von stephanie bentley",
     "das war's", "bis zum nächsten mal", "musik", "applaus",
+    "gunshot", "gunshots", "music", "applause", "silence",
 }
 
 
@@ -1372,8 +1373,8 @@ def judge(text, segments):
         return ""                      # the model itself says this was not speech
     if not re.search(r"[0-9A-Za-zÀ-ÿ]", text):
         return ""                      # punctuation, musical notes, markup only
-    if (sure is None or sure < 0.8) and re.match(r"^\s*[*\[(].*[*\])]\s*$", text):
-        return ""                      # a sound event: *Pewds*, (coughs), [music]
+    if re.match(r"^\s*[*\[(].*[*\])]\s*$", text):
+        return ""                      # a sound event (*Gunshot*, (coughs), [music]) is never a dictation, however sure the model is
     key = normalise(text)
     if key in HALLUCINATIONS and (sure is None or sure < 0.7):
         return ""

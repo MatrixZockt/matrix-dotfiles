@@ -19,8 +19,26 @@ Scope {
     property var action: RegionSelection.SnipAction.Copy
     property var selectionMode: RegionSelection.SelectionMode.RectCorners
     
+    // ── Real screens only (2026-12-14) ────────────────────────────────────
+    //
+    // The pointer can now leave the panel at the left and right edge: two
+    // thin headless outputs (HEADLESS-L, HEADLESS-R, see
+    // custom/pointer-edges.lua) make the layout wider than the screen.
+    //
+    // This surface used to be built for EVERY screen, so a snip also put a
+    // selector on those strips. Dragging past the panel edge then handed the
+    // pointer to the strip's own selector, which had seen no press of its
+    // own: the next press it got was a zero-size selection, and the whole
+    // snip closed by itself -- "the snapshot fires without a click"
+    // (measured: the shell log said "Invalid region size, skipping snip").
+    //
+    // A strip is not a screen anyone can snip. Leaving it out keeps the
+    // pointer on the panel's own selector for the whole drag, so the region
+    // stops at the screen edge and only a real click confirms it.
+    readonly property var realScreens: Quickshell.screens.filter(s => !String(s.name).startsWith("HEADLESS"))
+
     Variants {
-        model: Quickshell.screens
+        model: root.realScreens
         delegate: Loader {
             id: regionSelectorLoader
             required property var modelData
@@ -35,26 +53,39 @@ Scope {
         }
     }
 
-    function screenshot() {
-        root.action = RegionSelection.SnipAction.Copy
-        root.selectionMode = RegionSelection.SelectionMode.RectCorners
+    // ── No monitor removal while snipping (2026-12-21) ───────────────────
+    //
+    // The 2026-12-18 cursor lock removed HEADLESS-L/R before opening the
+    // selector and recreated them on close. Removing outputs made Hyprland
+    // change the monitor layout under a running Quickshell: its screen objects
+    // went dangling (log: "attempted to use dangling screen object"), the
+    // selector's surface lost its screen, and the selection box disappeared
+    // while dragging/resizing it. The selector now opens directly, with the
+    // strips left in place; the 2026-12-14 release-outside guard in
+    // RegionSelection.qml keeps a pointer that crosses the edge from freezing
+    // the box.
+    function openSelector(newAction, newSelectionMode) {
+        if (GlobalStates.regionSelectorOpen) return
+        root.action = newAction
+        root.selectionMode = newSelectionMode
         GlobalStates.regionSelectorOpen = true
+    }
+
+    function screenshot() {
+        root.openSelector(RegionSelection.SnipAction.Copy, RegionSelection.SelectionMode.RectCorners)
     }
 
     function search() {
-        root.action = RegionSelection.SnipAction.Search
-        if (Config.options.search.imageSearch.useCircleSelection) {
-            root.selectionMode = RegionSelection.SelectionMode.Circle
-        } else {
-            root.selectionMode = RegionSelection.SelectionMode.RectCorners
-        }
-        GlobalStates.regionSelectorOpen = true
+        root.openSelector(
+            RegionSelection.SnipAction.Search,
+            Config.options.search.imageSearch.useCircleSelection
+                ? RegionSelection.SelectionMode.Circle
+                : RegionSelection.SelectionMode.RectCorners
+        )
     }
 
     function ocr() {
-        root.action = RegionSelection.SnipAction.CharRecognition
-        root.selectionMode = RegionSelection.SelectionMode.RectCorners
-        GlobalStates.regionSelectorOpen = true
+        root.openSelector(RegionSelection.SnipAction.CharRecognition, RegionSelection.SelectionMode.RectCorners)
     }
 
     // Record mode is the same surface as a snip, opened with the mode pill
@@ -67,15 +98,11 @@ Scope {
     // chosen (modules/ii/recording/RecordingPill.qml) -- a surface whose whole
     // job is that recording, visible while it happens.
     function record() {
-        root.action = RegionSelection.SnipAction.Record
-        root.selectionMode = RegionSelection.SelectionMode.RectCorners
-        GlobalStates.regionSelectorOpen = true
+        root.openSelector(RegionSelection.SnipAction.Record, RegionSelection.SelectionMode.RectCorners)
     }
 
     function recordWithSound() {
-        root.action = RegionSelection.SnipAction.RecordWithSound
-        root.selectionMode = RegionSelection.SelectionMode.RectCorners
-        GlobalStates.regionSelectorOpen = true
+        root.openSelector(RegionSelection.SnipAction.RecordWithSound, RegionSelection.SelectionMode.RectCorners)
     }
 
     // ── The whole-screen snip (SUPER + P) ─────────────────────────────────────

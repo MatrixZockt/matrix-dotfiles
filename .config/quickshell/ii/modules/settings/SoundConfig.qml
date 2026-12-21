@@ -25,30 +25,14 @@ ContentPage {
 
     ContentSection {
         icon: "volume_up"
-        title: Translation.tr("Output")
+        title: Translation.tr("Output devices")
 
-        StyledComboBox {
-            id: outputSelector
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.rightMargin: 8
-            buttonIcon: "speaker"
-            textRole: "displayName"
-            enabled: root.hasOutput
-
-            model: root.hasOutput ? Audio.outputDevices.map(d => ({
-                displayName: Audio.friendlyDeviceName(d),
-                value: d.id
-            })) : []
-
-            currentIndex: {
-                const id = Pipewire.defaultAudioSink?.id;
-                return model.findIndex(item => item.value === id);
-            }
-
-            onActivated: index => {
-                const dev = Audio.outputDevices.find(d => d.id === model[index].value);
-                if (dev) Audio.setDefaultSink(dev);
+        Repeater {
+            model: Audio.outputDevices
+            delegate: SoundDeviceRow {
+                required property var modelData
+                node: modelData
+                forInput: false
             }
         }
 
@@ -63,30 +47,14 @@ ContentPage {
 
     ContentSection {
         icon: "mic"
-        title: Translation.tr("Input")
+        title: Translation.tr("Input devices")
 
-        StyledComboBox {
-            id: inputSelector
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.rightMargin: 8
-            buttonIcon: "mic"
-            textRole: "displayName"
-            enabled: root.hasInput
-
-            model: root.hasInput ? Audio.inputDevices.map(d => ({
-                displayName: Audio.friendlyDeviceName(d),
-                value: d.id
-            })) : []
-
-            currentIndex: {
-                const id = Pipewire.defaultAudioSource?.id;
-                return model.findIndex(item => item.value === id);
-            }
-
-            onActivated: index => {
-                const dev = Audio.inputDevices.find(d => d.id === model[index].value);
-                if (dev) Audio.setDefaultSource(dev);
+        Repeater {
+            model: Audio.inputDevices
+            delegate: SoundDeviceRow {
+                required property var modelData
+                node: modelData
+                forInput: true
             }
         }
 

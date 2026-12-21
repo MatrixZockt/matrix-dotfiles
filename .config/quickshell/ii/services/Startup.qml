@@ -59,9 +59,13 @@ Singleton {
     property var entries: []
 
     // Windows waiting to be parked: [{ id, cls, until }]. A tray entry is
-    // watched for its window for 30s after launch -- the slowest measured cold
-    // start on this machine (Thunderbird) is 8s, and the tail exists for a
-    // first run that has to unpack itself.
+    // watched for its window for 3 minutes after launch. That is not padding:
+    // Discord spent ~80s in its offline update-retry loop before mapping its
+    // first window at boot (measured 2026-12-20), so the old 30s watch expired
+    // while Discord was still starting and its window stayed on the desktop.
+    // 3 min covers a slow cold start plus an unpack/retry tail, and the watch
+    // stops the moment the window is parked.
+    readonly property int parkWatchMs: 180000
     property var pendingPark: []
 
     // ── The store ──────────────────────────────────────────────────────────
@@ -259,7 +263,7 @@ Singleton {
         if (cls.length === 0 || root.pendingPark.some(p => p.id === entry.id))
             return;
         root.pendingPark = root.pendingPark.concat([{
-            id: entry.id, cls, until: Date.now() + 30000,
+            id: entry.id, cls, until: Date.now() + root.parkWatchMs,
         }]);
     }
 

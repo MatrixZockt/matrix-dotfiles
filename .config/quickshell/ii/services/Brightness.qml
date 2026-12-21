@@ -224,7 +224,9 @@ Singleton {
         }
 
         Behavior on deviceBrightness {
-            enabled: monitor.animateChanges && !monitor.instantWrites
+            // No animation while initializing: the read value must be adopted
+            // at once, not ramped up from 0.
+            enabled: monitor.animateChanges && !monitor.instantWrites && monitor.ready
             NumberAnimation {
                 duration: 200
                 easing.type: Easing.BezierSpline
@@ -232,6 +234,13 @@ Singleton {
             }
         }
         onDeviceBrightnessChanged: {
+            // Not ready yet: this is the value READ from the device while
+            // starting up (or after a shell reload). Writing it back was the
+            // bug that lowered the backlight on every reload -- a 200ms ramp
+            // from 0 forked dozens of unordered writes and whichever landed
+            // last set the panel to a random low step.
+            if (!monitor.ready)
+                return;
             // Mirror-only update (gesture pipe owns the device): do not fork.
             // This guard is what makes the swipe single-writer -- without it,
             // the Behavior's intermediate values each forked their own
@@ -295,15 +304,36 @@ Singleton {
                 // device that actually drives the panel. 0 stays "1" so the
                 // screen can never go fully black.
                 //
-                // execDetached, and on purpose: `setProc.exec` BLOCKS the QML
-                // thread until the helper returns, and a brightness swipe
-                // writes a dozen times a second -- each one stalling the very
-                // event loop that is supposed to be feeding it the next
-                // finger position. The panel is the last thing the shell
-                // should wait for.
+                // ONE write at a time, coalesced to the newest value. This
+                // used to spawn a detached bash per animation step; those
+                // steps raced each other, and an intermediate value could
+                // land last -- the random brightness drops. Now the current
+                // write finishes before the next one starts, and if many
+                // steps arrive meanwhile only the latest value is written.
                 let valuePercentNumber = Math.floor(brightnessValue * 100);
                 if (valuePercentNumber == 0) valuePercentNumber = 1; // Prevent fully black
-                Quickshell.execDetached(["bash", root.brightnessScript, "set", String(valuePercentNumber)]);
+                monitor.localWantedPercent = valuePercentNumber;
+                monitor.flushLocalWrite();
+            }
+        }
+
+        // Queued single-flight writer for the local panel (see syncBrightness).
+        property int localWantedPercent: -1
+        property int localWritingPercent: -1
+        property int localDonePercent: -1
+        function flushLocalWrite() {
+            if (localWriteProc.running)
+                return;
+            if (localWantedPercent < 0 || localWantedPercent === localDonePercent)
+                return;
+            localWritingPercent = localWantedPercent;
+            localWriteProc.command = ["bash", root.brightnessScript, "set", String(localWritingPercent)];
+            localWriteProc.running = true;
+        }
+        readonly property Process localWriteProc: Process {
+            onExited: {
+                monitor.localDonePercent = monitor.localWritingPercent;
+                monitor.flushLocalWrite();
             }
         }
 

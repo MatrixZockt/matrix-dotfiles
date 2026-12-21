@@ -50,11 +50,20 @@ find_codec_node() {
     return 1
 }
 
-# 0 = alive, 1 = silent (answers 0x0 or not at all), 2 = cannot ask (no hda-verb)
+# 0 = alive, 1 = silent (answers 0x0 or not at all), 2 = cannot ask
+#   (no hda-verb, or not root: /dev/snd/hw*D* is root:audio 0660)
 probe_codec() {
     local node="$1" out
     command -v hda-verb >/dev/null 2>&1 || return 2
-    out="$(timeout -s KILL 4 hda-verb "/dev/snd/$node" 0x20 0xf00 0x00 2>&1)" || return 1
+    # The exit status is NOT the answer: hda-verb exits 1 when it cannot open
+    # the device, which is "I was not allowed to ask", not "the codec is dead".
+    # This mattered on 2026-12-12: run as the user, --status said "silent,
+    # reset needed" while the speakers were fine, because a root-only device
+    # node was the only thing failing. So the output text is read first.
+    out="$(timeout -s KILL 4 hda-verb "/dev/snd/$node" 0x20 0xf00 0x00 2>&1)" || true
+    case "$out" in
+        *"Permission denied"*|*"Operation not permitted"*|*"open:"*) return 2 ;;
+    esac
     case "$(grep -oE 'value = 0x[0-9a-fA-F]+' <<<"$out" | head -1)" in
         ""|"value = 0x0") return 1 ;;
         *)                return 0 ;;
@@ -130,7 +139,7 @@ status_report() {
         case "$rc" in
             0) say "ok: $CODEC_ID present on $node and answering" ;;
             1) say "silent: $CODEC_ID on $node but not answering (reset needed)" ;;
-            2) say "unknown: $CODEC_ID on $node, hda-verb missing (install alsa-tools)" ;;
+            2) say "unknown: cannot ask about $CODEC_ID on $node here (needs root, or install alsa-tools)" ;;
         esac
     else
         say "absent: no $CODEC_ID on the HDA bus (reset needed)"
@@ -141,6 +150,25 @@ status_report() {
 if [ "${1:-}" = "--status" ]; then
     status_report
     exit 0
+fi
+
+# ── Running as root: hand over to the guard ──────────────────────────────
+# The audio stack belongs to the DESKTOP SESSION, not to root. As root, `pactl`
+# finds no server and `systemctl --user` finds no manager, so the stop below
+# cannot work: it reported "the audio stack will not stop -- only a reboot
+# clears that" on 2026-12-12 while the session's stack was perfectly healthy
+# and had only just been restarted. /usr/local/sbin/hda-codec-guard performs
+# the same reset, but stops and restarts each logged-in user's stack through
+# that user's own manager, which is the part that has to be right.
+if [ "$(id -u)" -eq 0 ]; then
+    if [ -x /usr/local/sbin/hda-codec-guard ]; then
+        say "note: the audio stack belongs to your session, so the installed"
+        say "      guard is used (it stops and restarts the session's stack)."
+        exec /usr/local/sbin/hda-codec-guard
+    fi
+    say "FAILED: run this as your own user, without sudo; it asks for the"
+    say "        password itself. Nothing was changed."
+    exit 1
 fi
 
 say "── audio repair ──────────────────────────────────────────"

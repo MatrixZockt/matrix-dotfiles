@@ -115,7 +115,12 @@ Scope {
     Variants {
         // For each monitor
         model: {
-            const screens = Quickshell.screens;
+            // The invisible travel outputs past the left/right edge are never
+            // seen; a bar there is invisible but still a layer surface that
+            // can sit above the edge strips and steal the top band of their
+            // hover box. Keep the bar on real monitors only.
+            const screens = (Quickshell.screens ?? []).filter(screen =>
+                !String(screen?.name ?? "").startsWith("HEADLESS-"));
             const list = Config.options.bar.screenList;
             if (!list || list.length === 0)
                 return screens;

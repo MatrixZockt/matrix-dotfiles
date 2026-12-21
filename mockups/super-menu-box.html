@@ -1,0 +1,1096 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUPER menu — the box</title>
+<style>
+  :root {
+    --ink: #eef1f8;
+    --dim: #9aa3b8;
+    --faint: #6b7490;
+    --accent: #9db7ff;
+    --aqua: #7ee0c8;
+    --font: "Google Sans Flex", "Google Sans", Manrope, Outfit, system-ui, sans-serif;
+    --mono: "JetBrains Mono NF", "JetBrains Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: #070910; }
+  body {
+    font-family: var(--font); color: var(--ink);
+    background:
+      radial-gradient(1100px 620px at 14% -10%, rgba(76,110,210,.20), transparent 60%),
+      radial-gradient(900px 560px at 96% 4%, rgba(126,224,200,.08), transparent 62%),
+      #070910;
+    min-height: 100vh; padding: 42px 34px 64px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { max-width: 1440px; margin: 0 auto; }
+  .eyebrow { font-size: 11.5px; letter-spacing: .22em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin-bottom: 13px; }
+  h1 { font-size: 38px; line-height: 1.08; font-weight: 600; letter-spacing: -.022em; margin-bottom: 14px; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lede { color: var(--dim); font-size: 15px; line-height: 1.62; max-width: 860px; }
+  .lede b { color: var(--ink); font-weight: 550; }
+
+  /* ── controls ─────────────────────────────────────────────────────────── */
+  .controls { display: flex; align-items: center; gap: 8px; margin: 24px 0 16px; flex-wrap: wrap; }
+  .tab {
+    font: inherit; font-size: 12.5px; color: var(--dim); cursor: pointer;
+    background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.10);
+    border-radius: 999px; padding: 8px 14px; display: inline-flex; align-items: center; gap: 8px;
+    transition: color .18s, background .18s, border-color .18s;
+  }
+  .tab:hover { color: var(--ink); background: rgba(255,255,255,.05); }
+  .tab[aria-selected="true"] { color: #0b1020; background: var(--accent); border-color: transparent; font-weight: 600; }
+  .tab .k { font-family: var(--mono); font-size: 9.5px; opacity: .7; }
+  .tab[aria-selected="true"] .k { opacity: .55; }
+  .ghost {
+    font: inherit; font-size: 12px; color: var(--dim); background: transparent;
+    border: 1px solid rgba(255,255,255,.10); border-radius: 999px; padding: 8px 13px; cursor: pointer;
+  }
+  .ghost:hover { color: var(--ink); border-color: rgba(255,255,255,.22); }
+  .tip { color: var(--faint); font-size: 12px; margin-left: 4px; }
+  .tip kbd { font-family: var(--mono); font-size: 10px; border: 1px solid rgba(255,255,255,.14); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; }
+
+  /* ── stage ────────────────────────────────────────────────────────────── */
+  .stagewrap { display: flex; justify-content: center; }
+  .stage {
+    position: relative; width: min(1200px, 100%); height: 620px;
+    border-radius: 20px; overflow: hidden;
+    background:
+      radial-gradient(720px 520px at 20% 18%, #2b3454 0%, transparent 58%),
+      radial-gradient(680px 480px at 80% 26%, #1d2b4e 0%, transparent 60%),
+      linear-gradient(160deg, #0e1424 0%, #121a2d 46%, #090d17 100%);
+    box-shadow: 0 0 0 1px rgba(255,255,255,.055), inset 0 0 180px rgba(0,0,0,.5);
+    cursor: default;
+  }
+  .stage::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(112deg, rgba(255,255,255,.014) 0 1px, transparent 1px 6px);
+  }
+  .stage.closed .box { opacity: 0; pointer-events: none; }
+  .stage.closed .veil { opacity: 1; backdrop-filter: blur(7px); }
+
+  /* fake windows behind the box, so transparency has something to show */
+  .win {
+    position: absolute; border-radius: 12px; overflow: hidden;
+    background: rgba(18,24,38,.72); border: 1px solid rgba(255,255,255,.07);
+    box-shadow: 0 30px 60px rgba(0,0,0,.35);
+  }
+  .win .strip { height: 30px; background: rgba(8,11,18,.55); border-bottom: 1px solid rgba(255,255,255,.05); display: flex; align-items: center; gap: 6px; padding: 0 10px; }
+  .win .strip i { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,.16); }
+  .win .lines { padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .win .lines b { display: block; height: 7px; border-radius: 4px; background: rgba(255,255,255,.10); }
+  .win .lines b:nth-child(1) { width: 42%; background: rgba(157,183,255,.30); }
+  .win .lines b:nth-child(2) { width: 88%; }
+  .win .lines b:nth-child(3) { width: 74%; }
+  .win .lines b:nth-child(4) { width: 81%; }
+  .win .lines b:nth-child(5) { width: 54%; }
+  .win.w1 { left: 62px; top: 96px; width: 420px; height: 300px; transform: rotate(-.6deg); }
+  .win.w2 { right: 74px; top: 150px; width: 470px; height: 330px; transform: rotate(.5deg); }
+  .win.w3 { left: 300px; bottom: -40px; width: 560px; height: 220px; }
+  .win.w2 .lines b:nth-child(1) { background: rgba(126,224,200,.26); }
+
+  .veil {
+    position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(760px 460px at 50% 42%, rgba(4,6,12,.06), rgba(4,6,12,.46));
+    opacity: .62; transition: opacity .34s ease, backdrop-filter .34s ease;
+  }
+  .stage.typing .veil { opacity: .95; backdrop-filter: blur(2.5px); }
+
+  /* ── the box ──────────────────────────────────────────────────────────── */
+  .anchor { position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding-top: 228px; }
+  .box {
+    position: relative; width: 600px; border-radius: 20px; overflow: hidden;
+    background: rgba(14,18,28,.42);
+    border: 1px solid rgba(255,255,255,.10);
+    backdrop-filter: blur(18px) saturate(150%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    box-shadow: 0 26px 70px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.07);
+    transition:
+      background-color calc(.3s * var(--motion, 1)) ease,
+      border-color calc(.3s * var(--motion, 1)) ease,
+      box-shadow calc(.3s * var(--motion, 1)) ease,
+      width calc(.38s * var(--motion, 1)) cubic-bezier(.2,.85,.2,1),
+      border-radius calc(.38s * var(--motion, 1)) cubic-bezier(.2,.85,.2,1),
+      transform calc(.2s * var(--motion, 1)) ease,
+      filter calc(.2s * var(--motion, 1)) ease,
+      opacity calc(.24s * var(--motion, 1)) ease;
+    will-change: width, background-color, transform;
+    interpolate-size: allow-keywords;
+  }
+  .box:focus-within { outline: none; }
+  .box.gone { opacity: 0; }
+  .box.opening { animation: open .34s cubic-bezier(.2,.85,.2,1); }
+  @keyframes open {
+    from { transform: scale(.975) translateY(4px); opacity: 0; }
+    to   { transform: none; opacity: 1; }
+  }
+
+  .row { display: flex; align-items: center; }
+  .row.search { position: relative; height: 64px; padding: 0 14px 0 16px; gap: 12px; }
+  .row.search .icon { color: rgba(157,183,255,.72); flex: none; }
+  .icon { width: 19px; height: 19px; display: block; }
+  .icon.sm { width: 15px; height: 15px; }
+
+  .qwrap { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; }
+  #q {
+    position: relative; z-index: 2; flex: 1; width: 100%; height: 100%; min-width: 0;
+    background: transparent; border: 0; outline: none;
+    font: inherit; font-size: 19px; letter-spacing: -.006em; color: transparent;
+    caret-color: var(--accent);
+  }
+  #q::selection { color: transparent; background: rgba(157,183,255,.28); }
+  .mirror {
+    position: absolute; inset: 0; z-index: 1;
+    display: flex; align-items: center; white-space: pre; overflow: hidden;
+    pointer-events: none; user-select: none;
+    color: var(--ink); font-family: inherit; font-size: 19px; letter-spacing: -.006em;
+    will-change: transform;
+  }
+  .mirror .ch { display: inline-block; will-change: transform, filter; }
+  .mirror .ch.new { animation: charIn .28s cubic-bezier(.2,.85,.2,1) both; }
+  @keyframes charIn {
+    0%   { opacity: 0; transform: translateY(7px) scale(.94); filter: blur(2.5px); }
+    55%  { opacity: 1; filter: blur(0); }
+    100% { opacity: 1; transform: none; filter: none; }
+  }
+  #q::placeholder { color: rgba(154,163,184,.72); }
+  .esc {
+    font-family: var(--mono); font-size: 9.5px; letter-spacing: .06em; color: var(--faint);
+    border: 1px solid rgba(255,255,255,.13); border-radius: 6px; padding: 4px 6px; flex: none;
+  }
+
+  /* sweep, lens, beam — one per treatment */
+  .sweep, .lens, .beam {
+    position: absolute; inset: 0; border-radius: inherit; pointer-events: none; overflow: hidden; opacity: 0;
+  }
+  .sweep::before {
+    content: ""; position: absolute; top: 0; bottom: 0; width: 34%;
+    background: linear-gradient(90deg, transparent, rgba(157,183,255,.16), rgba(157,183,255,.30), transparent);
+    transform: translateX(-140%);
+  }
+  .box.sweep-run .sweep { opacity: 1; }
+  .box.sweep-run .sweep::before { animation: sweep .46s cubic-bezier(.25,.7,.25,1); }
+  @keyframes sweep { to { transform: translateX(360%); } }
+
+  .lens {
+    inset: 0; filter: blur(12px); transition: opacity .4s ease;
+    background: radial-gradient(190px 130px at var(--cx, 50%) 34px,
+      rgba(126,224,200,.20), rgba(157,183,255,.13) 48%, transparent 74%);
+  }
+
+  /* the bar under the field: track, animated fill, and a tip that rides the end */
+  .ink {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+    opacity: 0; transition: opacity .3s ease; pointer-events: none;
+  }
+  .box.typing .ink { opacity: 1; }
+  .ink-track { position: absolute; inset: 0; background: rgba(255,255,255,.05); }
+  .ink-fill {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+    transform-origin: left; transform: scaleX(var(--inkp, 0));
+    background: linear-gradient(90deg, rgba(226,232,244,0), rgba(226,232,244,.80));
+    transition: transform .3s cubic-bezier(.2,.85,.2,1), background .3s ease;
+  }
+  .ink-dot {
+    position: absolute; top: 50%; left: calc(var(--inkp, 0) * 100%);
+    width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%;
+    background: #e6ebf5; transform: translateY(-50%);
+    opacity: clamp(0, calc(var(--inkp, 0) * 4), 1);
+    box-shadow: 0 0 8px rgba(230,235,245,.55);
+    transition: left .3s cubic-bezier(.2,.85,.2,1), background .3s ease, opacity .2s ease;
+  }
+  .box.single .ink-fill { background: linear-gradient(90deg, rgba(126,224,200,0), var(--aqua)); }
+  .box.single .ink-dot { background: var(--aqua); box-shadow: 0 0 9px rgba(126,224,200,.7); }
+  .box.none .ink-fill { background: linear-gradient(90deg, rgba(232,176,106,0), #e8b06a); }
+  .box.none .ink-dot { background: #e8b06a; box-shadow: 0 0 9px rgba(232,176,106,.6); }
+
+  .beam { width: 1px; inset: 0 auto 0 0; border-radius: 0; overflow: visible; }
+  .beam::before {
+    content: ""; position: absolute; top: -10%; bottom: -10%; left: 0; width: 2px;
+    background: linear-gradient(180deg, transparent, rgba(180,200,255,.9), transparent);
+    box-shadow: 0 0 14px rgba(157,183,255,.65);
+  }
+  .box.beam-run .beam { animation: beam .52s cubic-bezier(.2,.7,.2,1); }
+  @keyframes beam {
+    0%   { opacity: 0; left: 7%; }
+    18%  { opacity: .95; }
+    70%  { opacity: .5; }
+    100% { opacity: 0; left: 94%; }
+  }
+
+  /* results */
+  .res {
+    position: relative;
+    max-height: 0; overflow: hidden; opacity: 0; padding: 0 6px;
+    transition: max-height calc(.34s * var(--motion, 1)) cubic-bezier(.2,.85,.2,1),
+                opacity calc(.2s * var(--motion, 1)) ease,
+                padding calc(.2s * var(--motion, 1)) ease;
+  }
+  .box.typing .res { max-height: 310px; opacity: 1; padding: 2px 6px 6px; }
+  .r {
+    display: flex; align-items: center; gap: 11px; height: 46px; padding: 0 10px;
+    border-radius: 10px; color: var(--ink); cursor: pointer;
+    animation: rowIn calc(.22s * var(--motion, 1)) cubic-bezier(.2,.85,.2,1) both;
+  }
+  @keyframes rowIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .r .tile {
+    width: 28px; height: 28px; border-radius: 8px; flex: none;
+    display: grid; place-items: center; color: #fff;
+    border: 1px solid rgba(255,255,255,.12);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.16);
+  }
+  .r .tile .icon { width: 14px; height: 14px; }
+  .r .tile.wa        { background: linear-gradient(150deg, #37d67a, #199c52); }
+  .r .tile.thunder   { background: linear-gradient(150deg, #6ea8ff, #2f5fd0); }
+  .r .tile.claude    { background: linear-gradient(150deg, #e6cbb2, #b98f6d); color: #2a1d13; }
+  .r .tile.freebuff  { background: linear-gradient(150deg, #8f9dff, #4d56d8); }
+  .r .tile.bw        { background: linear-gradient(150deg, #7fb2ff, #2f6bd8); }
+  .r .tile.brave     { background: linear-gradient(150deg, #ff9a62, #e05226); }
+  .r .tile.as        { background: linear-gradient(150deg, #69d2a4, #237a5b); }
+  .r .tile.blender   { background: linear-gradient(150deg, #f6a45c, #dd6b1f); }
+  .r .tile.celluloid { background: linear-gradient(150deg, #9aa6c4, #5b6784); }
+  .r .tile.code      { background: linear-gradient(150deg, #6fb6ff, #2b6fc4); }
+  .r .tile.terminal  { background: linear-gradient(150deg, #7ee0c8, #2b9c81); color: #05201b; }
+  .r .tile.discord   { background: linear-gradient(150deg, #8a93ff, #4a51c9); }
+  .r .name { font-size: 14px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .r .name mark { background: transparent; color: var(--accent); font-weight: 650; }
+  .r .src { font-size: 10.5px; color: var(--faint); }
+  .r .enter { font-family: var(--mono); font-size: 10px; color: var(--faint); border: 1px solid rgba(255,255,255,.12); border-radius: 5px; padding: 2px 5px; }
+  .r.on .name { color: #fff; }
+  .r.on .src, .r.on .enter { color: var(--dim); }
+  .r .tile { transition: transform .24s cubic-bezier(.2,.9,.2,1); }
+  .r.on .tile { transform: scale(1.06); }
+  .r .enter { opacity: 0; transition: opacity .18s ease; }
+  .r.on .enter { opacity: 1; }
+
+  .sel {
+    position: absolute; left: 6px; right: 6px; top: 2px; height: 46px; border-radius: 10px;
+    background: rgba(255,255,255,.065);
+    border: 1px solid rgba(255,255,255,.11);
+    box-shadow: 0 10px 24px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.07);
+    opacity: 0; transform: translateY(0);
+    transition:
+      transform .26s cubic-bezier(.2,.9,.2,1),
+      opacity .2s ease,
+      border-color .25s ease,
+      background .25s ease;
+    pointer-events: none;
+  }
+  .box.single .sel { border-color: rgba(126,224,200,.34); background: rgba(126,224,200,.05); }
+  .box.none .sel { opacity: 0 !important; }
+
+  .rows { position: relative; z-index: 1; }
+  .empty { padding: 16px 12px 18px; color: var(--faint); font-size: 12.5px; }
+  .empty b { color: var(--dim); font-weight: 550; }
+
+  .foot {
+    display: flex; align-items: center; gap: 14px;
+    padding: 9px 14px; border-top: 1px solid rgba(255,255,255,.06);
+    color: var(--faint); font-size: 10.5px;
+  }
+  .box:not(.typing) .foot { display: none; }
+  .foot .n { margin-left: auto; }
+  .foot kbd { font-family: var(--mono); font-size: 9.5px; border: 1px solid rgba(255,255,255,.13); border-bottom-width: 2px; border-radius: 4px; padding: 1px 4px; }
+  .foot .go {
+    margin-left: auto; color: var(--aqua); font-size: 10.5px;
+    opacity: 0; transform: translateX(3px); transition: opacity .18s ease, transform .18s ease;
+  }
+  .foot .go.on { opacity: 1; transform: none; }
+  .foot .go.warn { color: #e8b06a; }
+  .foot .go + .n { margin-left: 10px; }
+
+  /* ── treatment A: glass wake ────────────────────────────────────────── */
+  .box[data-mode="a"].typing {
+    background: rgba(14,18,28,.90);
+    backdrop-filter: blur(34px) saturate(165%);
+    -webkit-backdrop-filter: blur(34px) saturate(165%);
+    border-color: rgba(157,183,255,.30);
+    box-shadow: 0 30px 90px rgba(0,0,0,.55), 0 0 0 1px rgba(157,183,255,.10), 0 0 46px rgba(90,120,255,.14), inset 0 1px 0 rgba(255,255,255,.08);
+  }
+  .box[data-mode="a"] .row.search:focus-within { box-shadow: inset 0 -1px 0 rgba(157,183,255,.16); }
+  .box[data-mode="a"].single.typing { border-color: rgba(126,224,200,.38); }
+  .box[data-mode="a"].single.typing { box-shadow: 0 30px 90px rgba(0,0,0,.55), 0 0 40px rgba(126,224,200,.13), inset 0 1px 0 rgba(255,255,255,.08); }
+  .box.none.typing { border-color: rgba(232,176,106,.34); }
+  .box[data-mode="b"] .ink { display: none; }
+  .box.single .foot .n { display: none; }
+  .box[data-mode="a"] .sweep, .box[data-mode="b"] .lens { opacity: 1; }
+  .box[data-mode="a"].typing .sweep { opacity: 1; }
+
+  /* ── treatment B: liquid lens ───────────────────────────────────────── */
+  .box[data-mode="b"] { width: 556px; border-radius: 999px; background: rgba(14,18,28,.40); border-color: rgba(255,255,255,.13); backdrop-filter: blur(22px) saturate(150%); -webkit-backdrop-filter: blur(22px) saturate(150%); }
+  .box[data-mode="b"].typing {
+    width: 664px; border-radius: 22px;
+    background: rgba(14,18,28,.60);
+    border-color: rgba(126,224,200,.24);
+    box-shadow: 0 34px 100px rgba(0,0,0,.52), 0 0 60px rgba(80,200,175,.12), inset 0 1px 0 rgba(255,255,255,.09);
+  }
+  .box[data-mode="b"] .lens { opacity: 0; }
+  .box[data-mode="b"].typing .lens { opacity: 1; }
+  .box[data-mode="b"].single .lens { filter: blur(9px) brightness(1.45); }
+  .box[data-mode="b"].commit { transform: translateY(-4px); }
+
+  /* ── treatment C: carbon beam ───────────────────────────────────────── */
+  .box[data-mode="c"] {
+    background: rgba(10,13,20,.93); backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-color: rgba(255,255,255,.09);
+    box-shadow: 0 22px 60px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
+  }
+  .box[data-mode="c"].typing { background: rgba(9,12,19,.97); border-color: rgba(157,183,255,.22); }
+
+  /* ── treatment D: glass carbon ──────────────────────────────────────── */
+  .box[data-mode="d"] {
+    width: 560px; border-radius: 24px;
+    background: rgba(10,13,19,.40);
+    border-color: rgba(255,255,255,.11);
+    backdrop-filter: blur(20px) saturate(115%);
+    -webkit-backdrop-filter: blur(20px) saturate(115%);
+    box-shadow: 0 18px 48px rgba(0,0,0,.40), inset 0 1px 0 rgba(255,255,255,.05);
+  }
+  .box[data-mode="d"].typing {
+    width: 640px; border-radius: 20px;
+    background: rgba(10,13,19,.88);
+    border-color: rgba(255,255,255,.16);
+    backdrop-filter: blur(34px) saturate(120%);
+    -webkit-backdrop-filter: blur(34px) saturate(120%);
+    box-shadow: 0 34px 100px rgba(0,0,0,.60), inset 0 1px 0 rgba(255,255,255,.07);
+  }
+  /* carbon keeps the blue out of everything except the armed state */
+  .box[data-mode="d"] .sweep::before {
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.10), rgba(255,255,255,.24), transparent);
+  }
+  .box[data-mode="d"] .row.search .icon { color: rgba(226,232,244,.72); }
+  .box[data-mode="d"] .r.on {
+    background: linear-gradient(90deg, rgba(255,255,255,.10), rgba(255,255,255,.03));
+    box-shadow: inset 2px 0 0 rgba(226,232,244,.85);
+  }
+  .box[data-mode="d"].single .r.on { box-shadow: inset 2px 0 0 var(--aqua); }
+  .box[data-mode="d"].single.typing { border-color: rgba(126,224,200,.40); }
+  .box[data-mode="d"].none.typing { border-color: rgba(232,176,106,.34); }
+  .box[data-mode="c"] .row.search { position: relative; }
+  .box.commit { overflow: hidden; }
+  .box[data-mode="c"] .row.search::after {
+    content: ""; position: absolute; left: 6px; right: 6px; bottom: 0; height: 1px;
+    background: linear-gradient(90deg, var(--accent), rgba(157,183,255,0) 92%);
+    transform: scaleX(var(--strength, 0)); transform-origin: left;
+    opacity: .65; transition: transform .25s ease;
+  }
+
+  /* commit states */
+  .box.commit .row.search { opacity: .55; }
+  .box[data-mode="a"].commit { transform: scale(.985); filter: brightness(1.14); }
+  .box[data-mode="b"].commit { transform: translateY(-4px) scale(.992); }
+  .box[data-mode="c"].commit { transform: translateY(-8px); filter: brightness(1.1); }
+  .stage.commit-flash .veil { background: radial-gradient(520px 320px at 50% 40%, rgba(157,183,255,.16), rgba(4,6,12,.5)); }
+
+  /* ── HUD + toast ─────────────────────────────────────────────────────── */
+  .hud {
+    position: absolute; left: 22px; bottom: 20px;
+    font-family: var(--mono); font-size: 10px; letter-spacing: .02em;
+    color: rgba(180,192,215,.75);
+    background: rgba(7,10,16,.62); border: 1px solid rgba(255,255,255,.07);
+    border-radius: 8px; padding: 7px 10px; line-height: 1.65; pointer-events: none;
+  }
+  .hud span { color: rgba(157,183,255,.9); }
+  .toast {
+    position: absolute; left: 50%; bottom: 84px; transform: translate(-50%, 8px);
+    background: rgba(8,11,18,.90); border: 1px solid rgba(126,224,200,.28);
+    color: var(--ink); font-size: 12.5px; padding: 9px 14px; border-radius: 999px;
+    display: flex; align-items: center; gap: 9px; opacity: 0; pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease;
+    box-shadow: 0 18px 40px rgba(0,0,0,.5);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast i { width: 6px; height: 6px; border-radius: 50%; background: var(--aqua); box-shadow: 0 0 10px var(--aqua); }
+  .reopen {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    font: inherit; font-size: 12px; color: var(--dim); cursor: pointer;
+    background: rgba(10,14,22,.75); border: 1px solid rgba(255,255,255,.14);
+    border-radius: 999px; padding: 10px 16px; display: none;
+  }
+  .stage.closed .reopen { display: block; }
+
+  /* ── notes ───────────────────────────────────────────────────────────── */
+  .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 18px; margin-top: 28px; }
+  .note {
+    background: linear-gradient(180deg, rgba(255,255,255,.03), rgba(255,255,255,.012));
+    border: 1px solid rgba(255,255,255,.07); border-radius: 16px; padding: 18px 18px 16px;
+  }
+  .note .top { display: flex; align-items: baseline; gap: 9px; margin-bottom: 9px; }
+  .note h2 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .note .num { font-family: var(--mono); font-size: 10px; color: var(--accent); letter-spacing: .1em; }
+  .note .rec { font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: #07110f; background: var(--aqua); border-radius: 999px; padding: 3px 7px; font-weight: 700; margin-left: auto; }
+  .note p { font-size: 12.8px; line-height: 1.55; color: var(--dim); }
+  .note dl { margin-top: 12px; display: grid; grid-template-columns: 58px 1fr; gap: 5px 10px; font-size: 11.5px; line-height: 1.45; }
+  .note dt { color: var(--faint); }
+  .note dd { color: var(--dim); }
+  .note dd b { color: var(--ink); font-weight: 550; }
+
+  /* ── film strip ────────────────────────────────────────────────────── */
+  .filmwrap {
+    margin-top: 26px; border: 1px solid rgba(255,255,255,.07); border-radius: 16px;
+    padding: 18px; background: rgba(255,255,255,.02);
+  }
+  .filmhead { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  .filmhead .label { font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+  .film { display: flex; gap: 22px; zoom: .62; }
+  .frame { width: 700px; flex: none; }
+  .fstage {
+    position: relative; height: 372px; border-radius: 14px; overflow: hidden;
+    background:
+      radial-gradient(420px 300px at 30% 20%, #232c48, transparent 62%),
+      linear-gradient(160deg, #0d1220, #0a0e18);
+    border: 1px solid rgba(255,255,255,.05);
+    display: flex; justify-content: center; align-items: flex-start; padding-top: 52px;
+  }
+  .fbox {
+    position: relative; overflow: hidden;
+    width: calc(560px + 80px * var(--t));
+    height: calc(64px + 222px * var(--t));
+    border-radius: calc(24px - 4px * var(--t));
+    background: rgba(10,13,19, calc(.40 + .48 * var(--t)));
+    border: 1px solid rgba(255,255,255, calc(.11 + .05 * var(--t)));
+    backdrop-filter: blur(calc(20px + 14px * var(--t)));
+    -webkit-backdrop-filter: blur(calc(20px + 14px * var(--t)));
+    box-shadow: 0 24px 60px rgba(0,0,0,.5);
+    transition: none;
+  }
+  .fbox .band {
+    position: absolute; top: 0; bottom: 0; width: 40px; pointer-events: none;
+    background: rgba(157,183,255,.055); z-index: 0;
+  }
+  .fbox .band.bl { left: 0; border-right: 1px dashed rgba(157,183,255,.55); }
+  .fbox .band.br { right: 0; border-left: 1px dashed rgba(157,183,255,.55); }
+  .fbox .fsearch, .fbox .fres { position: relative; z-index: 1; }
+  .fsearch { height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 16px; font-size: 19px; color: var(--ink); }
+  .fsearch .fmag { color: rgba(226,232,244,.7); }
+  .fsearch .fesc {
+    margin-left: auto; font-family: var(--mono); font-size: 9.5px; color: var(--faint);
+    border: 1px solid rgba(255,255,255,.13); border-radius: 6px; padding: 3px 6px;
+  }
+  .fres { height: calc(222px * var(--t)); overflow: hidden; }
+  .frow {
+    display: flex; align-items: center; gap: 10px; height: 46px; margin: 0 6px; padding: 0 10px;
+    border-radius: 10px; font-size: 14px;
+  }
+  .frow:first-child {
+    background: rgba(255,255,255,.065);
+    border: 1px solid rgba(255,255,255,.11);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.06);
+  }
+  .fdot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .fsrc { margin-left: auto; font-size: 10.5px; color: var(--faint); }
+  .frame figcaption { margin-top: 9px; font-size: 12.5px; color: var(--dim); }
+  .frame figcaption b { color: var(--ink); font-family: var(--mono); font-size: 11.5px; font-weight: 500; }
+  .filmnote { margin-top: 4px; font-size: 12px; color: var(--faint); line-height: 1.55; max-width: 92ch; }
+
+  footer { max-width: 980px; margin: 34px 0 0; border-top: 1px solid rgba(255,255,255,.07); padding-top: 16px; color: var(--faint); font-size: 12px; line-height: 1.6; }
+
+  body.shot { padding: 0; background: #000; }
+  body.shot-film { padding: 26px; background: #070910; }
+  body.shot-film header, body.shot-film .stagewrap, body.shot-film .notes, body.shot-film footer { display: none; }
+  body.shot-film .filmwrap { margin-top: 0; }
+  body.shot-film .film { zoom: 1; flex-wrap: nowrap; }
+  body.shot-film .filmwrap { max-width: 2240px; }
+  body.shot .box, body.shot .veil, body.shot .lens, body.shot .r, body.shot .row.search::after { transition: none !important; animation: none !important; }
+  body.shot header, body.shot .notes, body.shot footer { display: none; }
+
+  @media (max-width: 1180px) {
+    .film { flex-wrap: wrap; zoom: .75; }
+    .frame { width: 700px; }
+  }
+  @media (max-width: 900px) {
+    h1 { font-size: 30px; }
+    body { padding: 28px 16px 44px; }
+    .stage { height: 620px; }
+    .anchor { padding-top: 216px; }
+    .film { zoom: 1; flex-direction: column; }
+    .frame { width: 100%; max-width: 700px; }
+    .fstage { height: 320px; }
+  }
+  @media (max-width: 700px) {
+    .box[data-mode="d"], .box[data-mode="d"].typing { width: min(640px, calc(100vw - 56px)); }
+    .box { width: min(600px, calc(100vw - 56px)); }
+    .fcards { }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .box, .veil, .lens, .toast, .r { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.2 15.2 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 4.5h3l1.4 3.6-2 1.4a10.5 10.5 0 0 0 5.1 5.1l1.4-2 3.6 1.4v3a2 2 0 0 1-2.2 2A15.5 15.5 0 0 1 5 6.7 2 2 0 0 1 7 4.5Z" fill="currentColor"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3.6" y="5.6" width="16.8" height="12.8" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m4.6 7 7.4 5.4L19.4 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5c.5 4.2 1.8 5.6 6 6.1-4.2.5-5.5 1.9-6 6.1-.5-4.2-1.8-5.6-6-6.1 4.2-.5 5.5-1.9 6-6.1Z" fill="currentColor"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3.4 19.4 7.6v8.8L12 20.6 4.6 16.4V7.6L12 3.4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M4.8 7.7 12 11.8l7.2-4.1" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.6 19 6.3v5.1c0 4.2-2.9 7.2-7 8.9-4.1-1.7-7-4.7-7-8.9V6.3L12 3.6Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.6 8.4-4 3.6 4 3.6M15.4 8.4l4 3.6-4 3.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m7.4 9.4 2.8 2.4-2.8 2.5M12.6 14.6h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3.8c3.4 3.1 5.7 5.6 5.7 8.6A5.7 5.7 0 0 1 12 18.2a5.7 5.7 0 0 1-5.7-5.8c0-1.5.5-2.8 1.5-4.1.5 1.2 1.1 1.9 1.9 2.1-.3-2.2.4-4.4 2.3-6.6Z" fill="currentColor"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.6 13.4c.9 1.5 2 2.2 3.4 2.2s2.5-.7 3.4-2.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="9.2" cy="9.8" r="1" fill="currentColor"/><circle cx="14.8" cy="9.8" r="1" fill="currentColor"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8.4 5.8c0-.7.8-1.1 1.4-.7l8 5.8c.5.4.5 1.1 0 1.5l-8 6.1c-.6.5-1.4 0-1.4-.7V5.8Z" fill="currentColor"/></symbol>
+  </defs>
+</svg>
+
+<header class="page">
+  <p class="eyebrow">SUPER menu · the box</p>
+  <h1>The surface, not the contents: <em>a carbon-glass box that opens as you type</em></h1>
+  <p class="lede">
+    Same search row, same result list in every variant — only the shell changes. <b>D</b> is carbon's near-black in
+    glass form: 40% fill at rest, densifying to 88% on the first key, growing 560 → 640 px wide while the list
+    unfolds downward. Type in it: each character lands with a small blur-and-rise, the bar under the field fills as
+    the query grows, and the selection is a glass pill that slides between rows as you press <b>↑ ↓</b> or hover.
+    <b>Slow motion ×4</b> stretches all of it, <b>Auto-type</b> types “claude” for you, and the strip below shows the
+    expansion geometry.
+  </p>
+
+  <div class="controls" role="tablist" aria-label="Box treatment">
+    <button class="tab" role="tab" data-mode="d" aria-selected="true">D · Glass carbon <span class="k">recommended</span></button>
+    <button class="tab" role="tab" data-mode="a" aria-selected="false">A · Glass wake</button>
+    <button class="tab" role="tab" data-mode="b" aria-selected="false">B · Liquid lens</button>
+    <button class="tab" role="tab" data-mode="c" aria-selected="false">C · Carbon beam</button>
+    <button class="ghost" id="replay">Replay open</button>
+    <button class="ghost" id="slow">Slow motion ×4</button>
+    <button class="ghost" id="autotype">Auto-type</button>
+    <span class="tip">type · <kbd>↑↓</kbd> · <kbd>↵</kbd> · <kbd>esc</kbd></span>
+  </div>
+</header>
+
+<div class="stagewrap">
+  <div class="stage" id="stage">
+    <div class="win w1"><div class="strip"><i></i><i></i><i></i></div><div class="lines"><b></b><b></b><b></b><b></b><b></b></div></div>
+    <div class="win w2"><div class="strip"><i></i><i></i><i></i></div><div class="lines"><b></b><b></b><b></b><b></b><b></b></div></div>
+    <div class="win w3"><div class="strip"><i></i><i></i><i></i></div><div class="lines"><b></b><b></b><b></b></div></div>
+    <div class="veil"></div>
+
+    <div class="anchor">
+      <div class="box" id="box" data-mode="d">
+        <div class="sweep"></div>
+        <div class="lens" id="lens"></div>
+        <div class="beam"></div>
+
+        <div class="row search">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <div class="qwrap">
+            <input id="q" type="text" placeholder="Search apps" autocomplete="off" spellcheck="false" aria-label="Search apps">
+            <div class="mirror" id="mirror" aria-hidden="true"></div>
+          </div>
+          <span class="esc">ESC</span>
+          <span class="ink" id="ink">
+            <span class="ink-track"></span>
+            <span class="ink-fill"></span>
+            <span class="ink-dot"></span>
+          </span>
+        </div>
+
+        <div class="res" id="res">
+          <div class="sel" id="sel"></div>
+          <div class="rows" id="rows"></div>
+        </div>
+
+        <div class="foot">
+          <span><kbd>↑↓</kbd> move</span>
+          <span><kbd>↵</kbd> open</span>
+          <span><kbd>right-click</kbd> app menu</span>
+          <span class="go" id="go"></span>
+          <span class="n" id="count">12 apps</span>
+        </div>
+      </div>
+    </div>
+
+    <button class="reopen" id="reopen">Open the menu</button>
+    <div class="toast" id="toast"><i></i><span id="toastText">Opening</span></div>
+    <div class="hud" id="hud"></div>
+  </div>
+</div>
+
+<section class="filmwrap">
+  <div class="filmhead">
+    <span class="label">How it expands</span>
+    <span class="tip">top edge fixed · +40 px per side · list unfolds downward · 46 px per row</span>
+  </div>
+  <div class="film">
+    <figure class="frame">
+      <div class="fstage">
+        <div class="fbox" style="--t:0">
+          <div class="fsearch"><span class="fmag">⌕</span><span>Search apps</span><span class="fesc">ESC</span></div>
+        </div>
+      </div>
+      <figcaption><b>0 ms</b> · 560 × 64 · fill 40%</figcaption>
+    </figure>
+
+    <figure class="frame">
+      <div class="fstage">
+        <div class="fbox" style="--t:.5">
+          <div class="fsearch"><span class="fmag">⌕</span><span>c</span><span class="fesc">ESC</span></div>
+          <div class="fres">
+            <div class="frow"><span class="fdot" style="background:#e6cbb2"></span>Claude<span class="fsrc">unpacked</span></div>
+            <div class="frow"><span class="fdot" style="background:#9aa6c4"></span>Celluloid<span class="fsrc">pacman</span></div>
+            <div class="frow"><span class="fdot" style="background:#6fb6ff"></span>Code — OSS<span class="fsrc">pacman</span></div>
+            <div class="frow"><span class="fdot" style="background:#8a93ff"></span>Discord<span class="fsrc">flatpak</span></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>190 ms</b> · 600 × 175 · fill 64%</figcaption>
+    </figure>
+
+    <figure class="frame">
+      <div class="fstage">
+        <div class="ghost"></div>
+        <div class="fbox" style="--t:1">
+          <div class="band bl"></div><div class="band br"></div>
+          <div class="fsearch"><span class="fmag">⌕</span><span>c</span><span class="fesc">ESC</span></div>
+          <div class="fres">
+            <div class="frow"><span class="fdot" style="background:#e6cbb2"></span>Claude<span class="fsrc">unpacked</span></div>
+            <div class="frow"><span class="fdot" style="background:#9aa6c4"></span>Celluloid<span class="fsrc">pacman</span></div>
+            <div class="frow"><span class="fdot" style="background:#6fb6ff"></span>Code — OSS<span class="fsrc">pacman</span></div>
+            <div class="frow"><span class="fdot" style="background:#8a93ff"></span>Discord<span class="fsrc">flatpak</span></div>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>380 ms</b> · 640 × 286 · fill 88%</figcaption>
+    </figure>
+  </div>
+  <p class="filmnote">The tinted side bands are the 40 px added on each side; the dashed edge of each band is where the
+  idle bar stopped. The top edge never moves. The result area grows from 0 to 310 px as rows arrive, 46 px each and
+  24 ms apart, and the fill goes 40% → 88% over the same 380 ms.</p>
+</section>
+
+<section class="notes">
+  <article class="note">
+    <div class="top"><span class="num">D</span><h2>Glass carbon</h2><span class="rec">Recommended</span></div>
+    <p>
+      Carbon's near-black surface with glass transparency: 40% fill at rest so the desktop shows through, 88% once you
+      type so results never fight the wallpaper. The expansion is the statement — the bar keeps its top edge, grows
+      40 px per side and folds open downward as results arrive. Feedback stays neutral: a white per-key sweep, letters
+      that drop in with a blur, a length bar under the field with a glowing tip, and a glass selection pill that slides
+      between rows — arrows, hover and click all drive it. Only the armed single-match state turns aqua.
+    </p>
+    <dl>
+      <dt>Idle</dt><dd>560 × 64 · 40% fill · 20px blur · radius 24</dd>
+      <dt>Typing</dt><dd><b>640 wide</b> · 88% fill · chars blur-rise · bar fills to 12 chars</dd>
+      <dt>Selection</dt><dd>one glass pill, slides 46 px per row, hover follows</dd>
+      <dt>One match</dt><dd>border + hairline turn aqua, footer reads <b>↵ Claude</b></dd>
+      <dt>Enter</dt><dd>brightness pulse, fade, reopen clears the field</dd>
+    </dl>
+  </article>
+
+  <article class="note">
+    <div class="top"><span class="num">A</span><h2>Glass wake</h2></div>
+    <p>
+      Starts almost clear — you can see the desktop through it. The first keystroke makes it denser and calmer: the
+      fill goes from 42% to 90%, the blur tightens, and the border picks up a faint accent. Each key sends a light
+      sweep across the surface while a hairline fills with the query. When exactly one result is left, the border and
+      hairline turn aqua and the footer says <b>↵ Claude</b> — the box tells you to stop typing and hit Enter.
+    </p>
+    <dl>
+      <dt>Idle</dt><dd>42% fill · 18px blur · desktop visible through it</dd>
+      <dt>Typing</dt><dd><b>90% fill</b> · 34px blur · accent border · per-key sweep · query hairline</dd>
+      <dt>One match</dt><dd>border and hairline turn aqua, footer reads <b>↵ Claude</b></dd>
+      <dt>Enter</dt><dd>brightness pulse, scale .985, fade out in 220 ms</dd>
+    </dl>
+  </article>
+
+  <article class="note">
+    <div class="top"><span class="num">B</span><h2>Liquid lens</h2></div>
+    <p>
+      A pill until you type, then it opens into a card while a soft aqua lens follows the caret. Every key blooms
+      the glow slightly, results rise in from below. Enter collapses the card back to bar height on the chosen
+      row before fading, so the motion points at what you picked.
+    </p>
+    <dl>
+      <dt>Idle</dt><dd>556px pill · 40% fill · aqua rim</dd>
+      <dt>Typing</dt><dd>664px card · glow follows the caret · rows spring in</dd>
+      <dt>One match</dt><dd>the lens brightens under the caret</dd>
+      <dt>Enter</dt><dd>height collapses to the active row, then fades</dd>
+    </dl>
+  </article>
+
+  <article class="note">
+    <div class="top"><span class="num">C</span><h2>Carbon beam</h2></div>
+    <p>
+      Nearly solid, quiet, no glass. The feedback is a single vertical beam that crosses the field when you type
+      and a hairline under the search row that fills with match strength. Enter snaps the card up 8px and fades
+      fast — the least motion of the three, and the most legible over a busy wallpaper.
+    </p>
+    <dl>
+      <dt>Idle</dt><dd>93% fill · 12px blur · no glow</dd>
+      <dt>Typing</dt><dd>beam sweep · hairline fills with match strength</dd>
+      <dt>One match</dt><dd>hairline reaches full width in accent</dd>
+      <dt>Enter</dt><dd>8px lift + fade in 280 ms</dd>
+    </dl>
+  </article>
+</section>
+
+<footer>
+  <p>
+    Carbon-glass prototype in the real typeface (Google Sans Flex), at 1200×720 displayed at 0.68×. Transparency,
+    blur and motion are real CSS on this page: the HUD shows the live fill alpha, blur, radius and scale, and the
+    frame strip is the same geometry frozen at 0 / 190 / 380 ms. Nothing in the shell was touched.
+  </p>
+</footer>
+
+<script>
+(() => {
+  const apps = [
+    { n: "Claude",            c: "claude",   s: "spark",    src: "unpacked" },
+    { n: "WhatsApp Desktop",  c: "wa",       s: "phone",    src: "unpacked" },
+    { n: "Thunderbird",       c: "thunder",  s: "mail",     src: "pacman" },
+    { n: "Freebuff",          c: "freebuff", s: "cube",     src: "pacman" },
+    { n: "Bitwarden",         c: "bw",       s: "shield",   src: "flatpak" },
+    { n: "Brave",             c: "brave",    s: "flame",    src: "pacman" },
+    { n: "Android Studio",    c: "as",       s: "code",     src: "pacman" },
+    { n: "Blender",           c: "blender",  s: "cube",     src: "flatpak" },
+    { n: "Celluloid",         c: "celluloid",s: "play",     src: "pacman" },
+    { n: "Code — OSS",        c: "code",     s: "code",     src: "pacman" },
+    { n: "Terminal",          c: "terminal", s: "terminal", src: "pacman" },
+    { n: "Discord",           c: "discord",  s: "smile",    src: "flatpak" }
+  ];
+
+  const stage  = document.getElementById("stage");
+  const box    = document.getElementById("box");
+  const input  = document.getElementById("q");
+  const res    = document.getElementById("res");
+  const rows   = document.getElementById("rows");
+  const sel    = document.getElementById("sel");
+  const mirror = document.getElementById("mirror");
+  const count  = document.getElementById("count");
+  const hud    = document.getElementById("hud");
+  const toast  = document.getElementById("toast");
+  const toastT = document.getElementById("toastText");
+  const reopen = document.getElementById("reopen");
+  const lens   = document.getElementById("lens");
+
+  let active = 0;
+  let lastTyped = "";
+  let lastPulse = 0;
+  let typingTimer = 0;
+  let committing = false;
+
+  const esc = s => s.replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+
+  function filtered(q) {
+    if (!q) return [];
+    const lq = q.toLowerCase();
+    return apps.filter(a => a.n.toLowerCase().includes(lq)).slice(0, 5);
+  }
+
+  function highlight(name, q) {
+    const i = name.toLowerCase().indexOf(q.toLowerCase());
+    if (i < 0 || !q) return esc(name);
+    return esc(name.slice(0, i)) + "<mark>" + esc(name.slice(i, i + q.length)) + "</mark>" + esc(name.slice(i + q.length));
+  }
+
+  function render() {
+    const q = input.value.trim();
+    const list = filtered(q);
+    active = Math.min(active, Math.max(0, list.length - 1));
+
+    box.classList.toggle("single", list.length === 1);
+    box.classList.toggle("none", Boolean(q) && list.length === 0);
+
+    const go = document.getElementById("go");
+    if (list.length === 1) {
+      go.textContent = "↵ " + list[0].n;
+      go.className = "go on";
+    } else if (q && !list.length) {
+      go.textContent = "↵ run in terminal";
+      go.className = "go on warn";
+    } else {
+      go.textContent = "";
+      go.className = "go";
+    }
+
+    rows.innerHTML = "";
+    if (!q) { paintSelection(0); return; }
+
+    if (!list.length) {
+      rows.innerHTML = '<div class="empty">Nothing matches <b>' + esc(q) + "</b>.</div>";
+      paintSelection(0);
+      return;
+    }
+
+    list.forEach((a, i) => {
+      const row = document.createElement("div");
+      row.className = "r" + (i === active ? " on" : "");
+      row.style.animationDelay = (i * 24) + "ms";
+      row.innerHTML =
+        '<span class="tile ' + a.c + '"><svg class="icon"><use href="#i-' + a.s + '"/></svg></span>' +
+        '<span class="name">' + highlight(a.n, q) + "</span>" +
+        '<span class="src">' + a.src + "</span>" +
+        '<span class="enter">↵</span>';
+      row.addEventListener("mousedown", e => { e.preventDefault(); commit(a.n); });
+      row.addEventListener("mouseenter", () => {
+        if (active === i) return;
+        active = i;
+        paintRows();
+      });
+      rows.appendChild(row);
+    });
+    paintSelection(list.length);
+  }
+
+  function paintRows() {
+    rows.querySelectorAll(".r").forEach((r, i) => r.classList.toggle("on", i === active));
+    paintSelection();
+  }
+
+  function paintSelection(count) {
+    const n = typeof count === "number" ? count : rows.querySelectorAll(".r").length;
+    sel.style.opacity = n > 0 ? "1" : "0";
+    sel.style.transform = "translateY(" + (active * 46) + "px)";
+  }
+
+  function renderMirror() {
+    const v = input.value;
+    const grew = v.length > lastTyped.length;
+    let common = 0;
+    while (common < v.length && common < lastTyped.length && v[common] === lastTyped[common]) common++;
+
+    mirror.innerHTML = "";
+    for (let i = 0; i < v.length; i++) {
+      const ch = document.createElement("span");
+      ch.className = "ch";
+      ch.textContent = v[i] === " " ? "\u00a0" : v[i];
+      if (grew && i === common) ch.classList.add("new");
+      mirror.appendChild(ch);
+    }
+    lastTyped = v;
+    mirror.style.transform = "translateX(" + (-input.scrollLeft) + "px)";
+  }
+
+  function pulse() {
+    const mode = box.dataset.mode;
+    const now = performance.now();
+    if (mode === "b") return;
+    if (now - lastPulse < 55) return;
+    lastPulse = now;
+    if (mode === "a") {
+      box.classList.remove("sweep-run");
+      void box.offsetWidth;
+      box.classList.add("sweep-run");
+      setTimeout(() => box.classList.remove("sweep-run"), 480);
+    } else {
+      box.classList.remove("beam-run");
+      void box.offsetWidth;
+      box.classList.add("beam-run");
+      setTimeout(() => box.classList.remove("beam-run"), 540);
+    }
+  }
+
+  function measureCaret() {
+    const cs = getComputedStyle(input);
+    const ctx = measureCaret.ctx || (measureCaret.ctx = document.createElement("canvas").getContext("2d"));
+    ctx.font = cs.fontWeight + " " + cs.fontSize + " " + cs.fontFamily;
+    const w = ctx.measureText(input.value).width;
+    const row = input.parentElement;
+    const x = row.offsetLeft + input.offsetLeft + parseFloat(cs.paddingLeft) + w;
+    lens.style.setProperty("--cx", Math.min(x, box.clientWidth - 40) + "px");
+    const chars = input.value.length;
+    box.style.setProperty("--inkp", chars ? Math.min(1, Math.max(.06, chars / 12)).toFixed(3) : "0");
+  }
+
+  function updateStrength() {
+    const q = input.value.trim();
+    const list = filtered(q);
+    const strength = list.length === 1 ? 1 : q ? Math.max(0.12, 1 - Math.min(list.length, 6) / 7) : 0;
+    box.style.setProperty("--strength", strength.toFixed(2));
+  }
+
+  function setTyping(on) {
+    box.classList.toggle("typing", on);
+    stage.classList.toggle("typing", on);
+    count.textContent = apps.length + " apps";
+  }
+
+  function commit(name) {
+    if (committing) return;
+    committing = true;
+    toastT.textContent = "Opening " + name;
+    box.classList.add("commit");
+    stage.classList.add("commit-flash");
+
+    if (box.dataset.mode === "b") {
+      const h = box.offsetHeight;
+      box.style.height = h + "px";
+      requestAnimationFrame(() => { box.style.height = "64px"; });
+      setTimeout(() => box.classList.add("gone"), 240);
+    } else {
+      setTimeout(() => box.classList.add("gone"), 210);
+    }
+
+    setTimeout(() => {
+      toast.classList.add("show");
+    }, 120);
+
+    setTimeout(() => {
+      stage.classList.add("closed");
+      box.classList.remove("commit", "sweep-run", "beam-run");
+    }, 620);
+
+    setTimeout(() => {
+      toast.classList.remove("show");
+      stage.classList.remove("commit-flash");
+      reset();
+    }, 1400);
+  }
+
+  function reset() {
+    committing = false;
+    input.value = "";
+    lastTyped = "";
+    renderMirror();
+    box.style.height = "";
+    box.classList.remove("gone", "commit", "opening");
+    setTyping(false);
+    stage.classList.remove("closed");
+    active = 0;
+    render();
+    void box.offsetWidth;
+    box.classList.add("opening");
+    setTimeout(() => box.classList.remove("opening"), 380);
+    input.focus({ preventScroll: true });
+  }
+
+  input.addEventListener("input", () => {
+    const q = input.value.trim();
+    setTyping(q.length > 0);
+    render();
+    renderMirror();
+    updateStrength();
+    measureCaret();
+    pulse();
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(measureCaret, 120);
+  });
+
+  input.addEventListener("scroll", () => {
+    mirror.style.transform = "translateX(" + (-input.scrollLeft) + "px)";
+  });
+
+  input.addEventListener("keydown", e => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      stage.classList.add("closed");
+      return;
+    }
+    const list = filtered(input.value.trim());
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (!list.length) return;
+      e.preventDefault();
+      active = (active + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length;
+      paintRows();
+      const el = rows.querySelectorAll(".r")[active];
+      if (el) el.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const q = input.value.trim();
+      if (list.length) commit(list[active].n);
+      else if (q) commit(q);
+    }
+  });
+
+  function setMode(mode) {
+    document.querySelectorAll(".tab").forEach(t => {
+      t.setAttribute("aria-selected", String(t.dataset.mode === mode));
+    });
+    box.dataset.mode = mode;
+    box.classList.remove("typing", "sweep-run", "beam-run");
+    stage.classList.remove("typing");
+    box.style.height = "";
+    input.value = "";
+    active = 0;
+    lastTyped = "";
+    render();
+    renderMirror();
+    updateStrength();
+    measureCaret();
+  }
+
+  document.querySelectorAll(".tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      setMode(tab.dataset.mode);
+      input.focus({ preventScroll: true });
+    });
+  });
+
+  const params = new URLSearchParams(location.search);
+  if (["a", "b", "c", "d"].includes(params.get("mode"))) setMode(params.get("mode"));
+  if (params.get("shot") === "stage") document.body.classList.add("shot");
+  if (params.get("shot") === "film") document.body.classList.add("shot-film");
+
+  let typingDemo = false;
+  document.getElementById("autotype").addEventListener("click", async e => {
+    if (typingDemo) return;
+    typingDemo = true;
+    const btn = e.currentTarget;
+    btn.textContent = "typing…";
+    input.value = "";
+    lastTyped = "";
+    setTyping(false);
+    render();
+    renderMirror();
+    measureCaret();
+    input.focus({ preventScroll: true });
+    for (const ch of "claude") {
+      await new Promise(r => setTimeout(r, 150));
+      input.value += ch;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    typingDemo = false;
+    btn.textContent = "Auto-type";
+  });
+
+  document.getElementById("slow").addEventListener("click", e => {
+    const on = stage.classList.toggle("slow");
+    stage.style.setProperty("--motion", on ? "4" : "1");
+    e.currentTarget.textContent = on ? "Slow motion ×4 · on" : "Slow motion ×4";
+    e.currentTarget.style.color = on ? "var(--accent)" : "";
+    e.currentTarget.style.borderColor = on ? "rgba(157,183,255,.4)" : "";
+  });
+
+  document.getElementById("replay").addEventListener("click", reset);
+  reopen.addEventListener("click", reset);
+  stage.addEventListener("mousedown", e => {
+    if (stage.classList.contains("closed") && !e.target.closest(".reopen")) reset();
+  });
+
+  // live readout of what the surface is actually doing
+  setInterval(() => {
+    const cs = getComputedStyle(box);
+    const m = cs.backgroundColor.match(/rgba?\(([^)]+)\)/);
+    const parts = m ? m[1].split(",") : [];
+    const alpha = parts.length === 4 ? Number(parts[3]).toFixed(2) : "1.00";
+    const blur = (cs.backdropFilter.match(/blur\(([\d.]+)px\)/) || [0, "0"])[1];
+    const scale = (cs.transform.match(/matrix\(([\d.]+)/) || [0, "1"])[1];
+    const radius = Math.round(parseFloat(cs.borderTopLeftRadius));
+    hud.innerHTML =
+      "fill <span>α " + alpha + "</span> · blur <span>" + Math.round(blur) + "px</span> · radius <span>" +
+      radius + "px</span> · scale <span>" + Number(scale).toFixed(3) + "</span>";
+  }, 110);
+
+  // demo states for screenshots: #q=<text> or the default #typing
+  const demo = location.hash.startsWith("#q=")
+    ? decodeURIComponent(location.hash.slice(3))
+    : location.hash === "#typing" ? "c" : null;
+  if (demo !== null) {
+    input.value = demo;
+    setTyping(true);
+    render();
+    renderMirror();
+    measureCaret();
+  } else {
+    input.focus({ preventScroll: true });
+  }
+})();
+</script>
+</body>
+</html>

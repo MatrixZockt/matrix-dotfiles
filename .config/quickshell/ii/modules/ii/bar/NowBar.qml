@@ -1542,6 +1542,9 @@ Item {
             // same three pixels.
             property real wave: 0
             NumberAnimation on wave {
+                // Only while the meter is on screen: an unguarded Infinite loop
+                // ticks every vsync for the whole session.
+                running: Dictation.showing
                 from: 0; to: 1; duration: 1100; loops: Animation.Infinite
             }
             // Dictation.level is the daemon's meter, normalised against THIS

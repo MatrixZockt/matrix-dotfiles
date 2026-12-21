@@ -31,6 +31,11 @@ Singleton {
         return b.strength - a.strength;
     })
     property string wifiStatus: "disconnected"
+    // `nmcli -f CONNECTIVITY g`: none / limited / full. "unknown" until the
+    // first query lands, so an early check cannot mistake "not read yet" for
+    // "offline". Notifications use `none` to drop mail alerts while the
+    // machine has no network at all (the boot-without-Wi-Fi flood).
+    property string connectivity: "unknown"
 
     property string networkName: ""
     property int networkStrength
@@ -280,6 +285,8 @@ Singleton {
         onExited: (exitCode, exitStatus) => {
             const lines = updateConnectionType.buffer.trim().split('\n');
             const connectivity = lines.pop() // none, limited, full
+            if (connectivity === "none" || connectivity === "limited" || connectivity === "full")
+                root.connectivity = connectivity;
             let hasEthernet = false;
             let hasWifi = false;
             let wifiStatus = "disconnected";

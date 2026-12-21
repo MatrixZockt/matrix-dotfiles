@@ -493,6 +493,14 @@ Singleton {
                 //                 window animations off -- so the interface gets
                 //                 out of the way while you work.
                 property string powerMode: "default"
+                // Which graphics card draws the heavy work: the Intel iGPU the
+                // panel is wired to ("integrated", least power and least heat)
+                // or the RTX 4070 as a render-offload card ("nvidia", much more
+                // 3D speed, more heat). Read and written by Settings > Display >
+                // Graphics card, which calls hypr/custom/scripts/gpu-mode.sh --
+                // that script's header holds the whole story, including why no
+                // setting can make the NVIDIA card drive the panel itself.
+                property string gpuMode: "integrated"
                 // Fan mode chosen in the app: "quiet" holds the fans a step
                 // below the firmware curve, "default" leaves it alone,
                 // "noisy" pins them high for a cooler machine, "manual"
@@ -963,18 +971,21 @@ Singleton {
                 // (240..560).
                 property int width: 480
                 property bool keepRightSidebarLoaded: true
-                // Whether an open sidebar draws OVER a fullscreen window.
+                // Whether a sidebar may open at all while a fullscreen app is
+                // on the focused monitor.
                 //
-                // A sidebar lives in the Top layer by default, and a fullscreen
-                // client renders above every Top-layer surface -- which is why
-                // opening one while a window was fullscreen looked like the
-                // sidebar "did nothing": it was open, it was just underneath.
+                // Off (default): a fullscreen client is left alone. A sidebar
+                // asked for then is refused outright -- by the edge strips, the
+                // bar's buttons, the corners, a keybind or a script -- because
+                // the one answer that is never wanted is a panel sliding across
+                // a game or a video (see GlobalStates.sidebarOpenBlocked, the
+                // single place the refusal is made).
                 //
-                // On (default) the sidebar surfaces move to the Overlay layer,
-                // so a sidebar you opened on purpose appears on top of the
-                // fullscreen window. Off restores the old Top layer, where a
-                // fullscreen window hides them completely.
-                property bool showInFullscreen: true
+                // On: the sidebars are allowed there, and their surfaces move to
+                // the Overlay layer so they draw OVER the fullscreen window -- a
+                // Top-layer surface sits under a fullscreen client, which is
+                // what used to make a sidebar look like it "did nothing".
+                property bool showInFullscreen: false
                 property JsonObject translator: JsonObject {
                     property bool enable: false
                     property int delay: 300 // Delay before sending request. Reduces (potential) rate limits and lag.

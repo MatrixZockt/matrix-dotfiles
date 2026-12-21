@@ -1,0 +1,23 @@
+[Unit]
+Description=HDA codec watch - keep the audio controller awake and reset a dead codec
+# Two jobs, both cheap when everything is healthy (a sysfs write and one
+# hda-verb, milliseconds):
+#
+#   1. force /sys/bus/pci/devices/0000:00:1f.3/power/control back to "on".
+#      The udev rule does this at device add, but sysfs is volatile and a
+#      device rebind (resume, driver reload) resets it to "auto". Writing it
+#      every run is what makes "never runtime-suspend" true for the whole
+#      session instead of only until the next rebind.
+#   2. run hda-codec-guard, the same helper the boot unit and the resume hook
+#      use. It exits in milliseconds when the codec answers; when the codec has
+#      gone silent it resets the controller and restarts the audio stack, so a
+#      dead codec heals at the next check instead of ending in a reboot.
+#
+# Only 0 and 3 count as success: 3 is "hda-verb is missing" (a package gap, not
+# a fault in this unit). A real failure stays visible in `systemctl --failed`.
+
+[Service]
+Type=oneshot
+SuccessExitStatus=3
+TimeoutStartSec=120
+ExecStart=/bin/sh -c 'echo on > /sys/bus/pci/devices/0000:00:1f.3/power/control 2>/dev/null || true; exec /usr/local/sbin/hda-codec-guard'

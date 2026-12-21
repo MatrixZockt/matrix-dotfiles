@@ -591,3 +591,30 @@ expanderrow:hover {
     background-color: alpha(@desktop_accent, 0.16);
     color: @desktop_fg;
 }
+
+/* ── Translator overlays must stay see-through ───────────────────────────────
+ * REQUESTED (2026-12-12): the screen translator "opens a blank screen instead
+ * of the actual screen".
+ *
+ * Cause, measured: this sheet paints every GTK4 window opaque at line ~120
+ * (`window, window.background { background-color: @desktop_bg; }`), and it is
+ * loaded at GTK_STYLE_PROVIDER_PRIORITY_USER (800). Kizurium's own transparent
+ * rule is added at APPLICATION (600), so it loses and its full-output
+ * layer-shell overlay paints @desktop_bg over the whole desktop. Because the
+ * overlay hides the screen it is translating, grim captures that flat colour,
+ * OCR finds no text, and the pill sits on "Waiting for translation" forever.
+ *
+ * A layer-shell translator HUD is not a window with a canvas: it is a stencil
+ * over the live desktop, so it is the one place where the frame must not be
+ * painted. Both namespaces are listed because the selector and the live
+ * overlay are separate GTK classes in the same application.
+ */
+window.kizurium-overlay,
+window.kizurium-overlay.background,
+window.kz-selector,
+window.kz-selector.background {
+    background: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+}

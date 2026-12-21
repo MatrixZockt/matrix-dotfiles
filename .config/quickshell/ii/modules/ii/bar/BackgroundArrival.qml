@@ -5,24 +5,36 @@ import qs.modules.common.widgets
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 
 /**
- * The background-arrival tell.
+ * The arrival over a fullscreen app: hand the screen over, or say it happened.
  *
- * REQUESTED (2026-11-16): "when a new window is opened while in fullscreen,
- * instead of minimizing the fullscreen, give a small signal that something has
- * opened in the background ... not a notification from the top right".
+ * The rule (user, 2026-12-14): when a different app turns up over a fullscreen
+ * one, the fullscreen app STEPS DOWN and the new app is seen -- whoever opened
+ * it, including an app that opened another app (a link in Discord, the browser
+ * an OAuth login hands off to). The one exception is a launch made by a
+ * SCRIPT: nothing asked for that app just now, so the fullscreen app is left
+ * alone and the arrival is only announced.
  *
- * So the compositor now keeps the fullscreen app alone (`misc:
- * on_focus_under_fullscreen = 0` in custom/general.lua, which also removed the
- * hook that used to un-fullscreen the incumbent). A window that arrives
- * therefore lands BEHIND the fullscreen one, invisible and unfocused -- and
- * this is the only thing that says it happened: one small card, top centre,
- * naming the app, gone again after a few seconds. The app's icon and its name,
- * nothing else: the window title under it was one line too many, and it was the
- * line that pushed the name into an ellipsis.
+ * This file is where that decision is taken, because this is the only place
+ * that reliably SEES an arrival. The compositor's `window.open` hook does not
+ * fire for some apps at all (measured: a cold start logs nothing from it), so
+ * "a window appeared behind the fullscreen one" is read from the client list
+ * instead, which always answers.
+ *
+ * Launches the SHELL itself makes do not reach here: they step aside before the
+ * window maps (GlobalStates.stepAsideFullscreen), which is what lets the new
+ * app attach to the layout instead of inheriting the fullscreen frame. What is
+ * left for this file is the arrival nobody clicked for.
+ *
+ * The announcement half is the part asked for on 2026-11-16 ("when a new
+ * window is opened while in fullscreen, instead of minimizing the fullscreen,
+ * give a small signal that something has opened in the background"): one small
+ * card, top centre, naming the app, gone again after a few seconds. The app's
+ * icon and its name, nothing else.
  *
  * Deliberately NOT the notification popup. That one is a queue with history,
  * sounds and an inbox behind it; this is a glance, and it must never be
@@ -86,13 +98,12 @@ Variants {
         }
 
         /**
-         * Show the card for a window that opened behind a fullscreen one.
+         * A window just turned up behind a fullscreen one. Decide its fate.
          *
          * `floating` windows are skipped on purpose: a floating window renders
          * ABOVE a fullscreen tiled one, so the user already sees it -- a
-         * chooser, a polkit prompt or a floating app needs no announcement,
-         * and announcing one would be the "notification for something you are
-         * looking at" noise this replaces.
+         * chooser, a polkit prompt or the extension's Bitwarden popup must not
+         * push the fullscreen app off the screen it is using.
          *
          * A newcomer that is itself fullscreen is skipped too: that is the
          * other case entirely (it covers the screen, and custom/general.lua
@@ -123,13 +134,150 @@ Variants {
             // Is it actually hidden? Only when a fullscreen window on the SAME
             // workspace covers this monitor. Without this check every window
             // opened on an ordinary desktop would get a card as well.
-            const covered = list.some(o => o.address !== fresh.address
+            const cover = list.find(o => o.address !== fresh.address
                 && o.monitor === tell.monitorId
                 && o.workspace?.id === fresh.workspace?.id
                 && (o.fullscreen ?? 0) !== 0);
-            if (!covered)
+            if (!cover)
                 return;
-            tell.show(fresh);
+            tell.decide(fresh, cover);
+        }
+
+        /**
+         * Who opened this? A script's launch is announced; everything else
+         * (a click, or an app that spawned another app) takes the screen.
+         *
+         * The question is asked of a small script rather than guessed from the
+         * launch itself, because the answer lives in open.sh's registry and has
+         * to be matched up the process tree -- see launch-source.sh. A pid that
+         * cannot be read at all is answered "none", which is the app's own
+         * spawn, and that is a hand-over too.
+         */
+        function decide(w, cover) {
+            const pid = Number(w?.pid ?? 0);
+            if (!(pid > 0)) {
+                tell.handOver(w, cover);
+                return;
+            }
+            tell.pending = { window: w, cover: cover };
+            sourceProbe.running = false;
+            sourceProbe.running = true;
+        }
+
+        // The arrival that is waiting for its answer. Only one at a time: two
+        // windows mapping in one read is one decision each, and the second
+        // question replaces the first, which is honest -- the second window is
+        // the one now on top.
+        property var pending: null
+
+        Process {
+            id: sourceProbe
+            command: ["bash", `${Directories.scriptPath}/launch/launch-source.sh`,
+                String(tell.pending?.pid ?? 0)]
+            stdout: StdioCollector {
+                onStreamFinished: {
+                    const asked = tell.pending;
+                    tell.pending = null;
+                    if (!asked)
+                        return;
+                    const w = asked.window;
+                    // A script's launch is the ONE answer that keeps the
+                    // fullscreen app alone. "asked" is a click, "none" is an
+                    // app's own spawn, and both hand the screen over.
+                    // Said out loud, in the `[arrival]` vocabulary the rest of
+                    // the shell logs in: "it opened behind the video" and "the
+                    // video stepped down" are otherwise indistinguishable from
+                    // a screenshot, and the source word is the whole reason
+                    // this file asks the question at all.
+                    console.log(`[arrival] ${String(w?.class ?? "?")} came from "${String(text).trim()}"`);
+                    if (String(text).trim() === "script")
+                        tell.show(w);
+                    else
+                        tell.handOver(w, asked.cover);
+                }
+            }
+        }
+
+        /**
+         * The fullscreen app steps down and the newcomer comes to the front.
+         *
+         * The window that steps down is the one this arrival is actually behind
+         * (`cover`, found in the same list read), NOT "whatever is fullscreen on
+         * the active desktop": an arrival can land on a desktop the user is not
+         * looking at, and reshaping a different screen's layout for it would be
+         * the shell doing something nobody asked for.
+         *
+         * The three doors off a covered monitor are the ones
+         * services/Notifications.qml and GlobalStates.stepAsideFullscreen use,
+         * because a window can be covering the screen in three ways: maximized
+         * (fs=1) un-sets `maximized`; a client's own fullscreen (fs=2 with a
+         * client half) un-sets `fullscreen`; this desktop's cover (fs=2, no
+         * client half) clears `fullscreen_state`.
+         *
+         * Every dispatch NAMES its window, through GlobalStates.luaWindow:
+         * this build rejects the `"address:0x..."` selector and drops the
+         * dispatch without a word, so "act on the focused window" is not a
+         * promise this code can keep -- and here it would be the wrong window
+         * anyway, since the newcomer has the focus by the time this runs.
+         *
+         * The focus comes last and comes AGAIN. A focus dispatch that names a
+         * window under a fullscreen one is accepted and then ignored -- measured
+         * 2026-12-14: "ok" from the compositor, focus unmoved -- so the one
+         * attempt made here in the same breath as the fullscreen change can
+         * arrive before the cover has actually let go. askForFocus keeps asking
+         * a beat later until the window is really up.
+         */
+        function handOver(w, cover) {
+            const addr = String(w?.address ?? "");
+            const coverAddr = String(cover?.address ?? "");
+            console.log(`[arrival] handing the screen to ${String(w?.class ?? "?")} ${addr}`);
+            if (coverAddr.length > 0) {
+                const fs = Number(cover.fullscreen ?? 0);
+                const clientHalf = Number(cover.fullscreenClient ?? 0);
+                const target = `window = ${GlobalStates.luaWindow(coverAddr)}`;
+                if (fs === 1)
+                    GlobalStates.hyprDispatch(`hl.dsp.window.fullscreen({ ${target}, mode = "maximized", action = "unset" })`);
+                else if (clientHalf !== 0)
+                    GlobalStates.hyprDispatch(`hl.dsp.window.fullscreen({ ${target}, mode = "fullscreen", action = "unset" })`);
+                else
+                    GlobalStates.hyprDispatch(`hl.dsp.window.fullscreen_state({ ${target}, internal = 0, client = 0, action = "set" })`);
+            }
+            if (addr.length > 0) {
+                tell.focusTarget = addr;
+                tell.focusTries = 6;
+                focusRetry.restart();
+            }
+        }
+
+        // The window the hand-over still owes the screen to, and how many more
+        // times it may ask. Empty when nothing is owed.
+        property string focusTarget: ""
+        property int focusTries: 0
+
+        /** Ask a beat later, until the newcomer really is the focused window. */
+        function askForFocus() {
+            const addr = tell.focusTarget;
+            if (addr.length === 0 || tell.focusTries <= 0) {
+                focusRetry.stop();
+                return;
+            }
+            if (String(HyprlandData.activeWindow?.address ?? "") === addr) {
+                focusRetry.stop();
+                tell.focusTarget = "";
+                return;
+            }
+            tell.focusTries -= 1;
+            GlobalStates.hyprDispatch(`hl.dsp.focus({ window = ${GlobalStates.luaWindow(addr)} })`);
+        }
+
+        // 120 ms is a couple of frames of the fullscreen change settling; six
+        // tries is about three quarters of a second, after which it gives up
+        // quietly rather than keep pulling the user's focus around.
+        Timer {
+            id: focusRetry
+            interval: 120
+            repeat: true
+            onTriggered: tell.askForFocus()
         }
 
         function show(w) {

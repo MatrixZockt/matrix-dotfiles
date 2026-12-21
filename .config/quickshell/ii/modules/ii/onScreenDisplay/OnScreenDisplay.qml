@@ -54,7 +54,18 @@ Scope {
     // tell for the same number is noise -- the same rule the dictation tell
     // follows (DictationIndicator.qml: a live dictation shows in the bar's pill
     // when the bar is there, and in a dropped pill only when it is not).
-    readonly property bool volumeTellWanted: volumeShown && !barOnScreen
+    // REQUESTED 2026-12-15: "the small notification bar showing what the volume
+    // is does not come down anymore when changing the volume separately".
+    //
+    // It USED to be gated on `!barOnScreen`: while the bar was up, the volume
+    // was only reported on the bar's own indication line, and no pill dropped.
+    // That is why the tell went missing -- a volume change made anywhere other
+    // than the bar (the headset's own wheel or buttons, another app, a
+    // workspace with the bar visible) showed nothing that dropped down.
+    //
+    // The pill is shown for every volume change now, bar or no bar. The line on
+    // the bar stays as well: it is the in-place reading, the pill is the tell.
+    readonly property bool volumeTellWanted: volumeShown
 
     property real volumeDelta: 0
     property real volumeLast: Audio.currentVolume()
@@ -427,7 +438,10 @@ Scope {
             left: true
             right: true
         }
-        margins.top: 6
+        // Clear of the bar when the bar is there. At margin 6 the pill landed
+        // squarely on the bar and hid the icons and tabs behind it, which is
+        // the opposite of a tell: it covered the thing it was adding to.
+        margins.top: 6 + (root.barOnScreen ? Appearance.sizes.barHeight : 0)
         implicitHeight: volumePill.height + 10
         // Never takes a click: everything under it stays live.
         mask: Region { item: null }

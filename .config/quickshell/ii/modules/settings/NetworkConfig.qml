@@ -420,8 +420,6 @@ ContentPage {
             }
         }
 
-        BluetoothRecentSection {}
-
         StyledListView {
             id: deviceList
             Layout.fillWidth: true

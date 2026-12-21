@@ -217,12 +217,20 @@ ICON_FALLBACK = "utilities-terminal"
 
 
 def icon() -> str:
-    """The kitty logo, so the popup reads as a terminal notification."""
+    """The Claude logo, so the notification shows which app finished."""
+    for path in (
+        "/usr/share/icons/hicolor/256x256/apps/claude-desktop.png",
+        "/usr/share/icons/hicolor/128x128/apps/claude-desktop.png",
+        "/usr/share/icons/hicolor/48x48/apps/claude-desktop.png",
+    ):
+        if os.path.exists(path):
+            return path
     for pattern in (
+        "/usr/share/icons/hicolor/*/apps/claude-desktop.png",
+        os.path.expanduser("~/.local/share/icons/*/*/apps/claude-desktop.png"),
         "/usr/share/icons/hicolor/*/apps/kitty.png",
         "/usr/share/pixmaps/kitty.png",
         "/usr/lib/kitty/kitty/logo/kitty.png",
-        os.path.expanduser("~/.local/share/icons/*/*/apps/kitty.png"),
     ):
         hits = sorted(glob.glob(pattern))
         if hits:

@@ -120,17 +120,28 @@ local xScale = displayScale()
 hl.env("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 hl.env("STEAM_FORCE_DESKTOPUI_SCALING", tostring(xScale))
 
--- Video decode: VA-API on the Intel iGPU ONLY.
+-- Video decode: follow the GPU that actually drives the panel.
 --
--- Which render node libva picks as "default" depends on boot order (renderD128
--- was NVIDIA this boot, Intel on others), and the installed libva-nvidia-driver
--- (NVDEC shim) then hands Chromium decoded frames it cannot composite on the
--- Intel GL stack -- video surfaces come out as RGB static while the UI is fine
--- (diagnosed 2026-09-27 via vainfo: default node -> "VA-API NVDEC driver
--- [direct backend]", iHD on the Intel node decodes cleanly). Pinning the
--- driver to Intel's iHD makes every session app decode on the same GPU the
--- compositor renders on. Read once at Hyprland start -- lands on next login.
-hl.env("LIBVA_DRIVER_NAME", "iHD")
+-- Optimus mode: pin to the Intel iGPU's iHD (the render node order varies by
+-- boot, and the NVDEC shim hands Chromium frames it cannot composite on the
+-- Intel GL stack). BIOS Dedicated GPU only (NVIDIA eDP-2 connected): Intel
+-- is gone, so use the NVIDIA VA-API driver instead. Read once at Hyprland
+-- start -- lands on next login.
+local function nvidiaPanelConnected()
+    local ok, p = pcall(io.popen, "grep -l '^connected' /sys/class/drm/card*-eDP-2/status 2>/dev/null")
+    if not ok or not p then return false end
+    local out = p:read("*a") or ""
+    p:close()
+    return out ~= ""
+end
+local dedicatedNvidia = nvidiaPanelConnected() or os.getenv("LIBVA_DRIVER_NAME") == "nvidia"
+hl.env("LIBVA_DRIVER_NAME", dedicatedNvidia and "nvidia" or "iHD")
+if dedicatedNvidia then
+    -- The panel and compositor are on NVIDIA only. Make sure apps get NVIDIA
+    -- EGL/Vulkan even if 99-gpu-mode.conf was removed before the BIOS switch.
+    hl.env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/10_nvidia.json:/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+    hl.env("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/nvidia_icd.json")
+end
 
 -- Cursor: the same Bibata pair every wrapper forces, set at the session root
 -- so every child of the compositor carries it (Wayland clients, xwayland,
@@ -146,3 +157,41 @@ hl.env("XCURSOR_SIZE", "24")
 -- Path is applied after theme state in libXcursor, so it covers every app.
 hl.env("XCURSOR_PATH", (os.getenv("HOME") or "") .. "/.local/share/cursor-shims:~/.local/share/icons:~/.icons:/usr/share/icons:/usr/share/pixmaps")
 hl.env("HYPRCURSOR_THEME", "Bibata-Modern-Ice")
+
+-- Graphics card mode (Settings > Display > Graphics card, written by
+-- custom/scripts/gpu-mode.sh to ~/.config/environment.d/99-gpu-mode.conf).
+--
+-- SDDM starts Hyprland as `fish --login -c exec ...`, and fish does NOT read
+-- environment.d (that is a systemd user manager format). So the mode file
+-- reached systemd user services only, and every app Hyprland spawns --
+-- terminals, launcher entries, Steam and its games -- stayed on the Intel
+-- default even after a re-login. Read the same file here and hand its
+-- variables to hl.env: they land in the environment of every child the
+-- compositor starts from the next reload/login on. Hyprland's own DRM/EGL
+-- init has already happened by this point (AQ_DRM_DEVICES is chosen at login
+-- by fish/conf.d/aq-drm-devices.fish: Intel in Optimus, NVIDIA when BIOS
+-- Dedicated GPU only connects eDP-2), so this cannot move the compositor.
+local gpuModeFile = (os.getenv("HOME") or "") .. "/.config/environment.d/99-gpu-mode.conf"
+do
+    local f = io.open(gpuModeFile, "r")
+    if f then
+        local vars, nvidia = {}, false
+        for line in f:lines() do
+            if not line:match("^%s*#") then
+                local key, val = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+                if key and val ~= "" then
+                    vars[#vars + 1] = { key, val }
+                    if key == "__NV_PRIME_RENDER_OFFLOAD" and val == "1" then
+                        nvidia = true
+                    end
+                end
+            end
+        end
+        f:close()
+        if nvidia then
+            for _, kv in ipairs(vars) do
+                hl.env(kv[1], kv[2])
+            end
+        end
+    end
+end

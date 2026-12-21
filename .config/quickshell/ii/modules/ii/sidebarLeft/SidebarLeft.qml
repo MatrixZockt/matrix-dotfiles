@@ -162,7 +162,13 @@ Scope { // Scope
             // in a second handler here: two handlers for one signal is a
             // duplicate-signal load failure in QML, and that one already runs
             // on every change.
+            // The flag AND "no fullscreen app on this monitor": see
+            // GlobalStates.sidebarOpenBlocked. Gating here too is what keeps a
+            // refused open invisible -- without it the flag would flip true for
+            // one frame, the card would start its entrance, and the refusal
+            // would be seen as a flicker.
             property bool open: GlobalStates.sidebarLeftOpen
+                && !GlobalStates.sidebarOpenBlocked
             readonly property real restT: 1
             property real t: 0
             // The card's live position, exposed for `state()` (which cannot
@@ -369,6 +375,10 @@ Scope { // Scope
             readonly property var pointerPos: windowHover.point.position
 
             readonly property bool pointerOnCard: {
+                // On the edge strip, or past the border on the travel strip,
+                // is still on the sidebar (same rule as SidebarRight.qml).
+                if (GlobalStates.sidebarLeftEdgeHover || GlobalStates.sidebarLeftOuterHover)
+                    return true;
                 if (!windowHover.hovered)
                     return false;
                 const p = panelWindow.pointerPos;
@@ -663,6 +673,11 @@ Scope { // Scope
                 + ` grace=${w.pointerOutGraceMs}`
                 + ` onCard=${w.pointerOnCard}`
                 + ` cardRight=${(w.cardLeft + w.cardWidth).toFixed(0)}`
+                // The fullscreen refusal's own inputs (see SidebarRight.qml's
+                // state() for why they are published rather than inferred).
+                + ` blocked=${GlobalStates.sidebarOpenBlocked}`
+                + ` fullscreen=${GlobalStates.fullscreenOnFocusedMonitor}`
+                + ` allowedOverFullscreen=${GlobalStates.sidebarsAllowedOverFullscreen}`
                 + ` latch=${GlobalStates.sidebarLeftEdgeLatch}`;
         }
 

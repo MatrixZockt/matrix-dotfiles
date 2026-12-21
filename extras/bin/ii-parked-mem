@@ -75,6 +75,16 @@
 #   That is also worth knowing for its own sake: it means most of the desktop has
 #   no per-app memory accounting at all.
 #
+# TRAY ALWAYS PARKED (changed 2026-12-19, owner's request)
+#   Apps closed to the system tray (their windows sit on special:tray) are
+#   parked ALL THE TIME, not only during a RAM shortage. The owner wants a
+#   closed app to hold almost no RAM and wake up when opened, while still being
+#   alive to raise notifications. memory.high is a soft ceiling, not a freeze,
+#   so notifications still arrive; the app's other scopes (helpers with no
+#   window) are found by matching the scope name against the tray app's class
+#   words. A tray app is never parked while one of its windows is visible
+#   somewhere else, and nothing is parked while zram is at its limit.
+#
 # WHAT IT WILL NOT DO
 #   * It never sets a limit on a cgroup holding anything else: it only touches
 #     app-*.scope, which systemd creates for exactly one command.
@@ -107,6 +117,36 @@
 #                      relieve a shortage; caps held on a machine with RAM to
 #                      spare only force pages to swap and swap them back, which
 #                      is thrash. The cache pass ignores this setting.
+#
+# HYSTERESIS (changed 2026-12-13)
+#   The shortage is latched. Entering needs MemAvailable under MIN_AVAIL_PCT,
+#   leaving needs it back over II_PARKED_RELEASE_PCT (default MIN+5, i.e. 30).
+#   Without that, a machine sitting on the 25% line flipped short on and off
+#   every poll: cap eleven scopes, release them a second later, cap them again.
+#   Each cap forces reclaim and each release hands the line back, so the whole
+#   desktop stalled in a one-second loop -- 2026-12-13, felt as every app
+#   lagging and audio dropping out every few seconds. A recorded 25 s sink
+#   monitor had zero dropouts once the loop stopped, so the stalls were here.
+#
+# II_PARKED_CACHE_PSI  drop a background app's cache only while memory pressure
+#                      is real: /proc/pressure/memory "some avg10" at or above
+#                      this %% (default 20; 0 = always). A cache drop does not
+#                      raise MemAvailable -- MemAvailable already counts
+#                      reclaimable cache as available -- so measuring the pass
+#                      against free RAM asked the wrong question and it ran at
+#                      all times. What a drop buys is a kernel that does not
+#                      have to do it on demand mid-frame, which only matters when
+#                      something is actually stalling. On 2026-12-13 it was
+#                      reclaiming 1.5 GB of file pages every 15 s with 8 GB free
+#                      and pressure near zero, i.e. pure disk reads.
+#
+# II_PARKED_ZRAM_MAX_PCT  do not park while zram is fuller than this %% of its
+#                      disksize (default 80; 101 disables the check). zram at
+#                      89% is what 2026-12-13 looked like: 20.6 GB of app memory
+#                      compressed into a 23.2 GB device with a 32 GB disk
+#                      swapfile behind it. Past this line a cap no longer moves
+#                      pages into fast compressed RAM, it writes them to disk and
+#                      reads them back, which costs far more than it frees.
 set -u
 
 SKIP="${II_PARKED_SKIP:-}"
@@ -114,9 +154,17 @@ POLL="${II_PARKED_POLL:-3}"
 FLOOR_MB="${II_PARKED_FLOOR_MB:-96}"
 RATIO="${II_PARKED_RATIO:-70}"
 MIN_AVAIL_PCT="${II_PARKED_MIN_AVAIL_PCT:-25}"
+RELEASE_PCT="${II_PARKED_RELEASE_PCT:-$(( MIN_AVAIL_PCT + 5 ))}"
+ZRAM_MAX_PCT="${II_PARKED_ZRAM_MAX_PCT:-80}"
+CACHE_PSI="${II_PARKED_CACHE_PSI:-20}"
 CACHE_MB="${II_PARKED_CACHE_MB:-192}"
 CACHE_COOLDOWN="${II_PARKED_CACHE_COOLDOWN:-120}"
 CACHE_SCAN="${II_PARKED_CACHE_SCAN:-15}"
+TRAY_SCAN="${II_PARKED_TRAY_SCAN:-3}"
+# Never park a tray app below this: memory.high under what an Electron app needs
+# to idle makes it spin in reclaim (measured: WhatsApp at 96 MB burned 180% CPU
+# with 8k throttle events in 10 s, calm at 220 MB; Discord calm at 160 MB).
+TRAY_FLOOR_MB="${II_PARKED_TRAY_FLOOR_MB:-256}"
 
 dry=0
 mode=run
@@ -225,7 +273,10 @@ target_line() {  # bytes -> bytes
 }
 
 # ── state ──────────────────────────────────────────────────────────────────────
-state_has() { [ -f "$state" ] && awk -F'\t' -v p="$1" '$1==p{f=1} END{exit !f}' "$state"; }
+# The cgroup name carries systemd's \x2d escapes; awk -v expands backslash
+# escapes in the value before comparing, so it never matched and every pass
+# added another copy of the same scope. ENVIRON passes the key untouched.
+state_has() { [ -f "$state" ] && STATE_P="$1" awk -F'\t' '$1==ENVIRON["STATE_P"]{f=1} END{exit !f}' "$state"; }
 state_add() {
     [ "$dry" = 1 ] && return 0
     state_has "$1" && return 0
@@ -234,7 +285,7 @@ state_add() {
 state_drop() {
     [ -f "$state" ] || return 0
     [ "$dry" = 1 ] && return 0
-    awk -F'\t' -v p="$1" '$1!=p' "$state" > "$state.tmp" && mv -f "$state.tmp" "$state"
+    STATE_P="$1" awk -F'\t' '$1!=ENVIRON["STATE_P"]' "$state" > "$state.tmp" && mv -f "$state.tmp" "$state"
 }
 
 # Give every cgroup we touched its old line back. Used by --restore and on TERM,
@@ -299,6 +350,10 @@ say "ii-parked-mem: every app but the one in front, at ${RATIO}% of live memory 
 note "started (poll=$POLL floor=${FLOOR_MB}MB ratio=$RATIO dry=$dry)"
 
 skipped_reported=""
+# Latched shortage state, and the zram reading last complained about, so the
+# "not parking" line is said once per value instead of once a second.
+parking=0
+zram_reported=""
 # cgroup -> the SECONDS at which its cache was last dropped. Without this the
 # pass fires on every tick for an app that keeps reading files (a chat client
 # streaming, a browser tab), which is drop -> re-read -> drop, forever, and the
@@ -312,8 +367,37 @@ while :; do
     # on the next touch. 61% memory pressure on 2026-12-11 came from holding
     # those caps while 14 GB was free.
     avail_pct="$(awk '/^MemAvailable/{a=$2} /^MemTotal/{t=$2} END{if(t>0) printf "%d", a*100/t; else print 100}' /proc/meminfo)"
+    psi="$(awk '/^some/{for(i=1;i<=NF;i++) if($i ~ /^avg10=/){sub("avg10=","",$i); printf "%d", $i}}' /proc/pressure/memory 2>/dev/null)"
+
+    # zram that is nearly full no longer absorbs anything: the next page out is
+    # written to the disk swapfile behind it. mm_stat's first field is the
+    # uncompressed size of what is stored, which is the figure zramctl calls DATA.
+    zram_pct=0
+    for z in /sys/block/zram*/disksize; do
+        [ -r "$z" ] || continue
+        zp="$(awk -v d="$(cat "$z")" 'FNR==1 && d>0 {printf "%d", $1*100/d}' "${z%disksize}mm_stat" 2>/dev/null)"
+        [ -n "${zp:-}" ] && [ "$zp" -gt "$zram_pct" ] && zram_pct="$zp"
+    done
+
+    # Latched, not sampled: enter on a shortage, leave only once the shortage has
+    # actually gone away. See HYSTERESIS in the header -- sampling this each poll
+    # capped and released every app once a second while avail hovered on the line.
     short=0
-    [ "$avail_pct" -lt "$MIN_AVAIL_PCT" ] && short=1
+    if [ "${parking:-0}" = 1 ]; then
+        [ "$avail_pct" -lt "$RELEASE_PCT" ] && short=1
+    else
+        [ "$avail_pct" -lt "$MIN_AVAIL_PCT" ] && short=1
+    fi
+    if [ "$short" = 1 ] && [ "$ZRAM_MAX_PCT" -le 100 ] && [ "$zram_pct" -ge "$ZRAM_MAX_PCT" ]; then
+        case "$zram_reported" in
+            *"|$zram_pct|"*) ;;
+            *) zram_reported="$zram_reported|$zram_pct|"
+               say "not parking: zram ${zram_pct}% full (limit ${ZRAM_MAX_PCT}%), a cap would spill to disk swap"
+               note "zram ${zram_pct}% full, parking skipped" ;;
+        esac
+        short=0
+    fi
+    parking="$short"
 
     # When there is nothing to do -- no shortage, nothing held, and not a cache
     # scan tick -- the only work is the one hyprctl that tells us that. Scanning
@@ -327,11 +411,31 @@ while :; do
     fi
     held=0
     [ -f "$state" ] && [ -s "$state" ] && held=1
-    if [ "$short" = 0 ] && [ "$held" = 0 ] && [ "$cache_scan" = 0 ]; then
+
+    # The full pass (every scope, its memory.stat, every exe in it) costs real
+    # CPU, so it is not run on every poll: parking is sticky (held scopes stay
+    # capped), so one pass every TRAY_SCAN seconds is enough to notice a tray
+    # app or a reopened window, while a shortage or a cache tick forces one at
+    # once. The hyprctl+parse below only runs on a full pass.
+    full=0
+    if [ "$short" = 1 ] || [ "$cache_scan" = 1 ]; then
+        full=1
+    elif [ $(( SECONDS - ${last_full:-0} )) -ge "$TRAY_SCAN" ]; then
+        full=1
+    fi
+    if [ "$full" = 0 ]; then
         sleep "$POLL"; continue
     fi
+    last_full=$SECONDS
 
     map="$(clients)" || { sleep "$POLL"; continue; }
+
+    # TRAY ALWAYS PARKED: a window on special:tray is an app the user closed
+    # (it is still running only to give notifications).
+    has_tray=0
+    while IFS=$'\t' read -r _p _c ws _f; do
+        [ "$ws" = "special:tray" ] && { has_tray=1; break; }
+    done <<< "$map"
 
     # What stays out of the park: the focused window's app, and every app with a
     # window on the workspace being looked at (two windows side by side are both
@@ -348,6 +452,14 @@ while :; do
     declare -A cls_of=()
     exempt=""
     exempt_exe=""
+    # Words of the classes that have a window in the tray, and words of the
+    # classes that have a window anywhere else (a visible window). Used to find
+    # a tray app's SECOND scope, which has no window of its own and therefore no
+    # class in cls_of: Discord runs its window in app-Discord-*.scope and its
+    # network/helper in app-discord-*.scope.
+    tray_words=" "
+    visible_words=" "
+    declare -A tray_cgs=() vis_cgs=()
     while IFS=$'\t' read -r pid class ws _foc; do
         [ -n "${pid:-}" ] || continue
         cg="$(cg_of "$pid")"
@@ -356,6 +468,19 @@ while :; do
             *" $class "*) ;;
             *) cls_of["$cg"]="${cls_of[$cg]:-} $class" ;;
         esac
+        if [ "$ws" = "special:tray" ]; then
+            tray_cgs["$cg"]=1
+        else
+            vis_cgs["$cg"]=1
+        fi
+        for w in $(printf '%s' "$class" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' ' '); do
+            [ "${#w}" -ge 4 ] || continue
+            if [ "$ws" = "special:tray" ]; then
+                case "$tray_words" in *" $w "*) ;; *) tray_words="$tray_words$w " ;; esac
+            else
+                case "$visible_words" in *" $w "*) ;; *) visible_words="$visible_words$w " ;; esac
+            fi
+        done
         if [ "$cg" = "$focused_cg" ] || { [ -n "$active_ws" ] && [ "$ws" = "$active_ws" ]; }; then
             case " $exempt " in *"|$cg|"*) ;; *) exempt="$exempt |$cg|" ;; esac
             e="$(exe_of "$pid")"
@@ -391,6 +516,41 @@ while :; do
         done
         [ "$skip" = 1 ] && continue
 
+        # ── TRAY ALWAYS PARKED ──────────────────────────────────────────────
+        # An app whose only windows are on special:tray is closed to the tray:
+        # the user expects it to hold almost nothing, while still being alive
+        # to raise notifications. memory.high is a soft ceiling, not a freeze,
+        # so its network thread keeps receiving and a notification still lands;
+        # the RAM it was holding is pushed to zram and comes back on the first
+        # touch when the window is opened again. This runs regardless of free
+        # RAM (the shortage latch above is for the OTHER, always-resident apps).
+        tray_only=0
+        if [ "${has_tray:-0}" = 1 ]; then
+            if [ -n "${vis_cgs[$cg]:-}" ]; then
+                # This scope has a window somewhere the user can see: leave it.
+                tray_only=0
+            elif [ -n "${tray_cgs[$cg]:-}" ]; then
+                tray_only=1
+            else
+                # No window of its own: match the scope NAME against the tray
+                # app's words (see tray_words). Skip if a visible class shares
+                # a word with the name, or the same app is open on screen.
+                lname="$(printf '%s' "$name" | tr 'A-Z' 'a-z')"
+                vhit=0
+                for k in $visible_words; do
+                    case "$lname" in *"$k"*) vhit=1; break ;; esac
+                done
+                if [ "$vhit" = 0 ]; then
+                    for k in $tray_words; do
+                        case "$lname" in *"$k"*) tray_only=1; break ;; esac
+                    done
+                fi
+            fi
+        fi
+        if [ "$tray_only" = 1 ] && [ "$ZRAM_MAX_PCT" -le 100 ] && [ "$zram_pct" -ge "$ZRAM_MAX_PCT" ]; then
+            tray_only=0
+        fi
+
         # ── Cache and shmem: fair game at any time ──────────────────────────
         #
         # memory.stat's `file` includes shmem, and both are copies of state that
@@ -410,7 +570,8 @@ while :; do
         due=0
         if [ -z "${last_drop[$cg]:-}" ] \
            || [ $(( SECONDS - ${last_drop[$cg]} )) -ge "$CACHE_COOLDOWN" ]; then due=1; fi
-        if [ "$cache_scan" = 1 ] && [ "${file_bytes:-0}" -gt $(( CACHE_MB * 1048576 )) ] \
+        if [ "$cache_scan" = 1 ] && [ "${psi:-0}" -ge "$CACHE_PSI" ] \
+           && [ "${file_bytes:-0}" -gt $(( CACHE_MB * 1048576 )) ] \
            && [ "$due" = 1 ]; then
             last_drop[$cg]=$SECONDS
             if [ "$dry" = 1 ]; then
@@ -422,7 +583,7 @@ while :; do
             fi
         fi
 
-        [ "$short" = 1 ] || continue
+        [ "$short" = 1 ] || [ "$tray_only" = 1 ] || continue
         want="$want |$cg|"
 
         if [ ! -w "$fs/memory.high" ]; then
@@ -435,8 +596,13 @@ while :; do
         fi
         state_has "$cg" && continue
 
-        [ "${live:-0}" -gt $(( FLOOR_MB * 1048576 )) ] || continue
-        new="$(target_line "$live")"
+        if [ "$tray_only" = 1 ]; then
+            [ "${live:-0}" -gt $(( TRAY_FLOOR_MB * 1048576 )) ] || continue
+            new=$(( TRAY_FLOOR_MB * 1048576 ))
+        else
+            [ "${live:-0}" -gt $(( FLOOR_MB * 1048576 )) ] || continue
+            new="$(target_line "$live")"
+        fi
         old="$(cat "$fs/memory.high" 2>/dev/null || echo max)"
         [ "$old" = "$new" ] && continue
 
@@ -454,10 +620,15 @@ while :; do
     done
 
     # Out: anything we hold that came back to the front, or has gone.
+    # Drops are collected and applied AFTER the read: calling state_drop inside
+    # the loop rewrote the file the loop was still reading from.
     if [ -f "$state" ] && [ -s "$state" ]; then
+        drops=""
         while IFS=$'\t' read -r cg old; do
             [ -n "${cg:-}" ] || continue
             case " $want " in *"|$cg|"*) continue ;; esac
+            case " $drops " in *"|$cg|"*) continue ;; esac
+            drops="$drops |$cg|"
             fs="/sys/fs/cgroup$cg"
             # --dry-run must not change anything, including here: this branch
             # used to write the old line back even when it was only asked what
@@ -471,8 +642,11 @@ while :; do
                 say "released ${cg##*/} (high back to $old)"
                 note "released $cg -> $old"
             fi
-            state_drop "$cg"
         done < "$state"
+        for d in $drops; do
+            d="${d#|}"; d="${d%|}"
+            [ -n "$d" ] && state_drop "$d"
+        done
     fi
 
     sleep "$POLL"

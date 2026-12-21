@@ -26,6 +26,10 @@ SLEEP_HOOK="$REPO/extras/lib/systemd/system-sleep/50-hda-codec-guard"
 BOOT_UNIT="$REPO/extras/lib/systemd/system/hda-codec-boot-guard.service"
 REPAIR="$REPO/extras/bin/ii-audio-repair"
 MODPROBE="$REPO/extras/etc/modprobe.d/99-hda-no-runtime-suspend.conf"
+UDEV_RULE="$REPO/extras/etc/udev/rules.d/99-hda-no-autosuspend.rules"
+WATCH_UNIT="$REPO/extras/lib/systemd/system/hda-codec-watch.service"
+WATCH_TIMER="$REPO/extras/lib/systemd/system/hda-codec-watch.timer"
+PCI_POWER="/sys/bus/pci/devices/0000:00:1f.3/power/control"
 
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
@@ -63,8 +67,35 @@ if [[ -f "$MODPROBE" ]]; then
     run install -Dm 0644 "$MODPROBE" /etc/modprobe.d/99-hda-no-runtime-suspend.conf
 fi
 
+# ── The part that removes the CAUSE, not just the symptom ─────────────────
+# power/control=auto lets the HDA controller runtime-suspend, and its resume
+# path is the one that wedges the codec (see the rule's own comment). Two
+# pieces: the udev rule re-applies "on" at every device add, and the 5-minute
+# timer re-applies it plus runs the guard, so a resumed or rebound device and
+# a codec that dies mid-session are both covered without a reboot.
+echo "  udev       /etc/udev/rules.d/99-hda-no-autosuspend.rules (never runtime-suspend)"
+run install -Dm 0644 "$UDEV_RULE" /etc/udev/rules.d/99-hda-no-autosuspend.rules
+
+echo "  unit       /etc/systemd/system/hda-codec-watch.service (5-minute check)"
+run install -Dm 0644 "$WATCH_UNIT" /etc/systemd/system/hda-codec-watch.service
+echo "  timer      /etc/systemd/system/hda-codec-watch.timer"
+run install -Dm 0644 "$WATCH_TIMER" /etc/systemd/system/hda-codec-watch.timer
+
 run systemctl daemon-reload
 run systemctl enable hda-codec-boot-guard.service
+run systemctl enable --now hda-codec-watch.timer
+run udevadm control --reload-rules
+run udevadm trigger --settle /sys/bus/pci/devices/0000:00:1f.3
+
+# Apply it to the running system straight away -- sysfs is not persistent and
+# the rule only fires on a device event. Writing "on" also RESUMES a device
+# that is suspended right now, which is the state this fixes without a reboot.
+if [[ $DRY_RUN -eq 1 ]]; then
+    echo "  power      would: echo on > $PCI_POWER"
+else
+    echo "  power      $PCI_POWER <- on (from $(cat "$PCI_POWER" 2>/dev/null || echo unknown))"
+    echo on >"$PCI_POWER" 2>/dev/null || echo "  warning: could not write $PCI_POWER"
+fi
 
 # The repair command is the session's tool, so it goes into the user's own
 # bin -- not root's. Left to install.sh when that is run unprivileged; copied

@@ -133,12 +133,6 @@ BarAnchoredPanel {
             color: Appearance.colors.colOnLayer1
         }
 
-        // Recent devices: the adapter has forgotten, the shell has not.
-        // Shared with the sidebar dialog and the settings network page --
-        // three screens list bluetooth devices and a history that showed up in
-        // only one of them would be the same bug in a different place.
-        BluetoothRecentSection {}
-
         // ── Device list: capped, scrollable ──────────────────────────────
         StyledListView {
             id: deviceList

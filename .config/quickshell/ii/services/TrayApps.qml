@@ -294,6 +294,24 @@ Singleton {
     // focus them (follow=true does both -- verified). If the user is looking
     // AT the vault (active id < 0) restore to the first regular workspace
     // instead: moving onto a negative id would just put it back.
+    // The real desktop to restore/move a window to. When the special vault is
+    // visible, activeWorkspace has no positive id -- falling back to 1 jumped
+    // the user to the first desktop. The focused monitor still reports its
+    // regular active workspace behind the vault.
+    function currentDesktopId() {
+        const act = HyprlandData.activeWorkspace;
+        if (act && act.id > 0)
+            return act.id;
+        const mons = HyprlandData.monitors ?? [];
+        const mon = mons.find(m => m && m.focused)
+            ?? mons.find(m => m && m.activeWorkspace && m.activeWorkspace.id > 0);
+        const mid = mon?.activeWorkspace?.id;
+        if (mid > 0)
+            return mid;
+        const ws = (HyprlandData.workspaces ?? []).find(w => w && w.id > 0 && w.id <= 100);
+        return ws ? ws.id : 1;
+    }
+
     function show(cls) {
         const parked = root.windowsOf(cls)
             .filter(w => w.workspace && w.workspace.name === "special:tray");
@@ -303,8 +321,7 @@ Singleton {
         // is allowed out of the tray (the other is a launch, below).
         root.setIntent(cls, true, "show");
         root.markBusy(cls, "show", 6000);
-        const act = HyprlandData.activeWorkspace;
-        const target = (act && act.id > 0) ? act.id : 1;
+        const target = root.currentDesktopId();
         for (const w of parked) {
             Hyprland.dispatch(`hl.dsp.window.move({ workspace = ${target}, follow = true, window = "address:${w.address}" })`);
             // ── Attach on the way out ──────────────────────────────────────
@@ -423,8 +440,17 @@ Singleton {
         // switch view first (focusing a window on another workspace is a
         // silent no-op), then focus by window object, then the focus-scoped
         // float unset -- never an address form on the float.
-        if (pick.workspace?.id >= 0)
+        // A window on a monitor no one can see (the 19 px edge strips, workspaces
+        // 5 and 6) is not reachable by switching the view: it has to be moved to
+        // the workspace the user is on. Same rule as GlobalStates.focusRunningApp.
+        const pickMon = (HyprlandData.monitors ?? []).find(m => m.id === pick.monitor);
+        const blind = !!pickMon && (pickMon.width < 200 || pickMon.height < 200);
+        if (blind) {
+            const tgt = root.currentDesktopId();
+            Hyprland.dispatch(`hl.dsp.window.move({ workspace = ${tgt}, follow = true, window = "address:${pick.address}" })`);
+        } else if (pick.workspace?.id >= 0) {
             Hyprland.dispatch(`hl.dsp.focus({ workspace = ${pick.workspace.id} })`);
+        }
         Hyprland.dispatch(`hl.dsp.focus({ window = hl.get_window("address:${pick.address}") })`);
         const sw = pick.size?.width ?? 0;
         const sh = pick.size?.height ?? 0;
@@ -475,7 +501,11 @@ Singleton {
         //      succeeded launch as a failure.
         // open.sh wants a label + command as two separate args; use the entry's
         // human name as the label (the same string the tray tooltip shows).
-        Quickshell.execDetached(["bash", Quickshell.shellPath("scripts/launch/open.sh"), entry.name, entry.launch]);
+        // The empty third word is open.sh's "you take the tray permission
+        // yourself", which is what a two-argument call already got; "asked" is
+        // the click this is -- a tray icon the user pressed, so a fullscreen
+        // app steps aside for the window it opens (see custom/general.lua).
+        Quickshell.execDetached(["bash", Quickshell.shellPath("scripts/launch/open.sh"), entry.name, entry.launch, "", "asked"]);
     }
 
     // ── The launcher's half of the tray permission, as a ROOT function ─────
@@ -818,6 +848,19 @@ Singleton {
             // slowest measured cold start below and the !has guard above.
             const granted = root.grantedAt[cls] || 0;
             const launchShield = Date.now() - granted < 25000 && root.trayIntent[cls] === true;
+            // A show() IN FLIGHT is the same kind of gap on the way OUT: the
+            // move is dispatched, the client list drops the window while it is
+            // being moved (measured: it comes back about a second later), and
+            // "all windows parked" therefore reads true for LONGER than the
+            // 1.5 s verdict. That revoked the permission mid-restore, the
+            // window then landed on the desktop as a stray, and the watcher
+            // parked it again -- the app came out for half a second and went
+            // back, over and over. markBusy("show") is the marker for exactly
+            // this window, so it holds the timer here the way launchShield
+            // holds it for a launch.
+            const showShield = !!(root.busyMap[cls]
+                && root.busyMap[cls].kind === "show"
+                && Date.now() <= root.busyMap[cls].until);
             if (root.trayIntent[cls] === true) {
                 // Open on purpose -- leave the windows alone. But a
                 // permission with NOTHING on screen has expired, and it can
@@ -839,6 +882,15 @@ Singleton {
                     }
                 } else {
                     const since = root.allParkedAt[cls] || 0;
+                    if (showShield) {
+                        // The restore is still on its way: no verdict on it.
+                        if (root.allParkedAt[cls]) {
+                            const a = Object.assign({}, root.allParkedAt);
+                            delete a[cls];
+                            root.allParkedAt = a;
+                        }
+                        continue;
+                    }
                     if (!since) {
                         if (!launchShield) {
                             const a = Object.assign({}, root.allParkedAt);

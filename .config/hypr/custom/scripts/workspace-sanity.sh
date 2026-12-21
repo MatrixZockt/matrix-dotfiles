@@ -35,8 +35,23 @@ try:
 except Exception:
     sys.exit(0)
 
-stranded = [c for c in clients
-            if not (1 <= (c.get("workspace") or {}).get("id", 0) <= 100)]
+def is_special(ws):
+    return bool(ws) and (ws.get("type") == "special"
+                         or str(ws.get("name") or "").startswith("special:"))
+
+stranded = []
+for c in clients:
+    ws = c.get("workspace") or {}
+    # Parked tray/scratchpad/minimized windows live on a special workspace.
+    # They are NOT stranded: moving them out opens them on desktop 1 on
+    # every Hyprland config reload (TrayApps then parks them again -- the
+    # random open/close flash and desktop jump).
+    if is_special(ws):
+        continue
+    wid = ws.get("id")
+    if not isinstance(wid, int) or 1 <= wid <= 100:
+        continue
+    stranded.append(c)
 
 if not stranded:
     sys.exit(0)
@@ -48,8 +63,9 @@ for c in stranded:
     if dry:
         print(f"would move {cls} ({addr}) from workspace {bad} -> 1")
         continue
+    # follow = false: the cleanup must not pull the user's view to desktop 1.
     subprocess.run(["hyprctl", "dispatch",
-                    f'hl.dsp.window.move({{workspace=1, window="address:{addr}"}})'],
+                    f'hl.dsp.window.move({{workspace=1, follow=false, window="address:{addr}"}})'],
                    capture_output=True, text=True)
     print(f"moved {cls} ({addr}) from stranded workspace {bad} -> 1")
 PY

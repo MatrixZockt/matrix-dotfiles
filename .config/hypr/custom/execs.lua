@@ -187,7 +187,10 @@ hl.exec_cmd("$HOME/.config/hypr/custom/scripts/polkit-agent.sh &")
 -- lose the original. It also heals a wash whose process was killed mid-run,
 -- which is the case worth having a login-time call for at all: the alternative
 -- is a grey screen nobody can explain.
-hl.exec_cmd("$HOME/.config/hypr/custom/scripts/panel-care.py on")
+-- Optimized for iGPU: only heal an interrupted wash at login/reload instead
+-- of keeping the full-screen ceiling shader active on every frame. The ceiling
+-- can still be switched on with the existing panel-care shortcut/toggle.
+hl.exec_cmd("$HOME/.config/hypr/custom/scripts/panel-care.py heal")
 
 -- ── Dictation: hold SUPER alone to talk ───────────────────────────────────
 -- The detector is NOT a Hyprland bind on purpose (see custom/keybinds.lua):
@@ -242,6 +245,16 @@ hl.exec_cmd("[ -f \"$HOME/.config/systemd/user/dictate-server.service\" ] "
 -- Idempotent (`spare` exits when one already exists), so a config reload does
 -- not stack a second 130 MB process.
 hl.exec_cmd([[bash -c 'sleep 6; exec "$HOME/.config/quickshell/ii/scripts/launch/filemanager.sh" spare' &]])
+
+-- ── Single-finger double-tap-and-drag (2026-12-21) ──────────────────────
+-- general.lua turns tap_and_drag OFF to stop libinput 1.32's right-click
+-- bug (right click followed by an automatic left click). That also turns
+-- off single-finger double-tap-and-hold drag, which browsers use to move a
+-- tab. This daemon watches the touchpad passively and adds only the
+-- single-finger drag back on a virtual mouse; see its header for the exact
+-- tap/movement gates. It takes an exclusive lock file and exits when one
+-- copy is already running, so the per-reload parse cannot stack copies.
+hl.exec_cmd("$HOME/.config/hypr/custom/scripts/touchpad-tapdrag.py")
 
 -- ── Agent turn notifications ────────────────────────────────────────────
 -- The Freebuff CLI has no notification setting and never calls notify-send,

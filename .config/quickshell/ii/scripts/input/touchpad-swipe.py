@@ -682,7 +682,12 @@ class Trackpad:
             # HEARTBEAT_S: a resting hand keeps frames arriving, so an
             # idle-only beat starved exactly when the pad was in use but still,
             # and the shell killed the reader it was meant to protect.
-            if poller.poll(HEARTBEAT_S):
+            # poll() takes MILLISECONDS, not seconds: passing HEARTBEAT_S
+            # (2.0) made it return after 2 ms, a 500 Hz wakeup loop that cost
+            # ~1.2% CPU while the pad was idle. Ask for the time left until
+            # the next beat, in whole milliseconds.
+            wait_ms = int((last_beat + HEARTBEAT_S - time.monotonic()) * 1000)
+            if poller.poll(max(1, wait_ms)):
                 try:
                     data = os.read(self.fd, EVENT_SIZE * 64)
                 except BlockingIOError:

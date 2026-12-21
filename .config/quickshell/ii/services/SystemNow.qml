@@ -168,6 +168,14 @@ Singleton {
     // rate is what decides how much time a graph covers. The Timer at the
     // bottom of this file uses this value; nothing else may assume another.
     readonly property int sampleIntervalMs: 250
+    // The popped-out panel gets the full 4 Hz. The compact performance card
+    // that sits in the bar is on screen ALL the time, and keeping it at 4 Hz
+    // ran nvidia-smi (plus sh + awk) four times a second for the whole
+    // session -- measured ~25% of a core in the shell. At 1 Hz it is a
+    // quarter of that and the card still updates every second.
+    readonly property int slowIntervalMs: 1000
+    readonly property bool panelOpen: GlobalStates.nowBarPanelOpen
+    readonly property int tickMs: root.panelOpen ? root.sampleIntervalMs : root.slowIntervalMs
     // The window these series span, in seconds -- NOT the processor's minute.
     //
     // The length is the shared one (60 samples, so the histories are the same
@@ -176,7 +184,7 @@ Singleton {
     // graph against the processor's has to know they are not the same span of
     // time -- and because the rate is the thing that decides it (see the
     // sampling Timer).
-    readonly property real historySeconds: historyLength * (root.sampleIntervalMs / 1000)
+    readonly property real historySeconds: historyLength * (root.tickMs / 1000)
     // ── The window the GPU graph DRAWS ───────────────────────────────────
     //
     // Five seconds, not the full fifteen, and that is a fix rather than a
@@ -199,7 +207,7 @@ Singleton {
     // NowBarPanel's metric band and NowBarPanel.perfPoints for the island).
     readonly property real gpuWindowSeconds: 5
     readonly property int gpuWindowPoints:
-        Math.max(2, Math.round(root.gpuWindowSeconds / (root.sampleIntervalMs / 1000)))
+        Math.max(2, Math.round(root.gpuWindowSeconds / (root.tickMs / 1000)))
     property var tempHistory: []
     property var gpuHistory: []
 
@@ -624,7 +632,7 @@ echo "v|$t|$w|$lim|$c|$cc|$mm|$gt|$mu|$mt|$mx|$cavg|$cpeak|$gov|$epp|$pw|$util"
         // gpuWindowSeconds (above) decides how much of that history a graph
         // shows. Raising the rate without it shortened the window and still
         // took fifteen seconds to read as a plateau; see the note there.
-        interval: root.sampleIntervalMs
+        interval: root.tickMs
         repeat: true
         running: root.active && root.discovered
         onTriggered: root.sample()

@@ -22,22 +22,7 @@ function M.setPerformance(on)
     M.performance = on and true or false
 end
 
-M.setPerformance(true)
-hl.animation({ leaf = "global", enabled = false, speed = 1 })
-hl.animation({ leaf = "border", enabled = false, speed = 1 })
-hl.animation({ leaf = "borderangle", enabled = false, speed = 1 })
-hl.animation({ leaf = "windows", enabled = false, speed = 1 })
-hl.animation({ leaf = "windowsIn", enabled = false, speed = 1 })
-hl.animation({ leaf = "windowsOut", enabled = false, speed = 1 })
-hl.animation({ leaf = "windowsMove", enabled = false, speed = 1 })
-hl.animation({ leaf = "fade", enabled = false, speed = 1 })
-hl.animation({ leaf = "fadeIn", enabled = false, speed = 1 })
-hl.animation({ leaf = "fadeOut", enabled = false, speed = 1 })
-hl.animation({ leaf = "layers", enabled = false, speed = 1 })
-hl.animation({ leaf = "layersIn", enabled = false, speed = 1 })
-hl.animation({ leaf = "layersOut", enabled = false, speed = 1 })
-hl.animation({ leaf = "fadeLayersIn", enabled = false, speed = 1 })
-hl.animation({ leaf = "fadeLayersOut", enabled = false, speed = 1 })
-hl.animation({ leaf = "zoomFactor", enabled = false, speed = 1 })
+-- OFF right now: nothing to do -- the interface animates as configured in
+-- custom/general.lua.
 
 return M

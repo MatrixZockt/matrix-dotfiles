@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tiled gap handle — five designs</title>
+<style>
+  :root{
+    --bg:#08080a; --panel:#131315; --panel2:#1a1a1d; --line:#27272c;
+    --text:#e9e9ec; --dim:#97979f; --faint:#63636b;
+    --accent:#c2a4ff; --accent-soft:rgba(194,164,255,.55);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    padding:54px 46px 70px;background:var(--bg);color:var(--text);
+    font-family:"Inter","SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased;
+  }
+  header{max-width:1560px;margin:0 auto 30px}
+  h1{font-size:25px;font-weight:600;letter-spacing:-.02em;margin:0 0 10px}
+  .sub{color:var(--dim);font-size:13.5px;line-height:1.65;max-width:900px}
+  .sub b{color:#cfcfd6;font-weight:600}
+  .kbd{font:11px/1 "JetBrains Mono",monospace;background:#1d1d21;border:1px solid #303036;
+    border-radius:5px;padding:3px 6px;color:#c9c9d1}
+
+  .grid{max-width:1560px;margin:26px auto 0;display:grid;grid-template-columns:1fr 1fr;gap:30px}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:15px}
+  .card .head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+  .card h2{font-size:13.5px;font-weight:600;margin:0;letter-spacing:-.01em}
+  .card .tag{font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint)}
+  .card p{font-size:12px;line-height:1.55;color:var(--dim);margin:9px 2px 0}
+  .card p b{color:#d2d2d8;font-weight:600}
+
+  /* ── the miniature desktop ─────────────────────────────────────── */
+  .scene{
+    position:relative;margin-top:11px;border-radius:11px;overflow:hidden;
+    aspect-ratio:16/9;
+    background:radial-gradient(120% 100% at 25% 10%,#241f36,#15121d 55%,#0c0b10);
+    box-shadow:inset 0 0 0 1px #222228,0 16px 34px rgba(0,0,0,.45);
+    user-select:none;
+  }
+  .scene .bar{position:absolute;inset:0 0 auto;height:26px;background:rgba(9,9,11,.92);
+    border-bottom:1px solid rgba(255,255,255,.045);display:flex;align-items:center;
+    gap:8px;padding:0 11px;font-size:9px;color:#8d8d95;z-index:5}
+  .bar .ws{width:16px;height:16px;border-radius:5px;display:grid;place-items:center;
+    background:rgba(255,255,255,.04);font-size:8.5px}
+  .bar .ws.on{background:var(--accent);color:#101014;font-weight:600}
+
+  /* window pair: 1px border, 2px gaps_in between neighbours */
+  .tiles{position:absolute;inset:26px 0 0;display:flex;padding:5px;gap:2px}
+  .tile{position:relative;border:1px solid rgba(255,255,255,.10);border-radius:8px;
+    background:linear-gradient(180deg,#17171b,#121215);overflow:hidden;min-width:0}
+  .tile.a{flex:0 0 45%}
+  .tile.b{flex:1 1 auto}
+  .tile .chrome{height:21px;display:flex;align-items:center;gap:5px;padding:0 8px;
+    background:rgba(255,255,255,.025);border-bottom:1px solid rgba(255,255,255,.04)}
+  .tab{height:13px;border-radius:4px;background:rgba(255,255,255,.07);width:44px}
+  .tab.act{background:rgba(255,255,255,.13);width:56px}
+  .lines{padding:11px 12px;display:grid;gap:6px}
+  .ln{height:5px;border-radius:3px;background:rgba(255,255,255,.055)}
+  .ln.a{background:rgba(194,164,255,.20);width:34%}
+
+  /* the seam: exactly the real geometry — 2px gap, the two 1px borders are
+     already drawn by the tiles, so nothing here changes the distance. */
+  .seam{
+    position:relative;flex:0 0 2px;align-self:stretch;z-index:4;
+  }
+  /* invisible grab band, wider than the seam, centred on it */
+  .seam .hit{
+    position:absolute;top:0;bottom:0;left:50%;width:16px;transform:translateX(-50%);
+    cursor:col-resize;display:grid;place-items:center;
+  }
+  .seam .hit:active{cursor:grabbing}
+
+  /* ── 1 · hairline swell ─────────────────────────────────────────── */
+  .v1 .hair{
+    width:1px;height:38%;border-radius:1px;background:rgba(255,255,255,.0);
+    transition:height 200ms cubic-bezier(.2,.8,.2,1),background 160ms ease,width 160ms ease,
+      box-shadow 200ms ease;
+  }
+  .v1 .hit:hover .hair{height:58%;background:rgba(235,235,245,.55)}
+  .v1 .hit:active .hair{width:2px;height:70%;background:var(--accent);
+    box-shadow:0 0 10px rgba(194,164,255,.55)}
+
+  /* ── 2 · accent pill ────────────────────────────────────────────── */
+  .v2 .pill{
+    width:2px;height:30px;border-radius:99px;background:rgba(255,255,255,.0);
+    transform:scaleY(.4);opacity:0;
+    transition:transform 220ms cubic-bezier(.22,1,.36,1),opacity 160ms ease,
+      width 200ms ease,background 160ms ease,box-shadow 220ms ease;
+  }
+  .v2 .hit:hover .pill{opacity:1;transform:scaleY(1);width:3px;background:rgba(235,235,245,.5)}
+  .v2 .hit:active .pill{width:4px;background:var(--accent);
+    box-shadow:0 0 12px rgba(194,164,255,.6)}
+
+  /* ── 3 · grip dots ─────────────────────────────────────────────── */
+  .v3 .grip{display:grid;gap:4px;opacity:0;transform:scale(.6);
+    transition:opacity 140ms ease,transform 240ms cubic-bezier(.22,1.4,.36,1)}
+  .v3 .grip i{display:block;width:3px;height:3px;border-radius:50%;
+    background:rgba(240,240,248,.75);transition:background 160ms ease}
+  .v3 .hit:hover .grip{opacity:1;transform:scale(1)}
+  .v3 .hit:hover .grip i{background:var(--accent)}
+  .v3 .hit:active .grip{transform:scale(1.25)}
+  .v3 .hit:active .grip i{box-shadow:0 0 8px rgba(194,164,255,.7)}
+
+  /* ── 4 · notched line + chevrons ───────────────────────────────── */
+  .v4 .rule{position:absolute;left:50%;top:0;bottom:0;width:1px;transform:translateX(-50%)}
+  .v4 .rule::before,.v4 .rule::after{
+    content:"";position:absolute;left:0;width:1px;background:rgba(235,235,245,0);
+    transition:background 160ms ease,top 220ms ease,bottom 220ms ease;
+  }
+  .v4 .rule::before{top:0;bottom:calc(50% + 15px)}
+  .v4 .rule::after{top:calc(50% + 15px);bottom:0}
+  .v4 .hit:hover .rule::before,.v4 .hit:hover .rule::after{background:rgba(235,235,245,.42)}
+  .v4 .chev{position:absolute;top:50%;display:flex;transform:translateY(-50%);
+    font-size:10px;color:var(--accent);opacity:0;transition:opacity 150ms ease,transform 220ms ease}
+  .v4 .chev.l{left:-9px;transform:translate(-3px,-50%)}
+  .v4 .chev.r{right:-9px;transform:translate(3px,-50%)}
+  .v4 .hit:hover .chev{opacity:1}
+  .v4 .hit:hover .chev.l{transform:translate(0,-50%)}
+  .v4 .hit:hover .chev.r{transform:translate(0,-50%)}
+  .v4 .hit:active .rule::before,.v4 .hit:active .rule::after{background:var(--accent)}
+
+  /* ── 5 · glow seam ─────────────────────────────────────────────── */
+  .v5 .glow{position:relative;width:1px;height:0%;background:rgba(194,164,255,0);
+    transition:height 260ms cubic-bezier(.2,.8,.2,1),background 200ms ease,
+      box-shadow 240ms ease,width 160ms ease}
+  .v5 .glow::after{content:"";position:absolute;inset:-18px -10px;border-radius:50%;
+    background:radial-gradient(closest-side,rgba(194,164,255,.35),transparent 75%);
+    opacity:0;transition:opacity 260ms ease}
+  .v5 .hit:hover .glow{height:52%;background:var(--accent-soft);box-shadow:0 0 6px rgba(194,164,255,.5)}
+  .v5 .hit:hover .glow::after{opacity:1}
+  .v5 .hit:active .glow{width:2px;height:64%;background:var(--accent);
+    box-shadow:0 0 16px rgba(194,164,255,.75)}
+
+  /* ── forced states (for the static screenshot; the live page reacts to the
+        real pointer). #hover in the URL turns every handle to its hover face. */
+  .force .v1 .hair{height:58%;background:rgba(235,235,245,.55)}
+  .force .v2 .pill{opacity:1;transform:scaleY(1);width:3px;background:rgba(235,235,245,.5)}
+  .force .v3 .grip{opacity:1;transform:scale(1)}
+  .force .v3 .grip i{background:var(--accent)}
+  .force .v4 .rule::before,.force .v4 .rule::after{background:rgba(235,235,245,.42)}
+  .force .v4 .chev{opacity:1}
+  .force .v4 .chev.l,.force .v4 .chev.r{transform:translate(0,-50%)}
+  .force .v5 .glow{height:52%;background:var(--accent-soft);box-shadow:0 0 6px rgba(194,164,255,.5)}
+  .force .v5 .glow::after{opacity:1}
+
+  .legend{max-width:1560px;margin:32px auto 0;color:var(--faint);font-size:12px;
+    display:flex;gap:26px;flex-wrap:wrap;align-items:center}
+  .legend .sw{width:11px;height:11px;border-radius:3px;display:inline-block;margin-right:6px}
+  .legend .item{display:flex;align-items:center}
+  .hint{margin-top:20px;max-width:1560px;margin-left:auto;margin-right:auto;
+    color:#6e6e77;font-size:11.5px;line-height:1.6}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tiled gap handle — five designs</h1>
+  <div class="sub">
+    Every example below uses the real geometry: <b>2px gap</b>, each window’s own <b>1px border</b>, so the seam is
+    4px wide and nothing moves. The <b>invisible grab band is 16px</b> — 6px into each neighbour — because a 4px
+    target is not grabbable; it captures only the gap and the first few pixels of each border, and the handle
+    itself never exceeds 4px. <b>Hover the seam to see it appear, hold to see the dragging state.</b>
+  </div>
+</header>
+
+<div class="grid">
+
+  <!-- 1 -->
+  <div class="card">
+    <div class="head"><h2>1 · Hairline swell</h2><div class="tag">neutral · quietest</div></div>
+    <div class="scene v1">
+      <div class="bar"><span class="ws">1</span><span class="ws on">2</span><span class="ws">3</span><span>Brave</span></div>
+      <div class="tiles">
+        <div class="tile a"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:80%"></div><div class="ln" style="width:64%"></div><div class="ln a"></div><div class="ln" style="width:72%"></div><div class="ln" style="width:50%"></div></div></div>
+        <div class="seam"><div class="hit"><div class="hair"></div></div></div>
+        <div class="tile b"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:70%"></div><div class="ln" style="width:88%"></div><div class="ln" style="width:56%"></div><div class="ln a"></div><div class="ln" style="width:66%"></div></div></div>
+      </div>
+    </div>
+    <p><b>1px → 2px.</b> A line that is not there until the pointer is, then swells to 58% of the seam and brightens. It is the least “widget” of the five: it reads as the gap itself noticing you. <b>On press</b> it goes accent and grows to 70%.</p>
+  </div>
+
+  <!-- 2 -->
+  <div class="card">
+    <div class="head"><h2>2 · Accent pill</h2><div class="tag">centred · clear grab</div></div>
+    <div class="scene v2">
+      <div class="bar"><span class="ws">1</span><span class="ws on">2</span><span class="ws">3</span><span>Brave</span></div>
+      <div class="tiles">
+        <div class="tile a"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:78%"></div><div class="ln" style="width:60%"></div><div class="ln a"></div><div class="ln" style="width:74%"></div><div class="ln" style="width:48%"></div></div></div>
+        <div class="seam"><div class="hit"><div class="pill"></div></div></div>
+        <div class="tile b"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:66%"></div><div class="ln" style="width:86%"></div><div class="ln" style="width:54%"></div><div class="ln a"></div><div class="ln" style="width:62%"></div></div></div>
+      </div>
+    </div>
+    <p><b>2 × 30px, scaling up from the middle.</b> A short vertical lozenge rather than a full-height rule, so it marks a point you can grab instead of cutting the desktop in half. Accent while held. Works even when the seam is only a few pixels tall on a split screen.</p>
+  </div>
+
+  <!-- 3 -->
+  <div class="card">
+    <div class="head"><h2>3 · Grip dots</h2><div class="tag">smallest mark</div></div>
+    <div class="scene v3">
+      <div class="bar"><span class="ws">1</span><span class="ws on">2</span><span class="ws">3</span><span>Brave</span></div>
+      <div class="tiles">
+        <div class="tile a"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:76%"></div><div class="ln" style="width:58%"></div><div class="ln a"></div><div class="ln" style="width:70%"></div><div class="ln" style="width:45%"></div></div></div>
+        <div class="seam"><div class="hit"><div class="grip"><i></i><i></i><i></i></div></div></div>
+        <div class="tile b"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:64%"></div><div class="ln" style="width:84%"></div><div class="ln" style="width:52%"></div><div class="ln a"></div><div class="ln" style="width:60%"></div></div></div>
+      </div>
+    </div>
+    <p><b>Three 3px dots, 4px apart.</b> No line at all — the seam stays a seam, and a ⋮ appears with a small overshoot. The most literal “drag me” mark and the least intrusive, but the weakest at indicating <i>which</i> boundary will move.</p>
+  </div>
+
+  <!-- 4 -->
+  <div class="card">
+    <div class="head"><h2>4 · Notched rule + chevrons</h2><div class="tag">direction · most explicit</div></div>
+    <div class="scene v4">
+      <div class="bar"><span class="ws">1</span><span class="ws on">2</span><span class="ws">3</span><span>Brave</span></div>
+      <div class="tiles">
+        <div class="tile a"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:74%"></div><div class="ln" style="width:62%"></div><div class="ln a"></div><div class="ln" style="width:68%"></div><div class="ln" style="width:46%"></div></div></div>
+        <div class="seam"><div class="hit">
+          <div class="rule"></div>
+          <div class="chev l">‹</div><div class="chev r">›</div>
+        </div></div>
+        <div class="tile b"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:68%"></div><div class="ln" style="width:82%"></div><div class="ln" style="width:50%"></div><div class="ln a"></div><div class="ln" style="width:58%"></div></div></div>
+      </div>
+    </div>
+    <p><b>1px rule, broken in the middle.</b> A 30px notch opens at the centre and two chevrons slide outward from it, so the direction of the resize is stated before the drag. The busiest of the five; the only one that reads at a glance as “this moves left/right”.</p>
+  </div>
+
+  <!-- 5 -->
+  <div class="card" style="grid-column:1/-1">
+    <div class="head"><h2>5 · Glow seam</h2><div class="tag">accent · softest</div></div>
+    <div class="scene v5" style="aspect-ratio:32/7">
+      <div class="bar"><span class="ws">1</span><span class="ws on">2</span><span class="ws">3</span><span>Brave</span></div>
+      <div class="tiles">
+        <div class="tile a" style="flex-basis:38%"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:76%"></div><div class="ln" style="width:58%"></div><div class="ln a"></div><div class="ln" style="width:64%"></div></div></div>
+        <div class="seam"><div class="hit"><div class="glow"></div></div></div>
+        <div class="tile b"><div class="chrome"><div class="tab act"></div><div class="tab"></div></div>
+          <div class="lines"><div class="ln" style="width:70%"></div><div class="ln" style="width:86%"></div><div class="ln" style="width:52%"></div><div class="ln a"></div></div></div>
+      </div>
+    </div>
+    <p><b>A 1px accent line with a soft halo.</b> The seam is already lit by the app borders, so this only adds light: the line grows out from the centre over 260ms and a 20px glow fades in behind it. Unmistakable on a dark theme without adding a single sharp edge — the one that matches the bar’s accent language best.</p>
+  </div>
+
+</div>
+
+<div class="legend">
+  <span class="item"><i class="sw" style="background:#c2a4ff"></i>accent — the shell’s primary</span>
+  <span class="item"><i class="sw" style="background:#ebebf5"></i>neutral — the gap itself</span>
+  <span class="item">hover = preview · press = dragging state</span>
+</div>
+<div class="hint">
+  Common to all five: nothing is drawn until the pointer is inside the 16px band; the band only exists while the
+  cursor is within 8px of the seam’s centre, so window edges keep their clicks everywhere else. The gap stays 2px,
+  the borders stay 1px, and no window is redrawn or resized until you actually drag.
+</div>
+<script>
+  if (location.hash.includes("hover")) document.body.classList.add("force");
+  // Fill the windows so they read as documents rather than empty plates.
+  document.querySelectorAll(".lines").forEach((el) => {
+    const w = [78, 62, 86, 44, 70, 54, 82, 36, 66, 90, 48, 74, 58, 30, 64, 40];
+    el.innerHTML = "";
+    w.forEach((pct, i) => {
+      const d = document.createElement("div");
+      d.className = "ln" + (i === 2 ? " a" : "");
+      d.style.width = pct + "%";
+      el.appendChild(d);
+    });
+  });
+</script>
+</body>
+</html>

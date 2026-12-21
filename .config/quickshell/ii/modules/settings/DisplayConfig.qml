@@ -285,6 +285,25 @@ ContentPage {
     Component.onCompleted: {
         root.monitorName = root.screen?.name ?? "eDP-1";
         root.refreshMonitorInfo();
+        root.readGpuRenderer();
+    }
+
+    // `execDetached` cannot hand back stdout, so the renderer line is read with
+    // a Process instead of the script's `current` mode. Same command, one
+    // reader.
+    function readGpuRenderer() {
+        gpuRendererProc.running = true;
+    }
+
+    Process {
+        id: gpuRendererProc
+        command: ["bash", "-c", "\"$HOME/.config/hypr/custom/scripts/gpu-mode.sh\" current"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const line = String(text ?? "").trim();
+                root.gpuRenderer = line.length > 0 ? line : Translation.tr("unknown");
+            }
+        }
     }
 
     Connections {
@@ -324,6 +343,26 @@ ContentPage {
         Hyprsunset.colorTemperature = clamped;
         if (root.nightLightOn)
             Hyprsunset.enableTemperature();
+    }
+
+    // ── Graphics card ────────────────────────────────────────────────────
+    // The stored choice, plus what is actually in use right now. They can
+    // differ, and that is the point: the choice is read at the next login.
+    readonly property bool gpuModeIsNvidia: String(Config.options?.battery?.gpuMode ?? "integrated") === "nvidia"
+    property string gpuRenderer: Translation.tr("reading…")
+
+    function setGpuMode(nvidia) {
+        const mode = nvidia ? "nvidia" : "integrated";
+        Config.options.battery.gpuMode = mode;
+        // The script is the single writer of the environment file: the shell
+        // does not also write it, so the two can never disagree.
+        Quickshell.execDetached([
+            "bash", "-c",
+            "\"$HOME/.config/hypr/custom/scripts/gpu-mode.sh\" " + mode
+        ]);
+        // Re-read rather than assume: the file changed, not the session, so
+        // this line keeps showing what is really drawing.
+        root.readGpuRenderer();
     }
 
     // ── The choices ──────────────────────────────────────────────────────
@@ -669,6 +708,59 @@ ContentPage {
                 font.pixelSize: Appearance.font.pixelSize.smaller
                 wrapMode: Text.WordWrap
                 text: Translation.tr("Rotation is read-only here for the same reason. A laptop panel is used landscape; rotate it physically instead.")
+            }
+        }
+
+        // ══ Graphics card ════════════════════════════════════════════════
+        // REQUESTED 2026-12-15: "add a switch in the settings where i can
+        // change this mode so the GPU is actually being used for rendering".
+        //
+        // WHAT THIS SWITCH IS, EXACTLY. This laptop's panel is wired to the
+        // Intel iGPU; no cable goes from the RTX 4070 to the screen. So the
+        // desktop's own frames are always composed on the Intel card -- no
+        // setting anywhere can change that, on any hybrid laptop. What the
+        // switch changes is which card draws the CONTENT (an app's OpenGL,
+        // Vulkan and video work), which is where the cost actually is:
+        //
+        //   off  everything on the Intel iGPU (least heat, least power)
+        //   on   apps draw on the RTX 4070 and the result is copied to the
+        //        Intel card for the panel (much faster 3D, more heat)
+        //
+        // It is a file in ~/.config/environment.d, because EGL/Vulkan choose
+        // their card when a program starts and the session reads that file at
+        // login. hypr/custom/scripts/gpu-mode.sh writes it; its header has the
+        // measurements.
+        ContentSection {
+            icon: "memory"
+            title: Translation.tr("Graphics card")
+
+            ConfigSwitch {
+                buttonIcon: "memory"
+                text: Translation.tr("Use the NVIDIA card for 3D apps")
+                checked: root.gpuModeIsNvidia
+                onClicked: root.setGpuMode(!root.gpuModeIsNvidia)
+            }
+
+            // What the session is drawing on NOW, read from the running GL
+            // stack. Without it, "I switched it and nothing happened" has no
+            // answer on screen -- and the answer is usually "log out first".
+            StyledText {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                color: Appearance.colors.colSubtext
+                font.pixelSize: Appearance.font.pixelSize.smaller
+                wrapMode: Text.WordWrap
+                text: Translation.tr("Drawing on: %1").arg(root.gpuRenderer)
+            }
+
+            StyledText {
+                Layout.fillWidth: true
+                color: Appearance.colors.colSubtext
+                font.pixelSize: Appearance.font.pixelSize.smaller
+                wrapMode: Text.WordWrap
+                text: root.gpuModeIsNvidia
+                    ? Translation.tr("Next log-in, apps draw on the NVIDIA card. In default BIOS mode the picture is copied to the Intel card for the screen; with BIOS GPU MODE set to Dedicated GPU only, the panel runs on the NVIDIA card directly. Log out and back in to apply.")
+                    : Translation.tr("Everything draws on the Intel card, which is the coolest and quietest choice. The NVIDIA card stays asleep. In BIOS Dedicated GPU only mode this stays on the NVIDIA card. Log out and back in to apply a change.")
             }
         }
 

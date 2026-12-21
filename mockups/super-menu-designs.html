@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUPER menu — four directions</title>
+<style>
+  :root {
+    --ink: #eef1f8;
+    --dim: #9aa3b8;
+    --faint: #6b7490;
+    --accent: #9db7ff;
+    --accent-2: #7ee0c8;
+    --line: rgba(255,255,255,.075);
+    --line-strong: rgba(255,255,255,.13);
+    --card: rgba(21,24,34,.965);
+    --card-2: rgba(15,18,27,.97);
+    --field: rgba(255,255,255,.055);
+    --hover: rgba(255,255,255,.07);
+    --radius: 26px;
+    --font: "Google Sans Flex", "Google Sans", Manrope, Outfit, system-ui, sans-serif;
+    --mono: "JetBrains Mono NF", "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html { background: #070910; }
+  body {
+    font-family: var(--font);
+    color: var(--ink);
+    background:
+      radial-gradient(1200px 700px at 18% -12%, rgba(76,110,210,.20), transparent 62%),
+      radial-gradient(900px 620px at 92% 8%, rgba(126,224,200,.09), transparent 60%),
+      #070910;
+    min-height: 100vh;
+    padding: 46px 34px 70px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .page { max-width: 1580px; margin: 0 auto 34px; }
+  .eyebrow {
+    font-size: 11.5px; letter-spacing: .22em; text-transform: uppercase;
+    color: var(--accent); font-weight: 600; margin-bottom: 14px;
+  }
+  h1 {
+    font-size: 40px; line-height: 1.08; font-weight: 600; letter-spacing: -.022em;
+    max-width: 900px; margin-bottom: 16px;
+  }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lede {
+    color: var(--dim); font-size: 15.5px; line-height: 1.62; max-width: 780px;
+  }
+  .legend { display: flex; gap: 8px; margin-top: 22px; flex-wrap: wrap; }
+  .pill {
+    font-size: 11.5px; letter-spacing: .02em; color: var(--dim);
+    border: 1px solid var(--line-strong); border-radius: 999px;
+    padding: 6px 12px; display: inline-flex; align-items: center; gap: 7px;
+    background: rgba(255,255,255,.025);
+  }
+  .pill b { color: var(--ink); font-weight: 550; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .dot.green { background: var(--accent-2); }
+
+  main {
+    max-width: 1580px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr));
+    gap: 30px 28px;
+  }
+
+  .direction {
+    background: linear-gradient(180deg, rgba(255,255,255,.028), rgba(255,255,255,.012));
+    border: 1px solid rgba(255,255,255,.06);
+    border-radius: 22px;
+    padding: 16px 16px 20px;
+  }
+
+  /* ── the pretend desktop ─────────────────────────────────────────────── */
+  .stage {
+    position: relative;
+    width: 880px; height: 632px;
+    zoom: .84;
+    border-radius: 18px;
+    overflow: hidden;
+    background:
+      radial-gradient(760px 520px at 22% 18%, #2a3352 0%, transparent 58%),
+      radial-gradient(700px 520px at 78% 30%, #1d2b4e 0%, transparent 60%),
+      radial-gradient(900px 700px at 55% 108%, #141b30 0%, transparent 62%),
+      linear-gradient(160deg, #0d1220 0%, #101728 48%, #0a0e18 100%);
+    box-shadow: 0 0 0 1px rgba(255,255,255,.05), inset 0 0 160px rgba(0,0,0,.55);
+  }
+  .stage::before {
+    content: "";
+    position: absolute; inset: 0;
+    background:
+      repeating-linear-gradient(115deg, rgba(255,255,255,.016) 0 1px, transparent 1px 5px),
+      radial-gradient(520px 300px at 16% 84%, rgba(86,120,255,.12), transparent 70%);
+    pointer-events: none;
+  }
+  .bar {
+    position: absolute; inset: 0 0 auto 0; height: 40px;
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 18px;
+    background: linear-gradient(180deg, rgba(10,13,22,.72), rgba(10,13,22,.32));
+    border-bottom: 1px solid rgba(255,255,255,.045);
+    font-size: 12px; color: rgba(238,241,248,.52);
+  }
+  .bar .island {
+    display: flex; align-items: center; gap: 7px;
+    background: rgba(12,16,26,.72); border: 1px solid rgba(255,255,255,.06);
+    border-radius: 999px; padding: 4px 11px;
+  }
+  .bar .island span { width: 5px; height: 5px; border-radius: 50%; background: rgba(157,183,255,.75); }
+  .bar .clock { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+  .scrim {
+    position: absolute; inset: 40px 0 0 0;
+    background: radial-gradient(660px 420px at 50% 30%, rgba(6,8,14,.26), rgba(6,8,14,.56));
+  }
+
+  /* ── the card itself ────────────────────────────────────────────────── */
+  .card {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    background: linear-gradient(180deg, var(--card), var(--card-2));
+    border: 1px solid rgba(255,255,255,.085);
+    border-radius: var(--radius);
+    box-shadow:
+      0 40px 90px rgba(0,0,0,.55),
+      0 2px 0 rgba(255,255,255,.05) inset,
+      0 0 0 1px rgba(0,0,0,.35);
+    padding: 16px;
+  }
+  .card.tight { padding: 14px; }
+
+  .field {
+    display: flex; align-items: center; gap: 11px;
+    height: 46px; padding: 0 12px;
+    border-radius: 13px;
+    background: var(--field);
+    border: 1px solid var(--line);
+    color: var(--faint); font-size: 15px;
+  }
+  .field .icon { color: rgba(157,183,255,.75); }
+  .field .placeholder { flex: 1; }
+  .esc {
+    font-family: var(--mono); font-size: 9.5px; letter-spacing: .06em;
+    color: var(--faint); border: 1px solid var(--line-strong);
+    border-radius: 6px; padding: 3px 6px;
+  }
+  .icon { width: 18px; height: 18px; display: block; }
+  .icon.sm { width: 15px; height: 15px; }
+  .icon.lg { width: 22px; height: 22px; }
+
+  .label {
+    font-size: 10px; letter-spacing: .16em; text-transform: uppercase;
+    color: var(--faint); font-weight: 600;
+  }
+
+  /* app tiles / glyphs */
+  .tile {
+    display: grid; place-items: center;
+    border-radius: 13px; color: #fff;
+    border: 1px solid rgba(255,255,255,.10);
+    box-shadow: 0 4px 12px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.16);
+    flex: none;
+  }
+  .t-wa     { background: linear-gradient(150deg, #37d67a, #199c52); }
+  .t-thunder{ background: linear-gradient(150deg, #6ea8ff, #2f5fd0); }
+  .t-claude { background: linear-gradient(150deg, #e6cbb2, #b98f6d); color: #2a1d13; }
+  .t-freebuff{ background: linear-gradient(150deg, #8f9dff, #4d56d8); }
+  .t-bw     { background: linear-gradient(150deg, #7fb2ff, #2f6bd8); }
+  .t-as     { background: linear-gradient(150deg, #69d2a4, #237a5b); }
+  .t-brave  { background: linear-gradient(150deg, #ff9a62, #e05226); }
+  .t-discord{ background: linear-gradient(150deg, #8a93ff, #4a51c9); }
+  .t-blender{ background: linear-gradient(150deg, #f6a45c, #dd6b1f); }
+  .t-celluloid{ background: linear-gradient(150deg, #9aa6c4, #5b6784); }
+  .t-code   { background: linear-gradient(150deg, #6fb6ff, #2b6fc4); }
+  .t-terminal{ background: linear-gradient(150deg, #7ee0c8, #2b9c81); color: #05201b; }
+
+  .app { display: flex; flex-direction: column; align-items: center; gap: 7px; width: 76px; }
+  .app .name {
+    font-size: 11.5px; color: var(--dim); text-align: center; line-height: 1.25;
+    width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  kbd {
+    font-family: var(--mono); font-size: 9.5px; color: var(--dim);
+    border: 1px solid var(--line-strong); border-bottom-width: 2px;
+    border-radius: 5px; padding: 2px 5px; background: rgba(255,255,255,.03);
+  }
+  .hints {
+    display: flex; align-items: center; gap: 14px;
+    color: var(--faint); font-size: 11.5px;
+  }
+  .hints span { display: inline-flex; align-items: center; gap: 6px; }
+
+  /* ── 01 · fold ──────────────────────────────────────────────────────── */
+  .fold { width: 566px; top: 74px; }
+  .fold .head { display: flex; align-items: center; gap: 12px; }
+  .fold .recents { display: flex; gap: 8px; margin-top: 14px; }
+  .fold .recents .tile { width: 46px; height: 46px; border-radius: 12px; }
+  .fold .recents .tile .icon { width: 19px; height: 19px; }
+  .fold .rowhead {
+    display: flex; align-items: center; gap: 8px;
+    margin: 16px 2px 10px;
+  }
+  .fold .rowhead .count { color: var(--faint); font-size: 10.5px; margin-left: auto; }
+  .fold .grid {
+    display: grid; grid-template-columns: repeat(6, 1fr);
+    gap: 12px 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .fold .app { width: auto; }
+  .fold .app .name { width: 86px; font-size: 10px; }
+  .fold .grid .tile { width: 42px; height: 42px; border-radius: 11px; }
+  .fold .grid .tile .icon { width: 18px; height: 18px; }
+  .fold .hints {
+    margin-top: 14px; padding-top: 11px;
+    border-top: 1px solid var(--line);
+    justify-content: space-between;
+  }
+  .fold .unfold {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 10.5px; color: var(--accent);
+    background: rgba(157,183,255,.10);
+    border: 1px solid rgba(157,183,255,.20);
+    border-radius: 999px; padding: 4px 9px;
+  }
+
+  /* ── 02 · palette ───────────────────────────────────────────────────── */
+  .palette { width: 566px; top: 58px; padding-bottom: 12px; }
+  .chips { display: flex; gap: 6px; margin: 12px 0 10px; }
+  .chip {
+    font-size: 11px; color: var(--dim);
+    border: 1px solid var(--line); border-radius: 999px;
+    padding: 5px 11px; background: rgba(255,255,255,.02);
+  }
+  .chip.on {
+    color: #0b1020; background: var(--accent); border-color: transparent;
+    font-weight: 600;
+  }
+  .plist { display: flex; flex-direction: column; gap: 2px; }
+  .prow {
+    display: flex; align-items: center; gap: 12px;
+    height: 52px; padding: 0 12px; border-radius: 12px;
+    color: var(--ink);
+  }
+  .prow .tile { width: 30px; height: 30px; border-radius: 9px; }
+  .prow .tile .icon { width: 15px; height: 15px; }
+  .prow .what { flex: 1; min-width: 0; }
+  .prow .n { font-size: 14px; }
+  .prow .s { font-size: 11.5px; color: var(--faint); margin-top: 2px; }
+  .prow .meta { font-size: 11px; color: var(--faint); display: flex; align-items: center; gap: 10px; }
+  .prow.on {
+    background: linear-gradient(90deg, rgba(157,183,255,.14), rgba(157,183,255,.045));
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .prow.on .s { color: var(--dim); }
+  .palette .hints {
+    margin-top: 10px; padding-top: 11px; border-top: 1px solid var(--line);
+    justify-content: space-between;
+  }
+
+  /* ── 03 · split ─────────────────────────────────────────────────────── */
+  .split { width: 790px; top: 84px; }
+  .split .body { display: flex; gap: 14px; margin-top: 14px; }
+  .rail {
+    width: 194px; flex: none;
+    border-right: 1px solid var(--line);
+    padding-right: 12px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .rail .item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; border-radius: 10px;
+    font-size: 12.5px; color: var(--dim);
+  }
+  .rail .item .tile { width: 24px; height: 24px; border-radius: 7px; }
+  .rail .item .tile .icon { width: 13px; height: 13px; }
+  .rail .item.on { background: rgba(255,255,255,.06); color: var(--ink); }
+  .rail .sep { height: 1px; background: var(--line); margin: 9px 4px; }
+  .rail .cap { font-size: 9px; letter-spacing: .15em; text-transform: uppercase; color: var(--faint); padding: 4px 10px 2px; }
+  .pane { flex: 1; min-width: 0; }
+  .pane .panehead { display: flex; align-items: baseline; gap: 10px; padding: 2px 2px 12px; }
+  .pane .panehead .n { font-size: 13px; }
+  .pane .panehead .s { font-size: 10.5px; color: var(--faint); margin-left: auto; }
+  .pgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px 8px; }
+  .pgrid .tile { width: 46px; height: 46px; margin: 0 auto 0; }
+  .pgrid .tile .icon { width: 19px; height: 19px; }
+  .pgrid .app { width: auto; }
+  .pgrid .app .name { width: 104px; font-size: 11px; }
+  .pgrid .app.sel .tile {
+    box-shadow: 0 0 0 2px var(--accent), 0 8px 18px rgba(0,0,0,.45);
+  }
+  .pgrid .app.sel .name { color: var(--ink); }
+  .split .hints { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line); justify-content: space-between; }
+
+  /* ── 04 · deck ──────────────────────────────────────────────────────── */
+  .deck { width: 648px; top: 88px; }
+  .deck .field { border-radius: 999px; height: 44px; }
+  .deckrow { display: flex; gap: 14px; margin-top: 18px; justify-content: center; }
+  .deckrow .app { gap: 9px; }
+  .deckrow .tile { width: 66px; height: 66px; border-radius: 18px; }
+  .deckrow .tile .icon { width: 26px; height: 26px; }
+  .deckrow .app.sel .tile { box-shadow: 0 0 0 2px var(--accent), 0 10px 22px rgba(0,0,0,.5); }
+  .deckrow .app.sel .name { color: var(--ink); }
+  .deck .strip {
+    margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line);
+    display: flex; align-items: center; gap: 10px;
+  }
+  .deck .strip .mini { display: flex; gap: 6px; margin-left: auto; }
+  .deck .strip .mini .tile { width: 26px; height: 26px; border-radius: 8px; opacity: .92; }
+  .deck .strip .mini .tile .icon { width: 13px; height: 13px; }
+  .deck .hints { margin-top: 12px; justify-content: space-between; }
+
+  /* ── captions under each stage ──────────────────────────────────────── */
+  .meta { padding: 18px 6px 0; }
+  .meta .num {
+    font-family: var(--mono); font-size: 10.5px; color: var(--accent);
+    letter-spacing: .1em;
+  }
+  .meta h2 {
+    font-size: 21px; font-weight: 600; letter-spacing: -.01em;
+    margin: 6px 0 7px; display: flex; align-items: center; gap: 10px;
+  }
+  .meta .rec {
+    font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase;
+    color: #0b1020; background: var(--accent-2); border-radius: 999px;
+    padding: 3px 8px; font-weight: 700;
+  }
+  .meta p { font-size: 13.2px; line-height: 1.55; color: var(--dim); max-width: 64ch; }
+  .split-meta { display: flex; gap: 18px; margin-top: 13px; flex-wrap: wrap; }
+  .split-meta div { font-size: 11.5px; color: var(--faint); line-height: 1.5; max-width: 30ch; }
+  .split-meta b { display: block; color: var(--dim); font-weight: 600; font-size: 10px; letter-spacing: .13em; text-transform: uppercase; margin-bottom: 3px; }
+
+  footer {
+    max-width: 900px; margin: 46px 0 0;
+    border-top: 1px solid var(--line); padding-top: 18px;
+    color: var(--faint); font-size: 12px; line-height: 1.6;
+  }
+  footer strong { color: var(--dim); font-weight: 550; }
+
+  @media (max-width: 1220px) { main { grid-template-columns: 1fr; } }
+  @media (max-width: 800px) { body { padding: 28px 16px 50px; } .stage { zoom: .62; } h1 { font-size: 30px; } }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M15.2 15.2 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 7.6V12l3 1.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.4" height="6.4" rx="1.6" fill="currentColor"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.6" fill="currentColor"/><rect x="4" y="13.6" width="6.4" height="6.4" rx="1.6" fill="currentColor"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.6" fill="currentColor"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9.5 5.5 6.5 6.5-6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-updown" viewBox="0 0 24 24"><path d="M8 9.5 12 5l4 4.5M8 14.5 12 19l4-4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 4.5h3l1.4 3.6-2 1.4a10.5 10.5 0 0 0 5.1 5.1l1.4-2 3.6 1.4v3a2 2 0 0 1-2.2 2A15.5 15.5 0 0 1 5 6.7 2 2 0 0 1 7 4.5Z" fill="currentColor"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3.6" y="5.6" width="16.8" height="12.8" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m4.6 7 7.4 5.4L19.4 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5c.5 4.2 1.8 5.6 6 6.1-4.2.5-5.5 1.9-6 6.1-.5-4.2-1.8-5.6-6-6.1 4.2-.5 5.5-1.9 6-6.1Z" fill="currentColor"/><path d="M17.6 14.2c.3 2.4 1 3.2 3.4 3.6-2.4.3-3.1 1.1-3.4 3.5-.3-2.4-1-3.2-3.4-3.5 2.4-.4 3.1-1.2 3.4-3.6Z" fill="currentColor" opacity=".8"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3.4 19.4 7.6v8.8L12 20.6 4.6 16.4V7.6L12 3.4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M4.8 7.7 12 11.8l7.2-4.1M12 11.8v8.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.6 19 6.3v5.1c0 4.2-2.9 7.2-7 8.9-4.1-1.7-7-4.7-7-8.9V6.3L12 3.6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9.2 11.9 2 2 3.6-3.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.6 8.4-4 3.6 4 3.6M15.4 8.4l4 3.6-4 3.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m7.4 9.4 2.8 2.4-2.8 2.5M12.6 14.6h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3.8c3.4 3.1 5.7 5.6 5.7 8.6A5.7 5.7 0 0 1 12 18.2a5.7 5.7 0 0 1-5.7-5.8c0-1.5.5-2.8 1.5-4.1.5 1.2 1.1 1.9 1.9 2.1-.3-2.2.4-4.4 2.3-6.6Z" fill="currentColor"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.6 13.4c.9 1.5 2 2.2 3.4 2.2s2.5-.7 3.4-2.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="9.2" cy="9.8" r="1" fill="currentColor"/><circle cx="14.8" cy="9.8" r="1" fill="currentColor"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8.4 5.8c0-.7.8-1.1 1.4-.7l8 5.8c.5.4.5 1.1 0 1.5l-8 6.1c-.6.5-1.4 0-1.4-.7V5.8Z" fill="currentColor"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.4 16.2h11.2l-1.3-2v-3.1a4.3 4.3 0 1 0-8.6 0v3.1l-1.3 2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.4 18.4a1.7 1.7 0 0 0 3.2 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M5 7.5h14M5 16.5h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="9" cy="7.5" r="2.1" fill="#151822" stroke="currentColor" stroke-width="1.6"/><circle cx="15.4" cy="16.5" r="2.1" fill="#151822" stroke="currentColor" stroke-width="1.6"/></symbol>
+  </defs>
+</svg>
+
+<header class="page">
+  <p class="eyebrow">SUPER menu · design directions</p>
+  <h1>Four ways to mix <em>the classic bar</em> with <em>the app card</em></h1>
+  <p class="lede">
+    The old launcher wins on footprint and speed: one bar, one row of apps you actually use, typing immediately.
+    The new one wins on reach: every app, tabs, per-app actions. These four keep different halves of each —
+    all four still open on a SUPER tap, close on Escape, and can be the target of the existing switch.
+  </p>
+  <div class="legend">
+    <span class="pill"><span class="dot"></span>classic field</span>
+    <span class="pill"><span class="dot"></span>recent row</span>
+    <span class="pill"><span class="dot green"></span>app grid</span>
+    <span class="pill"><span class="dot green"></span>right-click menu</span>
+    <span class="pill"><b>Recommended:</b> 01 Fold</span>
+  </div>
+</header>
+
+<main>
+
+  <!-- ═══ 01 · FOLD ═══════════════════════════════════════════════════ -->
+  <section class="direction">
+    <div class="stage">
+      <div class="bar">
+        <div class="island"><span></span><span></span><span></span></div>
+        <div>Arch</div>
+        <div class="clock">14:26</div>
+      </div>
+      <div class="scrim"></div>
+
+      <div class="card fold">
+        <div class="head">
+          <div class="field" style="flex:1">
+            <svg class="icon"><use href="#i-search"/></svg>
+            <span class="placeholder">Search apps</span>
+            <span class="esc">ESC</span>
+          </div>
+        </div>
+
+        <div class="label" style="margin-top:14px">Recently used</div>
+        <div class="recents">
+          <span class="tile t-wa"><svg class="icon"><use href="#i-phone"/></svg></span>
+          <span class="tile t-thunder"><svg class="icon"><use href="#i-mail"/></svg></span>
+          <span class="tile t-claude"><svg class="icon"><use href="#i-spark"/></svg></span>
+          <span class="tile t-freebuff"><svg class="icon"><use href="#i-cube"/></svg></span>
+          <span class="tile t-bw"><svg class="icon"><use href="#i-shield"/></svg></span>
+          <span class="tile t-discord"><svg class="icon"><use href="#i-smile"/></svg></span>
+        </div>
+
+        <div class="rowhead">
+          <svg class="icon sm" style="color:var(--faint)"><use href="#i-grid"/></svg>
+          <span style="font-size:12px">All apps</span>
+          <span class="count">32</span>
+          <span class="unfold">Tab to unfold <svg class="icon sm"><use href="#i-chev"/></svg></span>
+        </div>
+
+        <div class="grid">
+          <div class="app"><span class="tile t-as"><svg class="icon"><use href="#i-code"/></svg></span><span class="name">Android Studio</span></div>
+          <div class="app"><span class="tile t-brave"><svg class="icon"><use href="#i-flame"/></svg></span><span class="name">Brave</span></div>
+          <div class="app"><span class="tile t-blender"><svg class="icon"><use href="#i-cube"/></svg></span><span class="name">Blender</span></div>
+          <div class="app"><span class="tile t-celluloid"><svg class="icon"><use href="#i-play"/></svg></span><span class="name">Celluloid</span></div>
+          <div class="app"><span class="tile t-code"><svg class="icon"><use href="#i-code"/></svg></span><span class="name">Code — OSS</span></div>
+          <div class="app"><span class="tile t-terminal"><svg class="icon"><use href="#i-terminal"/></svg></span><span class="name">Terminal</span></div>
+          <div class="app"><span class="tile t-claude"><svg class="icon"><use href="#i-spark"/></svg></span><span class="name">Claude</span></div>
+          <div class="app"><span class="tile t-freebuff"><svg class="icon"><use href="#i-cube"/></svg></span><span class="name">Freebuff</span></div>
+          <div class="app"><span class="tile t-bw"><svg class="icon"><use href="#i-shield"/></svg></span><span class="name">Bitwarden</span></div>
+          <div class="app"><span class="tile t-wa"><svg class="icon"><use href="#i-phone"/></svg></span><span class="name">WhatsApp</span></div>
+          <div class="app"><span class="tile t-discord"><svg class="icon"><use href="#i-smile"/></svg></span><span class="name">Discord</span></div>
+          <div class="app"><span class="tile t-thunder"><svg class="icon"><use href="#i-mail"/></svg></span><span class="name">Thunderbird</span></div>
+        </div>
+
+        <div class="hints">
+          <span><kbd>↑↓</kbd> move</span>
+          <span><kbd>↵</kbd> open</span>
+          <span><kbd>right-click</kbd> app menu</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="meta">
+      <div class="num">01</div>
+      <h2>Fold <span class="rec">Recommended</span></h2>
+      <p>
+        The old bar's footprint, with the new grid folded underneath (drawn here unfolded). At rest it is one field and one row of
+        apps you actually use — the same shape as the classic menu, so muscle memory survives. Tab (or the
+        “All apps” row) unfolds the full six-column grid inside the same card, and right-click still works there.
+      </p>
+      <div class="split-meta">
+        <div><b>Keeps</b>one bar, recents, instant typing</div>
+        <div><b>Adds</b>the full grid, on request</div>
+        <div><b>Costs</b>a rarely-used app is two steps away</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 02 · PALETTE ════════════════════════════════════════════════ -->
+  <section class="direction">
+    <div class="stage">
+      <div class="bar">
+        <div class="island"><span></span><span></span><span></span></div>
+        <div>Arch</div>
+        <div class="clock">14:26</div>
+      </div>
+      <div class="scrim"></div>
+
+      <div class="card palette">
+        <div class="field">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <span class="placeholder">Search apps, actions, files</span>
+          <span class="esc">ESC</span>
+        </div>
+
+        <div class="chips">
+          <span class="chip on">All</span>
+          <span class="chip">Recent</span>
+          <span class="chip">Advanced</span>
+          <span class="chip" style="margin-left:auto">32 apps</span>
+        </div>
+
+        <div class="plist">
+          <div class="prow on">
+            <span class="tile t-wa"><svg class="icon"><use href="#i-phone"/></svg></span>
+            <div class="what">
+              <div class="n">WhatsApp Desktop</div>
+              <div class="s">unpacked install · /opt/whatsapp-linux-desktop</div>
+            </div>
+            <div class="meta"><span class="icon sm"><svg class="icon sm"><use href="#i-clock"/></svg></span><kbd>↵</kbd></div>
+          </div>
+          <div class="prow">
+            <span class="tile t-claude"><svg class="icon"><use href="#i-spark"/></svg></span>
+            <div class="what">
+              <div class="n">Claude</div>
+              <div class="s">unpacked install · 2 app actions</div>
+            </div>
+            <div class="meta"><svg class="icon sm"><use href="#i-clock"/></svg><kbd>↵</kbd></div>
+          </div>
+          <div class="prow">
+            <span class="tile t-thunder"><svg class="icon"><use href="#i-mail"/></svg></span>
+            <div class="what">
+              <div class="n">Thunderbird</div>
+              <div class="s">pacman · thunderbird 128.4</div>
+            </div>
+            <div class="meta"><svg class="icon sm"><use href="#i-clock"/></svg><kbd>↵</kbd></div>
+          </div>
+          <div class="prow">
+            <span class="tile t-freebuff"><svg class="icon"><use href="#i-cube"/></svg></span>
+            <div class="what">
+              <div class="n">Freebuff</div>
+              <div class="s">pacman · freebuff-desktop</div>
+            </div>
+            <div class="meta"><kbd>↵</kbd></div>
+          </div>
+          <div class="prow">
+            <span class="tile t-bw"><svg class="icon"><use href="#i-shield"/></svg></span>
+            <div class="what">
+              <div class="n">Bitwarden</div>
+              <div class="s">flatpak · com.bitwarden.desktop</div>
+            </div>
+            <div class="meta"><kbd>↵</kbd></div>
+          </div>
+          <div class="prow">
+            <span class="tile t-as"><svg class="icon"><use href="#i-code"/></svg></span>
+            <div class="what">
+              <div class="n">Android Studio</div>
+              <div class="s">pacman · android-studio</div>
+            </div>
+            <div class="meta"><kbd>↵</kbd></div>
+          </div>
+        </div>
+
+        <div class="hints">
+          <span><kbd>↑↓</kbd> navigate</span>
+          <span><kbd>tab</kbd> filter</span>
+          <span><kbd>right-click</kbd> app menu</span>
+          <span style="margin-left:auto">6 of 32</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="meta">
+      <div class="num">02</div>
+      <h2>Palette</h2>
+      <p>
+        No grid at all. One column of rows, the way a command palette works: icon, name, where it came from,
+        and the actions you can take on it. Recents are pinned to the top instead of a separate strip, and the
+        three tabs become filter chips. Everything is reachable with ↑↓ and Enter, and the source line is the
+        thing the old bar could never show.
+      </p>
+      <div class="split-meta">
+        <div><b>Keeps</b>typing-first, one narrow card</div>
+        <div><b>Adds</b>provenance, actions, filters</div>
+        <div><b>Costs</b>no icon grid to aim at</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 03 · SPLIT ══════════════════════════════════════════════════ -->
+  <section class="direction">
+    <div class="stage">
+      <div class="bar">
+        <div class="island"><span></span><span></span><span></span></div>
+        <div>Arch</div>
+        <div class="clock">14:26</div>
+      </div>
+      <div class="scrim"></div>
+
+      <div class="card split">
+        <div class="field">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <span class="placeholder">Search apps</span>
+          <span class="esc">ESC</span>
+        </div>
+
+        <div class="body">
+          <div class="rail">
+            <div class="cap">Recent</div>
+            <div class="item on"><span class="tile t-wa"><svg class="icon"><use href="#i-phone"/></svg></span>WhatsApp Desktop</div>
+            <div class="item"><span class="tile t-claude"><svg class="icon"><use href="#i-spark"/></svg></span>Claude</div>
+            <div class="item"><span class="tile t-thunder"><svg class="icon"><use href="#i-mail"/></svg></span>Thunderbird</div>
+            <div class="sep"></div>
+            <div class="item"><svg class="icon sm"><use href="#i-grid"/></svg>All apps <span style="margin-left:auto;color:var(--faint);font-size:10px">32</span></div>
+            <div class="item"><svg class="icon sm"><use href="#i-sliders"/></svg>Advanced <span style="margin-left:auto;color:var(--faint);font-size:10px">41</span></div>
+          </div>
+
+          <div class="pane">
+            <div class="panehead">
+              <span class="n">All apps</span>
+              <span class="s">A–Z</span>
+            </div>
+            <div class="pgrid">
+              <div class="app sel"><span class="tile t-wa"><svg class="icon"><use href="#i-phone"/></svg></span><span class="name">WhatsApp Desktop</span></div>
+              <div class="app"><span class="tile t-thunder"><svg class="icon"><use href="#i-mail"/></svg></span><span class="name">Thunderbird</span></div>
+              <div class="app"><span class="tile t-claude"><svg class="icon"><use href="#i-spark"/></svg></span><span class="name">Claude</span></div>
+              <div class="app"><span class="tile t-freebuff"><svg class="icon"><use href="#i-cube"/></svg></span><span class="name">Freebuff</span></div>
+              <div class="app"><span class="tile t-bw"><svg class="icon"><use href="#i-shield"/></svg></span><span class="name">Bitwarden</span></div>
+              <div class="app"><span class="tile t-discord"><svg class="icon"><use href="#i-smile"/></svg></span><span class="name">Discord</span></div>
+              <div class="app"><span class="tile t-brave"><svg class="icon"><use href="#i-flame"/></svg></span><span class="name">Brave</span></div>
+              <div class="app"><span class="tile t-as"><svg class="icon"><use href="#i-code"/></svg></span><span class="name">Android Studio</span></div>
+              <div class="app"><span class="tile t-blender"><svg class="icon"><use href="#i-cube"/></svg></span><span class="name">Blender</span></div>
+              <div class="app"><span class="tile t-celluloid"><svg class="icon"><use href="#i-play"/></svg></span><span class="name">Celluloid</span></div>
+              <div class="app"><span class="tile t-code"><svg class="icon"><use href="#i-code"/></svg></span><span class="name">Code — OSS</span></div>
+              <div class="app"><span class="tile t-terminal"><svg class="icon"><use href="#i-terminal"/></svg></span><span class="name">Terminal</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hints">
+          <span><kbd>↑↓</kbd> move</span>
+          <span><kbd>↵</kbd> open</span>
+          <span><kbd>tab</kbd> side</span>
+          <span><kbd>right-click</kbd> app menu</span>
+          <span style="margin-left:auto">unpacked · pacman · flatpak</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="meta">
+      <div class="num">03</div>
+      <h2>Split</h2>
+      <p>
+        A small window rather than a search box: the classic field on top, a rail on the left for Recent / All
+        apps / Advanced, and the grid on the right. Wider and calmer, with room for source labels and app
+        actions. It is the one that reads as “an app for apps” instead of a popup, and the only one where you
+        can see a recent and the whole catalogue at the same time.
+      </p>
+      <div class="split-meta">
+        <div><b>Keeps</b>the top field and a recents list</div>
+        <div><b>Adds</b>categories, grid, metadata</div>
+        <div><b>Costs</b>more screen, more to look at</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 04 · DECK ═══════════════════════════════════════════════════ -->
+  <section class="direction">
+    <div class="stage">
+      <div class="bar">
+        <div class="island"><span></span><span></span><span></span></div>
+        <div>Arch</div>
+        <div class="clock">14:26</div>
+      </div>
+      <div class="scrim"></div>
+
+      <div class="card deck">
+        <div class="field">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <span class="placeholder">Type to search — or pick a tile</span>
+          <span class="esc">ESC</span>
+        </div>
+
+        <div class="deckrow">
+          <div class="app sel"><span class="tile t-wa"><svg class="icon"><use href="#i-phone"/></svg></span><span class="name">WhatsApp</span></div>
+          <div class="app"><span class="tile t-thunder"><svg class="icon"><use href="#i-mail"/></svg></span><span class="name">Thunderbird</span></div>
+          <div class="app"><span class="tile t-claude"><svg class="icon"><use href="#i-spark"/></svg></span><span class="name">Claude</span></div>
+          <div class="app"><span class="tile t-freebuff"><svg class="icon"><use href="#i-cube"/></svg></span><span class="name">Freebuff</span></div>
+          <div class="app"><span class="tile t-bw"><svg class="icon"><use href="#i-shield"/></svg></span><span class="name">Bitwarden</span></div>
+        </div>
+
+        <div class="strip">
+          <svg class="icon sm" style="color:var(--faint)"><use href="#i-grid"/></svg>
+          <span style="font-size:11.5px;color:var(--dim)">Everything else</span>
+          <span style="font-size:10px;color:var(--faint)">27 more</span>
+          <div class="mini">
+            <span class="tile t-discord"><svg class="icon"><use href="#i-smile"/></svg></span>
+            <span class="tile t-brave"><svg class="icon"><use href="#i-flame"/></svg></span>
+            <span class="tile t-as"><svg class="icon"><use href="#i-code"/></svg></span>
+            <span class="tile t-blender"><svg class="icon"><use href="#i-cube"/></svg></span>
+            <span class="tile t-celluloid"><svg class="icon"><use href="#i-play"/></svg></span>
+            <span class="tile t-code"><svg class="icon"><use href="#i-code"/></svg></span>
+            <span class="tile t-terminal"><svg class="icon"><use href="#i-terminal"/></svg></span>
+            <span class="tile t-thunder"><svg class="icon"><use href="#i-mail"/></svg></span>
+          </div>
+        </div>
+
+        <div class="hints">
+          <span><kbd>←→</kbd> pick</span>
+          <span><kbd>↵</kbd> open</span>
+          <span><kbd>type</kbd> becomes a list</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="meta">
+      <div class="num">04</div>
+      <h2>Deck</h2>
+      <p>
+        The recently-used row promoted to the whole menu: five big tiles you can hit without reading, under a
+        slim field that turns the deck into a result list the moment you type. Below it, the rest of the
+        catalogue waits as one quiet strip. This is the one that is fastest with a mouse and stays closest to
+        the old menu's “click the icon you already know” habit.
+      </p>
+      <div class="split-meta">
+        <div><b>Keeps</b>icons, one glance, recents first</div>
+        <div><b>Adds</b>typing that morphs in place</div>
+        <div><b>Costs</b>the five tiles are a fixed set</div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <p>
+    <strong>Static mockups — nothing is installed.</strong> All four use the shell's palette, 14–26 px radii and
+    Google Sans Flex, at the real card widths (566 px for Fold/Palette, 806 px for Split, 648 px for Deck).
+    They are drawn at 0.84× on a cropped pretend desktop so proportions match your screen. Pick one, mix two,
+    or ask for a fifth direction — each is cheap to build on top of the existing switch.
+  </p>
+</footer>
+
+</body>
+</html>

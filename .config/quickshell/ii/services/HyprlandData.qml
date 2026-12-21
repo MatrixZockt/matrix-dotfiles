@@ -539,7 +539,40 @@ Singleton {
         stdout: StdioCollector {
             id: activeWorkspaceCollector
             onStreamFinished: {
-                root.activeWorkspace = JSON.parse(activeWorkspaceCollector.text);
+                let parsed;
+                try {
+                    parsed = JSON.parse(activeWorkspaceCollector.text || "");
+                } catch (e) {
+                    return; // a failed read is not an empty desktop
+                }
+                if (!parsed) return;
+                // ── The pointer-edge strips are not a desktop (2026-12-15) ──
+                //
+                // custom/pointer-edges.lua parks two thin headless outputs at
+                // the left and right edges so the pointer can travel "outside"
+                // the panel. In Hyprland the monitor under the pointer becomes
+                // the FOCUSED monitor, so the moment the pointer touches a strip
+                // `hyprctl activeworkspace` answers with that strip's own
+                // desktop (5 or 6) instead of the one the user stands on.
+                //
+                // That read reached every popup watcher -- GlobalStates'
+                // closeTransientPopups (the snip, the colour picker, the
+                // launcher), AppSearchOverlay, DesktopOverview, WallpaperSwipe --
+                // as a desktop SWITCH, so moving the cursor out of the screen
+                // closed the snip by itself: "the snip still turns off
+                // automatically (the mode) when i move the cursor out of the
+                // screen". Measured 2026-12-15: moving the pointer to the right
+                // edge (x=1707, the HEADLESS-R strip) made the regionSelector
+                // layer vanish at once.
+                //
+                // A strip is not a desktop anyone can switch to; the
+                // pointer-edges handler already puts focus back on the real
+                // panel 1 ms later. Skipping the strip's answer keeps the
+                // active workspace id unchanged, so no watcher sees a switch
+                // while the pointer is parked on a strip.
+                if (String(parsed.monitor ?? "").startsWith("HEADLESS"))
+                    return;
+                root.activeWorkspace = parsed;
             }
         }
     }

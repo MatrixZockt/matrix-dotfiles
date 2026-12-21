@@ -1,0 +1,3014 @@
+{
+  "saved_at": "2026-12-18T15:50:39.024Z",
+  "total": 88,
+  "answers": {
+    "1": {
+      "layout": "grid2x2",
+      "boxId": "A",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 25,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 25,
+          "y": 0,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T14:53:34.946Z"
+    },
+    "2": {
+      "layout": "grid2x2",
+      "boxId": "A",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:38:50.776Z"
+    },
+    "3": {
+      "layout": "grid2x2",
+      "boxId": "A",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 25,
+          "w": 50,
+          "h": 75
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T14:53:58.434Z"
+    },
+    "4": {
+      "layout": "grid2x2",
+      "boxId": "A",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:39:10.898Z"
+    },
+    "5": {
+      "layout": "grid2x2",
+      "boxId": "B",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:39:20.586Z"
+    },
+    "6": {
+      "layout": "grid2x2",
+      "boxId": "B",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 74.76,
+          "y": 0,
+          "w": 25.24,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:39:39.331Z"
+    },
+    "7": {
+      "layout": "grid2x2",
+      "boxId": "B",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 25,
+          "w": 50,
+          "h": 75
+        }
+      ],
+      "answered_at": "2026-12-18T14:54:17.401Z"
+    },
+    "8": {
+      "layout": "grid2x2",
+      "boxId": "B",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:39:54.700Z"
+    },
+    "9": {
+      "layout": "grid2x2",
+      "boxId": "C",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 25,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 25,
+          "y": 50,
+          "w": 75,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:40:04.634Z"
+    },
+    "10": {
+      "layout": "grid2x2",
+      "boxId": "C",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:40:10.062Z"
+    },
+    "11": {
+      "layout": "grid2x2",
+      "boxId": "C",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:40:16.533Z"
+    },
+    "12": {
+      "layout": "grid2x2",
+      "boxId": "C",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 75
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:40:27.808Z"
+    },
+    "13": {
+      "layout": "grid2x2",
+      "boxId": "D",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:40:43.602Z"
+    },
+    "14": {
+      "layout": "grid2x2",
+      "boxId": "D",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 75,
+          "y": 50,
+          "w": 25,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:40:52.732Z"
+    },
+    "15": {
+      "layout": "grid2x2",
+      "boxId": "D",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:40:58.629Z"
+    },
+    "16": {
+      "layout": "grid2x2",
+      "boxId": "D",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 75
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        }
+      ],
+      "answered_at": "2026-12-18T13:41:08.213Z"
+    },
+    "17": {
+      "layout": "top2bottom1",
+      "boxId": "A",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 25,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 25,
+          "y": 0,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:41:33.137Z"
+    },
+    "18": {
+      "layout": "top2bottom1",
+      "boxId": "A",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:41:39.035Z"
+    },
+    "19": {
+      "layout": "top2bottom1",
+      "boxId": "A",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 25,
+          "w": 100,
+          "h": 75
+        }
+      ],
+      "answered_at": "2026-12-18T14:54:57.375Z"
+    },
+    "20": {
+      "layout": "top2bottom1",
+      "boxId": "A",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:42:07.565Z"
+    },
+    "21": {
+      "layout": "top2bottom1",
+      "boxId": "B",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:42:12.435Z"
+    },
+    "22": {
+      "layout": "top2bottom1",
+      "boxId": "B",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 75,
+          "y": 0,
+          "w": 25,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:42:25.099Z"
+    },
+    "23": {
+      "layout": "top2bottom1",
+      "boxId": "B",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 25,
+          "w": 100,
+          "h": 75
+        }
+      ],
+      "answered_at": "2026-12-18T14:55:14.494Z"
+    },
+    "24": {
+      "layout": "top2bottom1",
+      "boxId": "B",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T14:55:21.420Z"
+    },
+    "25": {
+      "layout": "top2bottom1",
+      "boxId": "C",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:42:56.439Z"
+    },
+    "26": {
+      "layout": "top2bottom1",
+      "boxId": "C",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:43:04.086Z"
+    },
+    "27": {
+      "layout": "top2bottom1",
+      "boxId": "C",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:43:18.118Z"
+    },
+    "28": {
+      "layout": "top2bottom1",
+      "boxId": "C",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 75
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 75
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 75,
+          "w": 100,
+          "h": 25
+        }
+      ],
+      "answered_at": "2026-12-18T13:43:41.403Z"
+    },
+    "29": {
+      "layout": "top1bottom2",
+      "boxId": "A",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:43:49.813Z"
+    },
+    "30": {
+      "layout": "top1bottom2",
+      "boxId": "A",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:43:58.828Z"
+    },
+    "31": {
+      "layout": "top1bottom2",
+      "boxId": "A",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 25
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 25,
+          "w": 50,
+          "h": 75
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 25,
+          "w": 50,
+          "h": 75
+        }
+      ],
+      "answered_at": "2026-12-18T13:44:15.581Z"
+    },
+    "32": {
+      "layout": "top1bottom2",
+      "boxId": "A",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:44:22.313Z"
+    },
+    "33": {
+      "layout": "top1bottom2",
+      "boxId": "B",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 25,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 25,
+          "y": 50,
+          "w": 75,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:44:30.182Z"
+    },
+    "34": {
+      "layout": "top1bottom2",
+      "boxId": "B",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T15:21:27.057Z"
+    },
+    "35": {
+      "layout": "top1bottom2",
+      "boxId": "B",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:44:52.671Z"
+    },
+    "36": {
+      "layout": "top1bottom2",
+      "boxId": "B",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 75
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        }
+      ],
+      "answered_at": "2026-12-18T13:45:17.580Z"
+    },
+    "37": {
+      "layout": "top1bottom2",
+      "boxId": "C",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:45:24.341Z"
+    },
+    "38": {
+      "layout": "top1bottom2",
+      "boxId": "C",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 75,
+          "y": 50,
+          "w": 25,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:45:32.042Z"
+    },
+    "39": {
+      "layout": "top1bottom2",
+      "boxId": "C",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:45:49.254Z"
+    },
+    "40": {
+      "layout": "top1bottom2",
+      "boxId": "C",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 75
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        }
+      ],
+      "answered_at": "2026-12-18T13:46:46.909Z"
+    },
+    "41": {
+      "layout": "row3",
+      "boxId": "A",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 25,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 25,
+          "y": 0,
+          "w": 41.667,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 66.666,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T15:50:33.147Z"
+    },
+    "42": {
+      "layout": "row3",
+      "boxId": "A",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 33.333,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 66.666,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:47:25.467Z"
+    },
+    "43": {
+      "layout": "row3",
+      "boxId": "A",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 66.666,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:47:43.693Z"
+    },
+    "44": {
+      "layout": "row3",
+      "boxId": "A",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 66.666,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:47:59.695Z"
+    },
+    "45": {
+      "layout": "row3",
+      "boxId": "B",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 33.333,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 66.666,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:48:04.631Z"
+    },
+    "46": {
+      "layout": "row3",
+      "boxId": "B",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 66.667,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 33.333,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:48:09.732Z"
+    },
+    "47": {
+      "layout": "row3",
+      "boxId": "B",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 33.333,
+          "y": 50,
+          "w": 66.667,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:48:33.025Z"
+    },
+    "48": {
+      "layout": "row3",
+      "boxId": "B",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 50,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:49:07.169Z"
+    },
+    "49": {
+      "layout": "row3",
+      "boxId": "C",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 66.667,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 33.333,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:49:12.562Z"
+    },
+    "50": {
+      "layout": "row3",
+      "boxId": "C",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 66.666,
+          "y": 0,
+          "w": 33.334,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T15:21:40.505Z"
+    },
+    "51": {
+      "layout": "row3",
+      "boxId": "C",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 50,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:51:36.724Z"
+    },
+    "52": {
+      "layout": "row3",
+      "boxId": "C",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 33.333,
+          "y": 50,
+          "w": 66.667,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:51:52.302Z"
+    },
+    "53": {
+      "layout": "col3",
+      "boxId": "A",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 66.666,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:52:23.704Z"
+    },
+    "54": {
+      "layout": "col3",
+      "boxId": "A",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 66.666,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:52:40.690Z"
+    },
+    "55": {
+      "layout": "col3",
+      "boxId": "A",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 25
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 25,
+          "w": 100,
+          "h": 41.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 66.666,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T14:56:12.772Z"
+    },
+    "56": {
+      "layout": "col3",
+      "boxId": "A",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 33.333,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 66.666,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:53:08.236Z"
+    },
+    "57": {
+      "layout": "col3",
+      "boxId": "B",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 66.666,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:53:59.699Z"
+    },
+    "58": {
+      "layout": "col3",
+      "boxId": "B",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 66.666,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:54:19.618Z"
+    },
+    "59": {
+      "layout": "col3",
+      "boxId": "B",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 33.333,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 66.666,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:54:31.553Z"
+    },
+    "60": {
+      "layout": "col3",
+      "boxId": "B",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 66.667,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 33.333,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:54:36.743Z"
+    },
+    "61": {
+      "layout": "col3",
+      "boxId": "C",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        }
+      ],
+      "answered_at": "2026-12-18T13:54:55.992Z"
+    },
+    "62": {
+      "layout": "col3",
+      "boxId": "C",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        }
+      ],
+      "answered_at": "2026-12-18T13:55:06.984Z"
+    },
+    "63": {
+      "layout": "col3",
+      "boxId": "C",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 66.667,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 33.333,
+          "w": 100,
+          "h": 33.334
+        }
+      ],
+      "answered_at": "2026-12-18T13:55:12.555Z"
+    },
+    "64": {
+      "layout": "col3",
+      "boxId": "C",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 33.333,
+          "w": 100,
+          "h": 41.667
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 75,
+          "w": 100,
+          "h": 25
+        }
+      ],
+      "answered_at": "2026-12-18T14:56:54.854Z"
+    },
+    "65": {
+      "layout": "two",
+      "boxId": "A",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 25,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 25,
+          "y": 0,
+          "w": 75,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:55:43.741Z"
+    },
+    "66": {
+      "layout": "two",
+      "boxId": "A",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:55:48.783Z"
+    },
+    "67": {
+      "layout": "two",
+      "boxId": "A",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:56:01.279Z"
+    },
+    "68": {
+      "layout": "two",
+      "boxId": "A",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:56:17.185Z"
+    },
+    "69": {
+      "layout": "two",
+      "boxId": "B",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:56:21.162Z"
+    },
+    "70": {
+      "layout": "two",
+      "boxId": "B",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 75,
+          "h": 100
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 75,
+          "y": 0,
+          "w": 25,
+          "h": 100
+        }
+      ],
+      "answered_at": "2026-12-18T13:56:30.537Z"
+    },
+    "71": {
+      "layout": "two",
+      "boxId": "B",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:56:42.884Z"
+    },
+    "72": {
+      "layout": "two",
+      "boxId": "B",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 100,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 50,
+          "w": 100,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:56:52.208Z"
+    },
+    "73": {
+      "layout": "resized",
+      "boxId": "A",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 25,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 25,
+          "y": 0,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T15:22:10.162Z"
+    },
+    "74": {
+      "layout": "resized",
+      "boxId": "A",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T15:22:50.591Z"
+    },
+    "75": {
+      "layout": "resized",
+      "boxId": "A",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 33.333
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        }
+      ],
+      "answered_at": "2026-12-18T15:22:59.339Z"
+    },
+    "76": {
+      "layout": "resized",
+      "boxId": "A",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:58:08.511Z"
+    },
+    "77": {
+      "layout": "resized",
+      "boxId": "B",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:58:31.568Z"
+    },
+    "78": {
+      "layout": "resized",
+      "boxId": "B",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 0,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T15:23:46.364Z"
+    },
+    "79": {
+      "layout": "resized",
+      "boxId": "B",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 33.333
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 33.333
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 33.333,
+          "w": 50,
+          "h": 66.667
+        }
+      ],
+      "answered_at": "2026-12-18T13:58:59.567Z"
+    },
+    "80": {
+      "layout": "resized",
+      "boxId": "B",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:59:14.074Z"
+    },
+    "81": {
+      "layout": "resized",
+      "boxId": "C",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 33.333,
+          "y": 50,
+          "w": 66.667,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:59:20.314Z"
+    },
+    "82": {
+      "layout": "resized",
+      "boxId": "C",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:59:26.360Z"
+    },
+    "83": {
+      "layout": "resized",
+      "boxId": "C",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:59:39.816Z"
+    },
+    "84": {
+      "layout": "resized",
+      "boxId": "C",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 75
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 75
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        }
+      ],
+      "answered_at": "2026-12-18T13:59:54.448Z"
+    },
+    "85": {
+      "layout": "resized",
+      "boxId": "D",
+      "dir": "left",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T13:59:59.914Z"
+    },
+    "86": {
+      "layout": "resized",
+      "boxId": "D",
+      "dir": "right",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 75,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 75,
+          "y": 50,
+          "w": 25,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T14:00:07.003Z"
+    },
+    "87": {
+      "layout": "resized",
+      "boxId": "D",
+      "dir": "up",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 50
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 50,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 50,
+          "w": 50,
+          "h": 50
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 50
+        }
+      ],
+      "answered_at": "2026-12-18T14:00:22.052Z"
+    },
+    "88": {
+      "layout": "resized",
+      "boxId": "D",
+      "dir": "down",
+      "boxes": [
+        {
+          "id": "A",
+          "label": "Terminal A",
+          "x": 0,
+          "y": 0,
+          "w": 33.333,
+          "h": 75
+        },
+        {
+          "id": "B",
+          "label": "Terminal B",
+          "x": 33.333,
+          "y": 0,
+          "w": 66.667,
+          "h": 75
+        },
+        {
+          "id": "C",
+          "label": "Terminal C",
+          "x": 0,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        },
+        {
+          "id": "D",
+          "label": "Terminal D",
+          "x": 50,
+          "y": 75,
+          "w": 50,
+          "h": 25
+        }
+      ],
+      "answered_at": "2026-12-18T14:00:37.719Z"
+    }
+  }
+}

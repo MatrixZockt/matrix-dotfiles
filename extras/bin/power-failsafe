@@ -70,6 +70,17 @@
 #   single spike, because a burst never fills the window. The 5-of-8 at 2 s it
 #   replaced fired ~10-16 s in, which is shorter than one page compile.
 #
+# ── A MEMORY OR DISK SAMPLE IS JOURNAL ONLY (2026-12-14) ───────────────────
+#
+#   The memory and io lanes used to put a critical notification on screen
+#   ("Stalling, but not the CPU") as well as the journal line. The owner never
+#   felt those stalls: 2026-12-14 15:00:11 logged "33% PSI mem full" with the
+#   desktop answering normally, and the owner asked why they got a lag warning
+#   at all. The notice also changed nothing -- it exists to say that a CPU
+#   profile cannot fix that lane. So those lanes record the sample in the
+#   journal and say nothing on screen. Only a CPU lane notifies now, because
+#   that is the stall a person feels at the keyboard.
+#
 # ── WHEN IT BACKS OUT (owner's rule, 2026-11-21) ───────────────────────────
 #
 #   NEVER by itself. A raise stays until the owner picks a mode by hand --
@@ -856,9 +867,14 @@ while true; do
             # raise what the owner asked for; the other two report and leave the
             # machine alone, so nothing here can modeset the screen.
             if [ "$LANE" != "cpu" ]; then
-                log "lag ${WHY} — a ${LANE} stall, not a CPU one: reporting only, profile and refresh left alone"
-                notify -i "$HYPR_ICON" "Stalling, but not the CPU" \
-                    "${WHY}. Nothing was changed — a CPU profile cannot fix ${LANE} reclaim."
+                # JOURNAL ONLY SINCE 2026-12-14 -- no notification. The owner's
+                # report that day was a "Stalling, but not the CPU" popup while
+                # nothing on screen lagged, and the popup cannot change that
+                # lane anyway (33% PSI mem full at 19% busy, desktop answering).
+                # A notice for a stall nobody can see is noise, so this lane
+                # records the sample here and nothing reaches the screen. The
+                # CPU lanes still notify: those are the ones a person feels.
+                log "lag ${WHY} — a ${LANE} stall, not a CPU one: journal only, nothing on screen, profile and refresh left alone"
                 last_action=$(date +%s)
                 hist=""
                 cool_log_at=0

@@ -239,6 +239,9 @@ switch_to_match() {
 
     if pactl "set-default-$kind" "$name" 2>/dev/null; then
         log "default $what -> $name ($kind $idx)"
+        # A device that just arrived is not the user choosing a microphone for
+        # the current output; the pair memory must not record it as such.
+        [[ "$kind" == "source" ]] && MIC_APPLIED="$name"
         move_streams "$kind" "$name"
         # This device's own level comes with it: the new node was created at
         # whatever the default is for its route, which is how a headset ends up
@@ -281,8 +284,16 @@ node_names() {
     done
 }
 
+# Compared in a loop, not as `node_names | grep -Fxq`: grep -q exits on the
+# first match, so the writer on the other end of the pipe takes SIGPIPE and the
+# shell reports `printf: write error: Broken pipe` -- once per call, which on a
+# 30 s tick was 120 journal lines an hour about a lookup that had succeeded.
 name_listed() {
-    node_names "$1" | grep -Fxq -- "$2"
+    local name
+    while IFS= read -r name; do
+        [ "$name" = "$2" ] && return 0
+    done <<< "$(node_names "$1")"
+    return 1
 }
 
 # The node to fall back to when the default has gone away: for output the
@@ -318,8 +329,17 @@ heal_default() {
     [[ -z "$current" ]] && return 0   # no pulse server: nothing to reason about
 
     if ! name_listed "$kind" "$current"; then
+        # ONE FAILED READ IS NOT PROOF. `pactl list short` can come back empty
+        # for a moment while pipewire-pulse is busy, and the sink is still
+        # there. Measured 2026-12-13: this ran once a minute for the whole
+        # session, always resolving to the SAME sink, and each run re-applied
+        # that sink's remembered volume -- the automatic volume change. Ask
+        # again before touching anything, and never act when the answer is the
+        # default that is already set.
+        sleep 0.3
+        name_listed "$kind" "$current" && return 0
         target="$(fallback_node "$kind")" || return 0
-        [[ -z "$target" ]] && return 0
+        [[ -z "$target" || "$target" == "$current" ]] && return 0
         if pactl "set-default-$kind" "$target" 2>/dev/null; then
             log "default $what was $current, which is gone; -> $target"
             move_streams "$kind" "$target"
@@ -478,6 +498,121 @@ restore_sink() {
     fi
 }
 
+# ── ONE MICROPHONE PER OUTPUT, REMEMBERED ─────────────────────────
+#
+# REQUESTED (2026-12-12): "have an audio output be remembered what mic is / was
+# selected for that audio so it automatically adapts (fallback is digital audio
+# which should be the pcs mic)".
+#
+# The output and the input are one decision in the user's head -- "I am on my
+# headset now" -- but two independent defaults in PipeWire, and WirePlumber
+# remembers neither as a pair. So the input is stored against the OUTPUT that
+# was default when it was chosen:
+#
+#   alsa_output.usb-Corsair_...analog-stereo<TAB>alsa_input.usb-Corsair_...mono-fallback
+#
+# Switching output then puts that output's own microphone back. With no record
+# for an output, its own device's microphone is used (a headset's mic belongs to
+# the headset), and with no microphone on that device at all -- the internal
+# speaker, an HDMI output -- the machine's own digital capsule is used, which is
+# what the PC's microphone is on this board.
+#
+# Every candidate is probe-tested before it is made default (see source_is_live),
+# so remembering can never put back a microphone that has gone silent: a
+# receiver whose headset is switched off is skipped and the fallback is chosen.
+MIC_STORE="$STATE_DIR/sink-mics"
+# The source the last applied restore selected. A default-source change equal to
+# this one is ours, not the user's, and must not be written back as their choice.
+MIC_APPLIED=""
+
+# The device a node belongs to, with the direction and the profile index removed:
+#
+#   alsa_output.usb-Corsair_..._196b6e5700040215-00.analog-stereo -> usb-Corsair_..._196b6e5700040215-00
+#   alsa_input.usb-Corsair_..._196b6e5700040215-00.mono-fallback  -> usb-Corsair_..._196b6e5700040215-00
+#   bluez_output.7C_7B_BF_BB_A8_F1.1 -> 7C_7B_BF_BB_A8_F1
+#
+# This is what lets an output find "its own" microphone without a table of
+# vendor strings: the two nodes of one device share everything else.
+device_key() {
+    local n="$1"
+    n="${n#alsa_output.}"; n="${n#alsa_input.}"
+    n="${n#bluez_output.}"; n="${n#bluez_input.}"
+    printf '%s\n' "${n%.*}"
+}
+
+# The machine's own microphone: the codec's digital capsule first (Mic1 on this
+# board, the "Digital Microphone" in the mixer), then any built-in codec input.
+builtin_mic() {
+    local name
+    while IFS= read -r name; do
+        case "$name" in *HiFi__Mic1__source) printf '%s\n' "$name"; return 0 ;; esac
+    done < <(node_names source)
+    while IFS= read -r name; do
+        case "$name" in alsa_input.pci-*) printf '%s\n' "$name"; return 0 ;; esac
+    done < <(node_names source)
+    return 1
+}
+
+# An input on the same device as the given sink that is actually hearing
+# something. The codec's digital capsule is asked first: on the built-in card
+# that is the microphone the PC means, and the other input there (the stereo
+# "Mic2") is a line input that is usually silent.
+own_mic() {
+    local want name
+    want="$(device_key "$1")"
+    while IFS= read -r name; do
+        case "$name" in *HiFi__Mic1__source) ;; *) continue ;; esac
+        [[ "$(device_key "$name")" == "$want" ]] || continue
+        source_is_live "$name" || continue
+        printf '%s\n' "$name"; return 0
+    done < <(node_names source)
+    while IFS= read -r name; do
+        [[ "$(device_key "$name")" == "$want" ]] || continue
+        source_is_live "$name" || continue
+        printf '%s\n' "$name"; return 0
+    done < <(node_names source)
+    return 1
+}
+
+# Store "this input belongs to this output". Rewritten per key, never appended,
+# so a device cannot end up with an older entry that wins later.
+remember_mic() {
+    local sink="$1" source="$2" key record tmp
+    [[ -z "$sink" || -z "$source" ]] && return 0
+    key="$(sink_key "$sink")"
+    record="$(awk -F'\t' -v k="$key" '$1 == k { print $2; exit }' "$MIC_STORE" 2>/dev/null)"
+    [[ "$record" == "$source" ]] && return 0
+    tmp="$MIC_STORE.tmp.$$"
+    {
+        awk -F'\t' -v k="$key" '$1 != k' "$MIC_STORE" 2>/dev/null
+        printf '%s\t%s\n' "$key" "$source"
+    } > "$tmp" 2>/dev/null && mv -f "$tmp" "$MIC_STORE"
+    log "microphone for $key -> $source (remembered)"
+}
+
+# Put the input that belongs to this output back: its remembered one when that
+# still exists and still hears, otherwise the device's own, otherwise the PC's.
+apply_mic_for_sink() {
+    local sink="$1" key want current
+    [[ -z "$sink" ]] && return 0
+    key="$(sink_key "$sink")"
+    want="$(awk -F'\t' -v k="$key" '$1 == k { print $2; exit }' "$MIC_STORE" 2>/dev/null)"
+    if [[ -n "$want" ]] && name_listed source "$want" && source_is_live "$want"; then
+        :
+    else
+        # No usable memory for this output: its own microphone if it has one,
+        # else the machine's own capsule. `want` empty means "leave it alone".
+        want="$(own_mic "$sink")" || want="$(builtin_mic)" || return 0
+    fi
+    current="$(pactl get-default-source 2>/dev/null)"
+    [[ "$current" == "$want" ]] && return 0
+    if pactl set-default-source "$want" 2>/dev/null; then
+        log "default input for $key -> $want"
+        move_streams source "$want"
+        MIC_APPLIED="$want"
+    fi
+}
+
 # The sink name the volume store is keyed on is also what the mixer shows, so a
 # device that is the default is the one whose level the shell's slider moves --
 # and moving it has to be remembered, not just applied.
@@ -502,6 +637,20 @@ adopt_unmarked_sinks() {
     done < <(node_names sink)
 }
 
+# The same walk WITHOUT touching a level. The 30-second safety net must never
+# write volume: a level is put back when the user changes the output (start,
+# a real default change, a device that becomes the default), and at no other
+# time. A periodic restore is what turned "this headset has a remembered level"
+# into "the volume moves while I listen". This only marks each sink so the
+# change events that follow are recorded.
+mark_unmarked_sinks() {
+    local name
+    while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        VOL_READY["$(sink_key "$name")"]=1
+    done < <(node_names sink)
+}
+
 log "watching for new sinks and sources matching: $(printf '%s' "$PATTERNS" | tr '\n' ' ')"
 
 # What was remembered is put back BEFORE the watcher starts, so a login on a
@@ -518,6 +667,12 @@ adopt_unmarked_sinks
 heal_default sink
 heal_default source
 
+# A login starts on some output; its microphone is put back before anything is
+# watched, so the pair is right from the first second rather than the first
+# switch. MIC_APPLIED swallows the change this call may cause, so starting the
+# service does not look like the user choosing an input.
+apply_mic_for_sink "$(pactl get-default-sink 2>/dev/null)"
+
 # A slow, capture-free timer. It notices only a default that has VANISHED (no
 # recording, so no microphone is ever woken by it), because that is the one
 # failure the events can miss: a node removed while the subscription was being
@@ -525,7 +680,14 @@ heal_default source
 (
     while :; do
         sleep 30
-        adopt_unmarked_sinks
+        # MARK, never restore. See mark_unmarked_sinks: the periodic tick is not
+        # an output change, so it must not move any volume.
+        mark_unmarked_sinks
+        # Keep the store equal to what the sinks actually hold. The change event
+        # above is the normal writer; this is the safety net for a change that
+        # arrived while the subscription was reconnecting. Without it a stale
+        # record is what the next restore applies.
+        remember_all_sinks
         for k in sink source; do
             cur="$(pactl "get-default-$k" 2>/dev/null)"
             [[ -z "$cur" ]] && continue
@@ -560,14 +722,36 @@ trap 'kill "$HEAL_TIMER_PID" 2>/dev/null; kill "${DEFAULT_WATCH_PID:-}" 2>/dev/n
 # to fire an event. Two seconds bounds how long a manually chosen output can
 # play at the wrong level, and only the ACT of switching costs anything -- the
 # same answer every tick is a string comparison.
+#
+# The same tick carries the microphone pair (see "ONE MICROPHONE PER OUTPUT"):
+# an output change restores that output's microphone, and an INPUT change that
+# was not ours is the user naming a microphone for the current output, which is
+# then remembered. Both are two string comparisons on an answer that is already
+# being read.
 (
     watched_default="$(pactl get-default-sink 2>/dev/null)"
+    watched_mic="$(pactl get-default-source 2>/dev/null)"
     while :; do
         sleep 2
         cur="$(pactl get-default-sink 2>/dev/null)"
-        [[ -z "$cur" || "$cur" == "$watched_default" ]] && continue
-        watched_default="$cur"
-        restore_sink "$cur"
+        if [[ -n "$cur" && "$cur" != "$watched_default" ]]; then
+            watched_default="$cur"
+            restore_sink "$cur"
+            apply_mic_for_sink "$cur"
+            # Whatever the microphone is now is the answer this switch produced;
+            # the next tick must not read it as the user's choice.
+            watched_mic="$(pactl get-default-source 2>/dev/null)"
+            MIC_APPLIED="$watched_mic"
+            continue
+        fi
+        mic="$(pactl get-default-source 2>/dev/null)"
+        [[ -z "$mic" || "$mic" == "$watched_mic" ]] && continue
+        watched_mic="$mic"
+        if [[ "$mic" == "$MIC_APPLIED" ]]; then
+            MIC_APPLIED=""
+            continue
+        fi
+        remember_mic "${cur:-$(pactl get-default-sink 2>/dev/null)}" "$mic"
     done
 ) &
 DEFAULT_WATCH_PID=$!
@@ -576,8 +760,18 @@ DEFAULT_WATCH_PID=$!
 # restarted (an update, `systemctl --user restart pipewire-pulse`, a crash)
 # without this unit being restarted, and a watcher whose stream ended would sit
 # there silently doing nothing forever.
+# PROCESS SUBSTITUTION, NOT A PIPE. A `pactl subscribe | while ...` pipeline
+# runs the loop in a SUBSHELL, and that subshell gets its own copy of
+# VOL_READY -- one taken when the pipeline started. Every sink adopted after
+# that (and every one adopted inside a previous subscription subshell, which
+# is lost when the subscription reconnects) is UNMARKED in there, so the
+# volume-change branch below returned at the VOL_READY test and the user's new
+# level was never written. The store then kept an old level, and the periodic
+# heal re-applied it over the user's setting: that is the volume that "changes
+# by itself". `< <(...)` keeps this loop in the main shell, where VOL_READY is
+# the same map the rest of the file fills in.
 while :; do
-    pactl subscribe 2>/dev/null | while IFS= read -r event; do
+    while IFS= read -r event; do
         # Only `new`. A `change` event fires for every volume step, profile
         # change and port switch; acting on those would drag the default back
         # to the headset the moment you deliberately chose the speakers.
@@ -629,7 +823,7 @@ while :; do
                 log "new source appeared; no Bluetooth/USB input to switch to"
             fi
         fi
-    done
+    done < <(pactl subscribe 2>/dev/null)
 
     log "pulse subscription ended; reconnecting in 2s"
     sleep 2

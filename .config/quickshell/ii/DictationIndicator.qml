@@ -188,6 +188,9 @@ Scope {
             // from a recording that stopped.
             property real wave: 0
             NumberAnimation on wave {
+                // Only while dictation is showing: an unguarded Infinite loop
+                // ticks every vsync for the whole session.
+                running: Dictation.showing
                 from: 0
                 to: 1
                 duration: 1100

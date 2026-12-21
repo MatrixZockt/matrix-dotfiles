@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Widgets
 import Quickshell.Wayland
 import qs.services
@@ -202,7 +203,12 @@ Item {
                             required property var modelData
                             padding: 0
                             middleClickAction: () => {
-                                windowButton.modelData?.close();
+                                const t = windowButton.modelData;
+                                const addr = t?.HyprlandToplevel?.address;
+                                if (addr)
+                                    Hyprland.dispatch(`(closeWindowDeliberately and closeWindowDeliberately("0x${addr}") or hl.dsp.window.close({ window = "address:0x${addr}" }))`);
+                                else
+                                    t?.close();
                             }
                             onClicked: {
                                 windowButton.modelData?.activate();
@@ -235,7 +241,12 @@ Item {
                                             color: Appearance.m3colors.m3onSurface
                                         }
                                         onClicked: {
-                                            windowButton.modelData?.close();
+                                            const t = windowButton.modelData;
+                                            const addr = t?.HyprlandToplevel?.address;
+                                            if (addr)
+                                                Hyprland.dispatch(`(closeWindowDeliberately and closeWindowDeliberately("0x${addr}") or hl.dsp.window.close({ window = "address:0x${addr}" }))`);
+                                            else
+                                                t?.close();
                                         }
                                     }
                                 }

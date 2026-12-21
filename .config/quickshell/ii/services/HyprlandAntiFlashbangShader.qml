@@ -72,7 +72,7 @@ Singleton {
 
     // The level that was asked for. Everything the UI shows comes from this, so a
     // click is reflected in the icon at the same instant it is made.
-    property string intent: "strong"
+    property string intent: "off"
 
     // What the COMPOSITOR holds, as last read back. Only used to notice drift --
     // a config reload resetting the option, or a restart dropping it.
@@ -249,9 +249,24 @@ Singleton {
     readonly property var levels: ({ "off": "", "weak": weakShaderPath, "strong": shaderPath })
 
     Component.onCompleted: {
-        root.intent = Persistent.states?.antiFlashbang ?? "strong";
+        if (Persistent.ready)
+            root.intent = Persistent.states?.antiFlashbang ?? "strong";
         root.refreshVideoHold();
         root.refresh();
+    }
+
+    // Persistent.states loads from disk asynchronously, so on a fresh shell
+    // start it may not be ready yet when Component.onCompleted runs. Follow it
+    // when it finishes loading instead of silently falling back to "strong"
+    // and turning the full-screen shader back on after a restart.
+    Connections {
+        target: Persistent
+        function onReadyChanged() {
+            if (!Persistent.ready) return;
+            root.intent = Persistent.states?.antiFlashbang ?? "strong";
+            root.refreshVideoHold();
+            root.apply();
+        }
     }
 
     function pathFor(level) {

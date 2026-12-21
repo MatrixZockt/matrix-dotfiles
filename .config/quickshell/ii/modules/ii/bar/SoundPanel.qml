@@ -81,6 +81,96 @@ BarAnchoredPanel {
     readonly property string micMonitorScript: Quickshell.shellPath("scripts/audio/mic-monitor.sh")
     property string micMonitorAction: "status"
 
+    // ── The headset's own hardware level, separate from Volume ───────────
+    //
+    // PipeWire's software sink volume (the Volume slider) and the headset's
+    // ALSA 'Headset Playback Volume' (the hardware dB this row shows) are two
+    // different controls. `api.alsa.soft-mixer = true` makes PipeWire stop
+    // writing the ALSA control from the volume slider, so moving Volume no
+    // longer drags the headphone dB with it. The hardware level is read and
+    // written by scripts/audio/hardware-volume.py through amixer, and the
+    // chosen dB is remembered for hs80-dedupe so a reconnect cannot lower it.
+    readonly property string hardwareVolumeScript: Quickshell.shellPath("scripts/audio/hardware-volume.py")
+    property bool hardwareAvailable: false
+    property real hardwareDb: 0
+    property real hardwareDbMin: -64
+    property real hardwareDbMax: 0
+    property real hardwareFraction: 1
+
+    function applyHardwareVolume(raw) {
+        let data = null;
+        try { data = JSON.parse(String(raw ?? "").trim()); } catch (error) { data = null; }
+        if (!data || data.ok !== true) {
+            root.hardwareAvailable = false;
+            return;
+        }
+        root.hardwareDbMin = Number(data.dbmin);
+        root.hardwareDbMax = Number(data.dbmax);
+        root.hardwareDb = Number(data.db);
+        const span = root.hardwareDbMax - root.hardwareDbMin;
+        root.hardwareFraction = span > 0
+            ? Math.max(0, Math.min(1, (root.hardwareDb - root.hardwareDbMin) / span))
+            : 1;
+        root.hardwareAvailable = true;
+    }
+
+    function refreshHardwareVolume() {
+        if (!root.open)
+            return;
+        hardwareReadProcess.running = false;
+        hardwareReadProcess.running = true;
+    }
+
+    function setHardwareDb(fraction) {
+        const clamped = Math.max(0, Math.min(1, fraction));
+        const db = root.hardwareDbMin + clamped * (root.hardwareDbMax - root.hardwareDbMin);
+        root.hardwareFraction = clamped;
+        root.hardwareDb = db;
+        hardwareWriteProcess.command = ["python3", root.hardwareVolumeScript, "set", db.toFixed(2)];
+        hardwareWriteProcess.running = false;
+        hardwareWriteProcess.running = true;
+    }
+
+    onSinkChanged: {
+        if (root.open)
+            hardwareRefreshTimer.restart();
+    }
+
+    Timer {
+        id: hardwareRefreshTimer
+        interval: 180
+        repeat: false
+        onTriggered: root.refreshHardwareVolume()
+    }
+
+    Timer {
+        interval: 2000
+        repeat: true
+        running: root.open
+        onTriggered: {
+            // Keep the dB row in step with the headset wheel, but never while
+            // a slider drag or a write is in flight.
+            if (!hardwareSlider.pressed && !hardwareWriteProcess.running)
+                root.refreshHardwareVolume();
+        }
+    }
+
+    Process {
+        id: hardwareReadProcess
+        command: ["python3", root.hardwareVolumeScript, "get"]
+        stdout: StdioCollector {
+            onStreamFinished: root.applyHardwareVolume(this.text)
+        }
+    }
+
+    Process {
+        id: hardwareWriteProcess
+        command: ["true"]
+        stdout: StdioCollector {
+            onStreamFinished: root.applyHardwareVolume(this.text)
+        }
+    }
+
     Process {
         id: micLevelProcess
         // Only while the panel is on screen: recording the microphone for a
@@ -125,8 +215,10 @@ BarAnchoredPanel {
         if (root.open) {
             root.micMonitorAction = "status";
             micMonitorProcess.running = true;
+            hardwareRefreshTimer.restart();
             return;
         }
+        root.hardwareAvailable = false;
         root.micLevel = 0;
         root.micPeak = 0;
         if (root.monitoring) {
@@ -162,6 +254,16 @@ BarAnchoredPanel {
         Quickshell.execDetached(["bash", "-c", `${Config.options.apps.volumeMixer}`]);
     }
 
+    function openSoundSettings() {
+        root.close();
+        Quickshell.execDetached([
+            "bash",
+            Quickshell.shellPath("scripts/launch/settings.sh"),
+            "sound",
+            ""
+        ]);
+    }
+
     ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
@@ -181,6 +283,23 @@ BarAnchoredPanel {
                 text: Translation.tr("Sound")
                 font.pixelSize: Appearance.font.pixelSize.title
                 color: Appearance.colors.colOnLayer0
+            }
+            RippleButton {
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                buttonRadius: Appearance.rounding.small
+                colBackground: "transparent"
+                colBackgroundHover: Appearance.colors.colLayer1Hover
+                onClicked: root.openSoundSettings()
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "settings"
+                    iconSize: Appearance.font.pixelSize.normal
+                    color: Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Open sound settings")
+                }
             }
             RippleButton {
                 Layout.preferredWidth: 30
@@ -284,6 +403,47 @@ BarAnchoredPanel {
                             : `${Math.round(Audio.currentVolume() * 100)}%`
                         font.pixelSize: Appearance.font.pixelSize.small
                         color: root.muted ? Appearance.colors.colOutline : Appearance.colors.colPrimary
+                    }
+                }
+
+                // The headset's own hardware level, in dB. Kept apart from
+                // Volume above so each can be set without moving the other:
+                // Volume is PipeWire's software scale, this is the ALSA
+                // 'Headset Playback Volume' control. Hidden on outputs that
+                // have no such control (speakers, HDMI, Bluetooth).
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    visible: root.hardwareAvailable
+
+                    Item {
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        MaterialSymbol {
+                            anchors.centerIn: parent
+                            text: "headphones"
+                            iconSize: Appearance.font.pixelSize.normal
+                            color: Appearance.colors.colOnLayer0
+                        }
+                        StyledToolTip {
+                            text: Translation.tr("Headphones hardware level (dB)")
+                        }
+                    }
+                    StyledSlider {
+                        id: hardwareSlider
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        value: root.hardwareFraction
+                        onMoved: root.setHardwareDb(value)
+                        configuration: StyledSlider.Configuration.S
+                    }
+                    StyledText {
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredWidth: 58
+                        horizontalAlignment: Text.AlignRight
+                        text: `${root.hardwareDb.toFixed(1)} dB`
+                        font.pixelSize: Appearance.font.pixelSize.small
+                        color: Appearance.colors.colPrimary
                     }
                 }
 

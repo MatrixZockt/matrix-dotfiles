@@ -16,17 +16,26 @@
 # connector's backlight on other Optimus laptops).
 #
 # Usage:
+#   brightness-device.sh device    print the resolved backlight device name
 #   brightness-device.sh read      print "a b c CUR MAX" (Quickshell's parser)
 #   brightness-device.sh set N     absolute brightness, N percent
 #   brightness-device.sh step +N   relative change (+5 / -5), for keybinds
 set -u
 
-panel_conn="${BRIGHTNESS_PANEL:-eDP-1}"
+panel_conn="${BRIGHTNESS_PANEL:-}"
 
 resolve_device() {
-    # 1) A connected connector matching the panel name.
-    local conn card d p
-    for conn in /sys/class/drm/*-"$panel_conn"; do
+    # 1) A connected connector for the panel. In Optimus mode the panel is
+    #    Intel eDP-1 (intel_backlight); after BIOS Dedicated GPU only it is
+    #    NVIDIA eDP-2 (nvidia_0). Do not pin a connector name unless the
+    #    caller explicitly set BRIGHTNESS_PANEL.
+    local conn card d p conns
+    if [ -n "$panel_conn" ]; then
+        conns=( /sys/class/drm/*-"$panel_conn" )
+    else
+        conns=( /sys/class/drm/*-eDP-* )
+    fi
+    for conn in "${conns[@]}"; do
         [ -d "$conn" ] || continue
         [ "$(cat "$conn/status" 2>/dev/null)" = "connected" ] || continue
         d=$(readlink -f "$conn" 2>/dev/null) || continue
@@ -54,18 +63,38 @@ dev=$(resolve_device)
 [ -n "$dev" ] || { echo "no backlight device" >&2; exit 1; }
 
 mode="${1:-read}"
+# ── Who asked ───────────────────────────────────────────────────────────
+# Every write to this panel goes through here, so this is the one place that
+# can name the caller. Written only for set/step (a read changes nothing) and
+# kept small: /tmp/ii-brightness-calls.log is a trace, not a history.
+log_call() {
+    {
+        printf '%s pid=%s ppid=%s parent=%s\n' "$(date +%H:%M:%S)" "$$" "$PPID" \
+            "$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null)"
+    } >> /tmp/ii-brightness-calls.log 2>/dev/null || true
+    # This write was asked for by the user (a key, the slider, the settings
+    # page). /tmp/ii-brightness-asked is what tells the guard in
+    # custom/scripts/brightness-guard that a change is legitimate: a change
+    # with no stamp is undone by that program.
+    : > /tmp/ii-brightness-asked 2>/dev/null || true
+}
 case "$mode" in
+    device)
+        echo "$dev"
+        ;;
     read)
         cur=$(brightnessctl -d "$dev" g) || exit 1
         max=$(brightnessctl -d "$dev" m) || exit 1
         echo "a b c $cur $max"
         ;;
     set)
+        log_call
         n="${2:-100}"
         case "$n" in ''|*[!0-9]*) echo "set: N must be 0-100" >&2; exit 2 ;; esac
         exec brightnessctl -d "$dev" s "${n}%" --quiet
         ;;
     step)
+        log_call
         amt="${2:-+5}"
         case "$amt" in [+-][0-9]*) ;; *) echo "step: use +N or -N" >&2; exit 2 ;; esac
         # brightnessctl's delta syntax is direction-encoded: up is "+N%",

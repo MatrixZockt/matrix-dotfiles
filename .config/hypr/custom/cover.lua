@@ -424,6 +424,12 @@ function M.exit(w)
     local addr = w and w.address or nil
     local mem = addr and M.remember and M.remember[addr] or nil
     if w and addr then
+        -- An explicit exit is the user's decision. Mark it so the arrival
+        -- repair hooks in custom/general.lua do not put this window back
+        -- fullscreen a frame or two later.
+        if deliberateDemote then
+            deliberateDemote[addr] = os.time()
+        end
         -- Leave the expanded state first. TWO shapes of it, and they need
         -- different doors off the screen:
         --

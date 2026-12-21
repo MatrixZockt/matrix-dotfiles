@@ -27,6 +27,16 @@ MaterialShape { // App icon
     property real smallAppIconSize: implicitSize * smallAppIconScale
 
     implicitSize: 38 * scale
+
+    function resolvedIconSource() {
+        let icon = String(root.appIcon ?? "");
+        // Old saved Claude entries carry its asar file URL, which does not
+        // resolve; point them at the installed desktop icon instead.
+        if (icon.toLowerCase().includes("claude")
+            && (icon.startsWith("file:") || icon.includes(".asar")))
+            icon = "claude-desktop";
+        return Quickshell.iconPath(icon, Quickshell.shellPath("assets/icons/fluent/app-generic.svg"));
+    }
     property list<var> urgentShapes: [
         MaterialShape.Shape.VerySunny,
         MaterialShape.Shape.SoftBurst,
@@ -74,7 +84,7 @@ MaterialShape { // App icon
             id: appIconImage
             implicitSize: root.appIconSize
             asynchronous: true
-            source: Quickshell.iconPath(root.appIcon, Quickshell.shellPath("assets/icons/fluent/app-generic.svg"))
+            source: root.resolvedIconSource()
         }
     }
     Loader {
@@ -111,7 +121,7 @@ MaterialShape { // App icon
                 sourceComponent: IconImage {
                     implicitSize: root.smallAppIconSize
                     asynchronous: true
-                    source: Quickshell.iconPath(root.appIcon, Quickshell.shellPath("assets/icons/fluent/app-generic.svg"))
+                    source: root.resolvedIconSource()
                 }
             }
         }

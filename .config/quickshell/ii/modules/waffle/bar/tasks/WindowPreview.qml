@@ -9,6 +9,7 @@ import qs.modules.waffle.looks
 import qs.modules.waffle.bar
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Hyprland
 
 Button {
     id: root
@@ -98,7 +99,11 @@ Button {
         implicitWidth: 30
         radius: Looks.radius.large - root.padding
         onClicked: {
-            root.toplevel.close();
+            const addr = root.toplevel?.HyprlandToplevel?.address;
+            if (addr)
+                Hyprland.dispatch(`(closeWindowDeliberately and closeWindowDeliberately("0x${addr}") or hl.dsp.window.close({ window = "address:0x${addr}" }))`);
+            else
+                root.toplevel.close();
         }
     }
 }

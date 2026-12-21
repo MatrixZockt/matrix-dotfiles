@@ -48,6 +48,35 @@ if pgrep -f '[q]s -c ii' >/dev/null; then
     sleep 0.5
 fi
 
+# Kill the shell's own clipboard watcher, which shell_tree_stop cannot reach.
+#
+# The watcher is `wl-paste --watch bash -c "cat >/dev/null; echo changed"`,
+# started by Cliphist.qml. It is a child of `qs`, so tree stop should take it --
+# but it can be reparented to init in the gap before pkill runs, and then it
+# survives forever: one per restart, all of them waking on every clipboard
+# change (measured 2026-12-13: 32 of them at once, after the Ctrl+V freeze).
+#
+# Match on the MISSING --type argument. The plain-text and image watchers are
+# started by hyprland (execs.lua) and DO carry `--type`; they must survive a
+# shell restart, because only hyprland restarts them -- a logout does. Filtering
+# this way kills the shell's watcher and nothing else.
+#
+# Two checks, both read from /proc, not one fuzzy match: argv[0] must BE
+# wl-paste (so a shell whose command line mentions the pattern is never hit),
+# and the whole argv must carry no --type.
+for _pid in $(pgrep -f wl-paste 2>/dev/null); do
+    _argv=$(tr '\0' '\n' < "/proc/$_pid/cmdline" 2>/dev/null)
+    [ -n "$_argv" ] || continue
+    case "$(printf '%s\n' "$_argv" | head -1)" in
+        */wl-paste|wl-paste) ;;                           # only the real binary
+        *) continue ;;
+    esac
+    case "$_argv" in *--watch*) ;; *) continue ;; esac    # a watcher only
+    case "$_argv" in *--type*) continue ;; esac           # hyprland's, keep
+    kill "$_pid" 2>/dev/null
+    echo "stopped the shell's stray clipboard watcher (pid $_pid)"
+done
+
 # Through shell.sh, NOT `qs -c ii` directly.
 #
 # This line used to be `setsid qs -c ii`, which made this file a THIRD launcher

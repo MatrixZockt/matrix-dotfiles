@@ -110,8 +110,14 @@ local function monitorRule(output, mode)
     -- writers of this rule cannot disagree. Change one, change the other.
     hl.monitor({
         output = output,
+-- Position is PINNED, not "auto": since 2026-12-14 the layout also holds
+    -- two thin headless strips at the sides (custom/pointer-edges.lua, the
+    -- extra pointer travel at the left and right edges). With "auto" the panel
+    -- is placed in the first free spot, which is to the RIGHT of the strips:
+    -- the layout became strip / strip / panel and every reload walked the panel
+    -- further right. 0x0 is also what power-autoswitch already writes.
         mode = mode or "preferred",
-        position = "auto",
+        position = "0x0",
         scale = scaleValue,
         -- 10 bpc, the panel's native depth. See the block above for what it
         -- buys (dark gradients) and what it does not (the panel's own grain).
@@ -376,8 +382,26 @@ hl.config({
             -- ModelTouchpadPhantomClicks, which drops button events that
             -- arrive with no finger down. These two stay ON because tapping
             -- is how this desktop is used.
+            -- 2026-12-21: tap_and_drag is OFF because of the right-click bug.
+            -- libinput 1.32 keeps a 2-finger tap's button held for a 200 ms
+            -- drag window. A finger that touches the pad inside that window
+            -- (the next tap, or a finger resting back down) is read as a
+            -- two-finger tap-and-drag / double-tap: the right release is
+            -- followed by a LEFT press+release, so a right click fires a
+            -- left click right after it. Reproduced on a virtual touchpad:
+            -- right tap + 120 ms + one-finger tap = BTN_RIGHT press/release
+            -- then BTN_LEFT press/release. Turning tap_and_drag off removes
+            -- the 2-finger hold window entirely (the 2-finger tap becomes
+            -- an immediate press+release) and the extra left click stops.
+            -- The cost: single-finger double-tap-and-hold drag is also off.
+            -- The real fix is libinput >= 1.33's
+            -- libinput_device_config_tap_set_multi_finger_drag_enabled()
+            -- (SINGLE_FINGER_ONLY), which keeps 1-finger drag and fixes
+            -- 2-finger taps; Hyprland 0.57.2 does not expose it yet, and
+            -- installed libinput is 1.32.0, so this is the working setting
+            -- on this stack.
             tap_to_click = true,
-            tap_and_drag = true,
+            tap_and_drag = false,
             drag_lock = false,
             -- WHICH BUTTON an N-finger tap presses. This key was missing, and
             -- `hyprctl getoption input:touchpad:tap_button_map` answered
@@ -493,6 +517,9 @@ local performance = require("custom.performance")
 -- shell to give up the bar's exclusive zone, so the maximized window stopped
 -- at the bar's reserved strip instead of reaching the top edge.
 local cover = require("custom.cover")
+-- Extra pointer travel at the left and right edges, "as if there is a second
+-- screen next to it" (custom/pointer-edges.lua: two thin invisible strips).
+require("custom.pointer-edges")
 
 -- ── Where a SUPER swipe may take a window ───────────────────────────────
 -- CREATE the desktop if there is none that way (requested 2026-09-26: no
@@ -509,21 +536,89 @@ local cover = require("custom.cover")
 -- honestly: put the window on an id BELOW the minimum and compaction
 -- renumbers the set into [1..n] with the new desktop in the leftmost slot.
 -- One step, one desktop, in exactly the direction swiped -- and no message.
+-- ── The hidden pointer-edge strips are not desktops ────────────────────
+-- custom/pointer-edges.lua creates two thin HEADLESS monitors to let the
+-- pointer travel past the left/right edge. A window that ends up on one of
+-- their workspaces is still mapped and running, but is rendered off-screen at
+-- a negative width and is effectively "closed" to the user. Two places used
+-- to let that happen:
+--   * `window.move({direction})` falls through to the monitor in that
+--     direction when no window sits that way on the current workspace. The
+--     strips sit immediately left/right of the panel, so a horizontal
+--     three-finger press at the wall sent the focused window to HEADLESS-R/L.
+--   * desktop creation picked 5/6 as the next workspace id, which were the
+--     strips' own workspaces.
+-- These helpers identify the hidden workspaces and the visible desktop to
+-- move anything that lands there back to safety.
+local function isHeadlessMon(name)
+    return type(name) == "string" and name:match("^HEADLESS%-") ~= nil
+end
+
+local function monitorName(m)
+    local ok, n = pcall(function() return m.name end)
+    if ok and type(n) == "string" then return n end
+    return nil
+end
+
+local function headlessWorkspaceIds()
+    local ids = {}
+    local okm, mons = pcall(hl.get_monitors)
+    if not okm or type(mons) ~= "table" then return ids end
+    for _, m in ipairs(mons) do
+        if isHeadlessMon(monitorName(m)) then
+            local okw, ws = pcall(function() return m.active_workspace end)
+            local id = okw and ws and ws.id
+            if id and id > 0 then ids[id] = true end
+        end
+    end
+    return ids
+end
+
+local function visibleWorkspaceId()
+    local okm, mons = pcall(hl.get_monitors)
+    if okm and type(mons) == "table" then
+        for _, m in ipairs(mons) do
+            if not isHeadlessMon(monitorName(m)) then
+                local okw, ws = pcall(function() return m.active_workspace end)
+                local id = okw and ws and ws.id
+                if id and id > 0 then return id end
+            end
+        end
+    end
+    local ok, aw = pcall(hl.get_active_workspace)
+    if ok and aw and aw.id and aw.id > 0 and aw.id <= 100 then return aw.id end
+    return nil
+end
+
 local function workspacesInUse()
     local ids, seen = {}, {}
+    local hidden = headlessWorkspaceIds()
     for _, w in ipairs(hl.get_windows() or {}) do
         local id = w.workspace and w.workspace.id
-        if id and id >= 1 and id <= 100 and not seen[id] then
+        if id and id >= 1 and id <= 100 and not hidden[id] and not seen[id] then
             seen[id] = true
             ids[#ids + 1] = id
         end
     end
     local active = hl.get_active_workspace()
-    if active and active.id and active.id >= 1 and active.id <= 100 and not seen[active.id] then
+    if active and active.id and active.id >= 1 and active.id <= 100
+        and not hidden[active.id] and not seen[active.id] then
         ids[#ids + 1] = active.id
     end
     table.sort(ids)
     return ids
+end
+
+-- Next id at or after `startId` that is neither in use nor owned by a
+-- headless strip. Keeps desktop creation inside 1..100 and off the strips.
+local function nextFreeWorkspaceId(ids, startId)
+    local hidden = headlessWorkspaceIds()
+    local used = {}
+    for _, id in ipairs(ids) do used[id] = true end
+    local id = startId
+    while id <= 100 and (used[id] or hidden[id]) do id = id + 1 end
+    if id > 100 then return nil end
+    return id
 end
 
 -- The neighbouring desktop in `step` direction, or nil when there is none.
@@ -559,16 +654,24 @@ local function moveWindowToNeighbour(step)
         -- windows and the active-workspace pointer, so nothing jumps; the
         -- set stays contiguous and the bar grows one slot on the left.
         local ids = workspacesInUse()
+        local hidden = headlessWorkspaceIds()
         if step > 0 then
             local maxId = ids[#ids] or fromId
-            if maxId < 100 then target = maxId + 1 end
+            if maxId < 100 then target = nextFreeWorkspaceId(ids, maxId + 1) end
         else
             local minId = ids[1] or fromId
             if minId > 1 then
-                target = minId - 1
+                local cand = minId - 1
+                while cand >= 1 and hidden[cand] do cand = cand - 1 end
+                if cand >= 1 then target = cand end
             else
                 local maxId = ids[#ids] or fromId
                 if maxId >= 100 then return end
+                -- A headless strip workspace sitting inside 1..100 would
+                -- collide with the shifted ids; wait for it to move out.
+                for _, id in ipairs(ids) do
+                    if hidden[id + 1] then return end
+                end
                 for i = #ids, 1, -1 do
                     hl.dispatch(hl.dsp.workspace.change_id({ workspace = ids[i], id = ids[i] + 1 }))
                 end
@@ -1178,6 +1281,7 @@ local function neighbourInDirection(me, wins, direction)
     local mcx = me.at.x + me.size.x / 2
     local mcy = me.at.y + me.size.y / 2
     local best, bestD = nil, nil
+    local cands = {}
     for _, o in ipairs(wins) do
         if o.address ~= me.address then
             local ocx = o.at.x + o.size.x / 2
@@ -1198,8 +1302,41 @@ local function neighbourInDirection(me, wins, direction)
             end
             -- It has to share the row/column we are looking along, or it is
             -- not "over there", it is just some other window.
-            if along and cross >= need and (bestD == nil or along < bestD) then
-                best, bestD = o, along
+            if along and cross >= need then
+                cands[#cands + 1] = { w = o, d = along }
+                if bestD == nil or along < bestD then
+                    best, bestD = o, along
+                end
+            end
+        end
+    end
+    -- When two windows sit equally near in the swipe direction (e.g. a
+    -- full-width window below/above a split row), the cursor's cross-axis
+    -- position picks which one is the target.
+    if #cands > 1 and bestD then
+        local cx, cy = cursorXY()
+        local cursorCross = nil
+        if cx and cy then
+            if direction == "left" or direction == "right" then
+                cursorCross = cy
+            else
+                cursorCross = cx
+            end
+        end
+        if cursorCross then
+            for _, c in ipairs(cands) do
+                if c.d <= bestD + GAP_TOL then
+                    local o = c.w
+                    local lo, hi
+                    if direction == "left" or direction == "right" then
+                        lo, hi = o.at.y, o.at.y + o.size.y
+                    else
+                        lo, hi = o.at.x, o.at.x + o.size.x
+                    end
+                    if cursorCross >= lo and cursorCross <= hi then
+                        return o
+                    end
+                end
             end
         end
     end
@@ -1242,8 +1379,8 @@ local RETRACT_MIN = 120
 -- and a swipe that lands on one grows it back out. Set below the width a
 -- sensible column reaches (the 294px column in a four-window layout is fine),
 -- well above the slivers (120-200px) a bad move leaves behind.
-local MIN_SIDE_W = 260
-local MIN_SIDE_H = 180
+local MIN_SIDE_W = 320
+local MIN_SIDE_H = 200
 
 -- How much a dead-end swipe is allowed to hand over, in logical px, along
 -- `axis`. Three limits, all of them learned the hard way:
@@ -1431,28 +1568,147 @@ end
 local refocus
 
 local function reseat(addr)
-    local w = hl.get_window("address:" .. addr)
-    if not w then return end
-    hl.dispatch(hl.dsp.focus({ window = w }))
-    hl.dispatch(hl.dsp.window.float({ action = "set" }))
-    local function unfloat()
-        local cur = hl.get_window("address:" .. addr)
-        if not cur then return end
-        local aw = hl.get_active_window()
-        if not aw or aw.address ~= addr then hl.dispatch(hl.dsp.focus({ window = cur })) end
-        hl.dispatch(hl.dsp.window.float({ action = "unset" }))
-        hl.timer(function() refocus(addr) end, { timeout = 60, type = "oneshot" })
+    -- Dispatch is queued, so a focus followed straight away by a float lands
+    -- on whatever was focused BEFORE (measured: the sliver stayed 81px and a
+    -- neighbour was floated instead). Wait for each step to take effect:
+    -- focus, confirm the target is active, float, then unfloat once active
+    -- again. After unfloating the tiler can hand back the same sliver size,
+    -- so below-floor size is then grown with an absolute resize.
+    local floatIt, unfloatIt
+    local function get()
+        return hl.get_window("address:" .. addr)
     end
-    hl.timer(unfloat, { timeout = 70, type = "oneshot" })
+    local function focusIt(nextFn, tries)
+        local w = get()
+        if not w then return end
+        local aw = hl.get_active_window()
+        if aw and aw.address == addr then
+            nextFn()
+            return
+        end
+        hl.dispatch(hl.dsp.focus({ window = w }))
+        if (tries or 0) < 12 then
+            hl.timer(function() focusIt(nextFn, (tries or 0) + 1) end,
+                { timeout = 45, type = "oneshot" })
+        end
+    end
+    unfloatIt = function()
+        local cur = get()
+        if not cur then return end
+        focusIt(function()
+            cur = get()
+            if not cur then return end
+            if cur.floating then
+                hl.dispatch(hl.dsp.window.float({ action = "unset" }))
+            end
+            hl.timer(function()
+                local after = get()
+                if after and not after.floating
+                    and (after.size.x < MIN_SIDE_W or after.size.y < MIN_SIDE_H) then
+                    resizeTo(addr, math.max(MIN_SIDE_W, after.size.x),
+                        math.max(MIN_SIDE_H, after.size.y))
+                end
+                hl.timer(function() refocus(addr) end,
+                    { timeout = 60, type = "oneshot" })
+            end, { timeout = 100, type = "oneshot" })
+        end, 0)
+    end
+    floatIt = function()
+        local w = get()
+        if not w then return end
+        focusIt(function()
+            w = get()
+            if not w then return end
+            if not w.floating then
+                hl.dispatch(hl.dsp.window.float({ action = "set" }))
+            end
+            hl.timer(unfloatIt, { timeout = 70, type = "oneshot" })
+        end, 0)
+    end
+    floatIt()
     -- Belt and braces: never leave the window floating if a dispatch is lost.
     hl.timer(function()
-        local cur = hl.get_window("address:" .. addr)
+        local cur = get()
         if cur and cur.floating then
             trace("  reseat: unfloating late")
-            unfloat()
+            unfloatIt()
         end
-    end, { timeout = 500, type = "oneshot" })
+    end, { timeout = 600, type = "oneshot" })
 end
+
+-- Hard minimum for desktop-attached (tiled) windows, enforced live.
+--
+-- Hyprland's `min_size` window rule does not hold a TILED window on this
+-- build (measured 2026-12-20: two fresh tiled windows, a relative shrink
+-- left one at 81px wide even with min_size set to 320x200). So a small
+-- guard watches the active workspace and reseats any tiled window that has
+-- fallen below the floor. A short 0.3s grace keeps a window that is still
+-- settling right after it opens from being touched. A crowded layout where
+-- every window is under the floor is left alone (there is no room to give);
+-- a lone window is always repaired, because it should fill its workspace.
+local minGuardBusy = false
+local minGuardSeen = {}
+hl.timer(function()
+    if minGuardBusy then return end
+    local ok, err = pcall(function()
+        local act = hl.get_active_workspace()
+        if not act or not act.id or act.id < 1 then return end
+        local wins = hl.get_windows() or {}
+        local tiled = {}
+        for _, w in ipairs(wins) do
+            local ws = w and w.workspace
+            if w and w.address and ws and ws.id == act.id
+                and not w.floating and (tonumber(w.fullscreen) or 0) == 0 then
+                tiled[#tiled + 1] = w
+            end
+        end
+        local now = os.clock()
+        for _, w in ipairs(tiled) do
+            local sz = w.size or {}
+            local sw, sh = tonumber(sz.x) or 0, tonumber(sz.y) or 0
+            local small = sw > 0 and sh > 0 and (sw < MIN_SIDE_W or sh < MIN_SIDE_H)
+            if small then
+                local healthyOther = false
+                for _, o in ipairs(tiled) do
+                    if o.address ~= w.address then
+                        local osz = o.size or {}
+                        local ow, oh = tonumber(osz.x) or 0, tonumber(osz.y) or 0
+                        if ow >= MIN_SIDE_W and oh >= MIN_SIDE_H then
+                            healthyOther = true
+                            break
+                        end
+                    end
+                end
+                if #tiled == 1 or healthyOther then
+                    local since = minGuardSeen[w.address]
+                    if not since then
+                        minGuardSeen[w.address] = now
+                    elseif now - since >= 0.3 then
+                        minGuardSeen[w.address] = nil
+                        minGuardBusy = true
+                        tracef("min-guard: reseating %s %dx%d (floor %dx%d)",
+                            tostring(w.class), sw, sh, MIN_SIDE_W, MIN_SIDE_H)
+                        local prev = hl.get_active_window()
+                        local prevAddr = prev and prev.address or nil
+                        reseat(w.address)
+                        hl.timer(function()
+                            minGuardBusy = false
+                            local cur = hl.get_active_window()
+                            if prevAddr and (not cur or cur.address == w.address) then
+                                local p = hl.get_window("address:" .. prevAddr)
+                                if p then hl.dispatch(hl.dsp.focus({ window = p })) end
+                            end
+                        end, { timeout = 900, type = "oneshot" })
+                        return
+                    end
+                end
+            else
+                minGuardSeen[w.address] = nil
+            end
+        end
+    end)
+    if not ok then trace("min-guard FAILED: " .. tostring(err)) end
+end, { timeout = 250, type = "repeat" })
 
 -- Hand `give` px of room along `axis` from the focused window to `other`.
 --
@@ -1767,6 +2023,312 @@ end
 --
 -- 2. HALVE, for the vertical presses and for the single-column layouts. There
 --    the long axis IS traded, so halving works.
+-- ── Safe directional window move ───────────────────────────────────────
+-- Hyprland's movewindow-direction dispatcher falls through to the monitor in
+-- that direction when there is no window to exchange with on the current
+-- workspace. The pointer-edge strips are monitors on both sides of the panel,
+-- so that fall-through sent windows onto HEADLESS-R/L (workspace 6/5,
+-- width -6) where they looked gone. Refuse a move that would cross into a
+-- headless strip at the workspace edge, and verify after any accepted move
+-- that the window stayed on its workspace (rescuing it if it did not).
+local DIR_FULL = { l = "left", r = "right", u = "up", d = "down" }
+
+local function windowMonitor(me)
+    local wsid = me and me.workspace and me.workspace.id
+    if not wsid then return nil end
+    local okm, mons = pcall(hl.get_monitors)
+    if not okm or type(mons) ~= "table" then return nil end
+    for _, m in ipairs(mons) do
+        if not isHeadlessMon(monitorName(m)) then
+            local okw, ws = pcall(function() return m.active_workspace end)
+            if okw and ws and ws.id == wsid then return m end
+        end
+    end
+    return nil
+end
+
+local function headlessMonitorInDirection(me, direction)
+    local base = windowMonitor(me)
+    if not base then return false end
+    local bsc = tonumber(base.scale) or 1
+    if bsc <= 0 then bsc = 1 end
+    local bx = tonumber(base.x) or 0
+    local by = tonumber(base.y) or 0
+    local bx2 = bx + (tonumber(base.width) or 0) / bsc
+    local by2 = by + (tonumber(base.height) or 0) / bsc
+    local okm, mons = pcall(hl.get_monitors)
+    if not okm or type(mons) ~= "table" then return false end
+    for _, m in ipairs(mons) do
+        if isHeadlessMon(monitorName(m)) then
+            local sc = tonumber(m.scale) or 1
+            if sc <= 0 then sc = 1 end
+            local mx = tonumber(m.x) or 0
+            local my = tonumber(m.y) or 0
+            local mx2 = mx + (tonumber(m.width) or 0) / sc
+            local my2 = my + (tonumber(m.height) or 0) / sc
+            -- Only a monitor actually PAST that edge counts.  The headless
+            -- strips sit beside this display, and share its vertical span;
+            -- comparing centres alone made every DOWN/UP move look like it
+            -- would leave for a headless strip.
+            if direction == "left" and mx2 <= bx + 1 then return true end
+            if direction == "right" and mx >= bx2 - 1 then return true end
+            if direction == "up" and my2 <= by + 1 then return true end
+            if direction == "down" and my >= by2 - 1 then return true end
+        end
+    end
+    return false
+end
+
+local function atMonitorEdge(me, direction)
+    local m = windowMonitor(me)
+    if not m then return false end
+    local sc = tonumber(m.scale) or 1
+    if sc <= 0 then sc = 1 end
+    local mx = tonumber(m.x) or 0
+    local my = tonumber(m.y) or 0
+    local lw = (tonumber(m.width) or 0) / sc
+    local lh = (tonumber(m.height) or 0) / sc
+    local tol = 12 -- gaps_out (5) + border + rounding
+    -- The top edge sits below the bar's reserved strip (about 50px), so the
+    -- "up" edge check needs that room included.
+    local topTol = 70
+    if direction == "left" then return me.at.x <= mx + tol end
+    if direction == "right" then return me.at.x + me.size.x >= mx + lw - tol end
+    if direction == "up" then return me.at.y <= my + topTol end
+    if direction == "down" then return me.at.y + me.size.y >= my + lh - tol end
+    return false
+end
+
+local function safeMoveDirection(me, direction)
+    local addr = me and me.address
+    local wsid = me and me.workspace and me.workspace.id
+    if not addr or not wsid then return false end
+    direction = DIR_FULL[direction] or direction
+    if headlessMonitorInDirection(me, direction) and atMonitorEdge(me, direction) then
+        tracef("  move %s refused: would leave for a headless strip", direction)
+        return false
+    end
+    hl.dispatch(hl.dsp.focus({ window = me }))
+    hl.dispatch(hl.dsp.window.move({ direction = direction }))
+    hl.timer(function()
+        local cur = hl.get_window("address:" .. addr)
+        if not cur then return end
+        local wid = cur.workspace and cur.workspace.id
+        if wid and wid ~= wsid then
+            local hidden = headlessWorkspaceIds()
+            if hidden[wid] then
+                tracef("  rescued %s from hidden workspace %d -> %d",
+                    tostring(cur.class), wid, wsid)
+                hl.dispatch(hl.dsp.window.move({ workspace = wsid, follow = false, window = cur }))
+                hl.timer(function() refocus(addr) end, { timeout = 60, type = "oneshot" })
+            end
+        end
+    end, { timeout = 60, type = "oneshot" })
+    return true
+end
+
+-- Exposed for keybinds (custom/keybinds.lua) so SUPER+SHIFT+arrows use the
+-- same headless-strip guard.
+function MOVE_FOCUSED_DIRECTION(direction)
+    local me = hl.get_active_window()
+    if not me then return end
+    safeMoveDirection(me, direction)
+end
+
+-- Last-resort watchdog: anything at all that somehow lands on a HEADLESS
+-- monitor's workspace is moved back to the visible desktop within 200 ms.
+-- Covers keybinds, scripts and any future dispatch path, not only the swipes.
+local rescueSeen = {}
+local function rescueHeadlessWindows()
+    local hidden = headlessWorkspaceIds()
+    local real = visibleWorkspaceId()
+    if not real then return end
+    local okw, wins = pcall(hl.get_windows)
+    if not okw or type(wins) ~= "table" then return end
+    for _, w in ipairs(wins) do
+        local wid = w.workspace and w.workspace.id
+        if wid and hidden[wid] and w.mapped ~= false and w.address then
+            local now = os.time()
+            if not rescueSeen[w.address] or now - rescueSeen[w.address] > 2 then
+                rescueSeen[w.address] = now
+                tracef("rescue: moving %s from hidden workspace %d -> %d",
+                    tostring(w.class), wid, real)
+                hl.dispatch(hl.dsp.window.move({ workspace = real, follow = false, window = w }))
+            end
+        end
+    end
+end
+-- A slow safety-net sweep instead of a 5 Hz one: the normal paths already
+-- correct hidden-workspace moves directly, so polling every 1.5 s is plenty
+-- and keeps this off the per-frame path on the iGPU.
+hl.timer(function()
+    local ok, err = pcall(rescueHeadlessWindows)
+    if not ok then trace("rescue failed: " .. tostring(err)) end
+end, { timeout = 1500, type = "repeat" })
+
+-- THE BLOCK DROP. A window that spans the monitor width (one app across the
+-- bottom or top, with two windows beside each other on the other side) cannot
+-- be PRESSED: `window.move` has no window to trade with along the swipe, so it
+-- hands the block to the pointer-edge strip on that side, and the guard in
+-- safeMoveDirection rightly refuses that. The swipe still means something:
+-- it opens ONE HALF of the block's row, and the window above that open half
+-- is the one that drops into it.
+--
+-- REQUESTED (2026-12-19, with a screenshot): Discord across the bottom,
+-- Thunderbird and WhatsApp above it; swiping Discord left or right must drop
+-- the window above the space that opens down into it.
+--
+-- Which half opens is the half the swipe points AWAY from: a left swipe moves
+-- the block toward the left, so the right half is the open one. The swap then
+-- puts that half's upper neighbour in the block's row (it DROPS DOWN) and the
+-- swiped window in the slot it left behind. A plain swap, so the layout stays
+-- a layout: no window leaves its workspace and nothing is left floating.
+local function blockDropPartner(me, wins, direction)
+    if direction ~= "left" and direction ~= "right" then return nil end
+    local m = windowMonitor(me)
+    if not m then return nil end
+    local sc = tonumber(m.scale) or 1
+    if sc <= 0 then sc = 1 end
+    local monW = (tonumber(m.width) or 0) / sc
+    if monW <= 0 or me.size.x < monW * 0.85 then return nil end
+    local mcx = me.at.x + me.size.x / 2
+    local sideTol = me.size.x * 0.10
+    local best, bestGap = nil, nil
+    for _, o in ipairs(wins) do
+        if o.address ~= me.address then
+            local ocx = o.at.x + o.size.x / 2
+            -- The open half is the one opposite the swipe.
+            local onOpenSide
+            if direction == "left" then
+                onOpenSide = ocx > mcx + sideTol
+            else
+                onOpenSide = ocx < mcx - sideTol
+            end
+            if onOpenSide then
+                -- Directly against the block's row, above or below it.
+                local gapAbove = me.at.y - (o.at.y + o.size.y)
+                local gapBelow = o.at.y - (me.at.y + me.size.y)
+                local gap = math.max(gapAbove, gapBelow)
+                if gap >= -GAP_TOL and gap <= GAP_TOL then
+                    if best == nil or gap < bestGap then
+                        best, bestGap = o, gap
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- A full-width window on TOP of two side-by-side windows, OR a full-width
+-- window along the BOTTOM of two side-by-side windows: swiping it left or
+-- right opens the opposite half of the other row, and the window on that
+-- side rises (top block) or drops (bottom block) to fill the freed column.
+--
+-- REQUESTED (2026-12-20, with a screenshot): swiping the top block LEFT must
+-- let the bottom-right window go UP -- top shrinks to top-left, bottom-left
+-- stays, bottom-right becomes full-height right. Swiping RIGHT is the mirror.
+-- The bottom full-width block is the mirror image: swiping it LEFT shrinks it
+-- to bottom-left while top-right drops down full-height on the right; swiping
+-- RIGHT shrinks it to bottom-right while top-left drops down full-height left.
+--
+-- Measured on this build (3-window layouts):
+--   top V(top, H(left, right)):
+--     swipe LEFT  -> H(V(top, left), right)
+--     swipe RIGHT -> H(left, V(top, right))
+--   bottom V(H(left, right), bottom):
+--     swipe LEFT  -> H(V(left, bottom), right)
+--     swipe RIGHT -> H(left, V(right, bottom))
+-- The tree is rotated with Dwindle's own split messages, all in one frame.
+-- Returns false when the layout is not exactly that 3-window shape, so the
+-- caller falls through to the old blockDropPartner behaviour.
+local function blockRotateSwipe(me, wins, direction)
+    if direction ~= "left" and direction ~= "right" then return false end
+    if #wins ~= 3 then return false end
+    local m = windowMonitor(me)
+    if not m then return false end
+    local sc = tonumber(m.scale) or 1
+    if sc <= 0 then sc = 1 end
+    local monW = (tonumber(m.width) or 0) / sc
+    if monW <= 0 or me.size.x < monW * 0.85 then return false end
+
+    local above, below = {}, {}
+    for _, o in ipairs(wins) do
+        if o.address ~= me.address then
+            local gapBelow = o.at.y - (me.at.y + me.size.y)
+            local gapAbove = me.at.y - (o.at.y + o.size.y)
+            if gapBelow >= -GAP_TOL and gapBelow <= GAP_TOL then
+                below[#below + 1] = o
+            elseif gapAbove >= -GAP_TOL and gapAbove <= GAP_TOL then
+                above[#above + 1] = o
+            else
+                return false
+            end
+        end
+    end
+    local isTop, left, right
+    if #below == 2 and #above == 0 then
+        isTop = true
+        left, right = below[1], below[2]
+    elseif #above == 2 and #below == 0 then
+        isTop = false
+        left, right = above[1], above[2]
+    else
+        return false
+    end
+    if left.at.x > right.at.x then left, right = right, left end
+    if math.abs(left.at.y - right.at.y) > GAP_TOL then return false end
+    if left.size.x > monW * 0.7 or right.size.x > monW * 0.7 then return false end
+    local mcx = me.at.x + me.size.x / 2
+    if left.at.x + left.size.x > mcx + GAP_TOL then return false end
+    if right.at.x < mcx - GAP_TOL then return false end
+
+    local function lay(cmd) hl.dispatch(hl.dsp.layout(cmd)) end
+    local function focus(w) hl.dispatch(hl.dsp.focus({ window = w })) end
+    if isTop then
+        focus(me)
+        if direction == "left" then
+            lay("togglesplit")
+            lay("swapsplit")
+            focus(left)
+            lay("togglesplit")
+            lay("swapsplit")
+            focus(right)
+            hl.dispatch(hl.dsp.window.swap({ target = me }))
+        else
+            lay("togglesplit")
+            focus(left)
+            lay("togglesplit")
+            focus(me)
+            hl.dispatch(hl.dsp.window.swap({ target = left }))
+        end
+    else
+        if direction == "left" then
+            focus(left)
+            lay("togglesplit")
+            focus(me)
+            lay("togglesplit")
+            focus(right)
+            hl.dispatch(hl.dsp.window.swap({ target = me }))
+        else
+            focus(left)
+            lay("togglesplit")
+            lay("swapsplit")
+            focus(me)
+            lay("togglesplit")
+            lay("swapsplit")
+            focus(me)
+            hl.dispatch(hl.dsp.window.swap({ target = left }))
+        end
+    end
+    local riser = direction == "left" and right or left
+    tracef("  press %s: rotated %s block, %s %s to full height",
+        direction, isTop and "top" or "bottom", tostring(riser.class),
+        isTop and "rises" or "drops")
+    hl.timer(function() refocus(me.address) end, { timeout = 120, type = "oneshot" })
+    return true
+end
+
 local function pressBand(me, partner, wins, direction)
     local addr = me.address
     -- spanAxis answers one question: is this window still spanning more than
@@ -1800,8 +2362,30 @@ local function pressBand(me, partner, wins, direction)
             direction, tostring(me.class), direction, tostring(grower.class)))
         -- Move OURSELVES one cell along the swipe. The tiler re-cuts the band
         -- so the far neighbour doubles; no two windows change places.
-        hl.dispatch(hl.dsp.focus({ window = me }))
-        hl.dispatch(hl.dsp.window.move({ direction = direction }))
+        -- safeMoveDirection keeps a press at the wall from handing the window
+        -- to the hidden pointer-edge strip next to the panel.
+        if not safeMoveDirection(me, direction) then
+            -- A top block with two windows under it rotates: the bottom window
+            -- on the open side rises to full height and the block shrinks to
+            -- the other top corner (see blockRotateSwipe above).
+            if blockRotateSwipe(me, wins, direction) then
+                return true
+            end
+            -- A BLOCK across the bottom has no window to trade with
+            -- along the swipe, so the move is refused before it can send the
+            -- window to the pointer-edge strip. Drop the window above the
+            -- half that opens into the block's row instead (see
+            -- blockDropPartner above).
+            local drop = blockDropPartner(me, wins, direction)
+            if drop and swapWith(addr, drop.address) then
+                tracef("  press %s: block, %s drops into the open half",
+                    direction, tostring(drop.class))
+                hl.timer(function() refocus(addr) end, { timeout = 120, type = "oneshot" })
+                return true
+            end
+            trace("  press refused: the move would cross onto a headless strip")
+            return false
+        end
         hl.timer(function() refocus(addr) end, { timeout = 120, type = "oneshot" })
         return true
     end
@@ -1975,7 +2559,397 @@ local function promotePopup(addr)
     return setFloat(addr, false)
 end
 
-function FIELD_SWIPE(direction)
+
+-- Edge shrink: swiping outward when there is no window in that direction
+-- shrinks the focused window along that axis to half its current span,
+-- keeping the monitor edge it swiped toward. The tiler redistributes the
+-- freed space (or grows the left/top partner so the focused window's near
+-- edge moves in).
+
+local function sameLinePartner(me, wins, direction)
+    local horizontal = direction == "left" or direction == "right"
+    local forwardWanted = direction == "right" or direction == "down"
+    local best, bestScore = nil, nil
+    for _, o in ipairs(wins) do
+        if o.address ~= me.address then
+            local overlap
+            if horizontal then
+                overlap = math.min(me.at.y + me.size.y, o.at.y + o.size.y)
+                    - math.max(me.at.y, o.at.y)
+            else
+                overlap = math.min(me.at.x + me.size.x, o.at.x + o.size.x)
+                    - math.max(me.at.x, o.at.x)
+            end
+            if overlap > 20 then
+                local forward, dist
+                if horizontal then
+                    forward = o.at.x > me.at.x
+                    dist = math.abs((o.at.x + o.size.x / 2)
+                        - (me.at.x + me.size.x / 2))
+                else
+                    forward = o.at.y > me.at.y
+                    dist = math.abs((o.at.y + o.size.y / 2)
+                        - (me.at.y + me.size.y / 2))
+                end
+                local inDirection = (forward == forwardWanted)
+                local score = dist + (inDirection and -100000 or 0)
+                if best == nil or score < bestScore then
+                    best, bestScore = o, score
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Snap an edge shrink to a split line in a neighbouring row.  The resized
+-- lab layout has the top row at 33/67 and the bottom row at 50/50: swiping
+-- the right window outwards (#78) stops at the 50% line below it, and
+-- swiping the left window outwards (#81) stops at the 33% line above it.
+-- Only lines strictly between the old edge and the half-size proposal are
+-- candidates, so an ordinary 50/50 grid still halves normally.
+-- Snap an edge shrink to a split line in a neighbouring row/column, or to
+-- the middle of the layout.  The resized lab layout has the top row at
+-- 33/67 and the bottom row at 50/50: swiping the right window outwards
+-- (#78) stops at the 50% line below it, and swiping the left window
+-- outwards (#81) stops at the 33% line above it.  The middle is always a
+-- candidate so a split that was pushed past half can always be resized
+-- back to 50/50.  Only lines strictly between the old edge and the
+-- half-size proposal are candidates, so an ordinary 50/50 grid still
+-- halves normally.
+local function alignedEdgeDim(me, wins, direction, newDim, m, floorDim)
+    local horizontal = direction == "left" or direction == "right"
+    if not m then return newDim end
+    local sc = tonumber(m.scale) or 1
+    if sc <= 0 then sc = 1 end
+    local tol = GAP_TOL
+    local curEdge, proposed
+    if direction == "left" then
+        curEdge = me.at.x + me.size.x
+        proposed = me.at.x + newDim
+    elseif direction == "right" then
+        curEdge = me.at.x
+        proposed = me.at.x + me.size.x - newDim
+    elseif direction == "up" then
+        curEdge = me.at.y + me.size.y
+        proposed = me.at.y + newDim
+    else -- down
+        curEdge = me.at.y
+        proposed = me.at.y + me.size.y - newDim
+    end
+    local lo, hi = math.min(curEdge, proposed), math.max(curEdge, proposed)
+    local startBound, endBound
+    if horizontal then
+        startBound = tonumber(m.x) or 0
+        endBound = startBound + (tonumber(m.width) or 0) / sc
+    else
+        startBound = tonumber(m.y) or 0
+        endBound = startBound + (tonumber(m.height) or 0) / sc
+    end
+    local lines = {}
+    for _, o in ipairs(wins) do
+        if o.address ~= me.address then
+            local crossOverlap
+            if horizontal then
+                crossOverlap = math.min(me.at.y + me.size.y, o.at.y + o.size.y)
+                    - math.max(me.at.y, o.at.y)
+            else
+                crossOverlap = math.min(me.at.x + me.size.x, o.at.x + o.size.x)
+                    - math.max(me.at.x, o.at.x)
+            end
+            if crossOverlap <= tol then
+                local edges
+                if horizontal then
+                    edges = { o.at.x, o.at.x + o.size.x }
+                else
+                    edges = { o.at.y, o.at.y + o.size.y }
+                end
+                for _, x in ipairs(edges) do
+                    if x > startBound + tol and x < endBound - tol then
+                        lines[#lines + 1] = x
+                    end
+                end
+            end
+        end
+    end
+    -- Middle of the current layout: lets a window grown past half shrink
+    -- back to the 50/50 split.
+    local minStart, maxEnd = nil, nil
+    for _, o in ipairs(wins) do
+        local s, e
+        if horizontal then
+            s, e = o.at.x, o.at.x + o.size.x
+        else
+            s, e = o.at.y, o.at.y + o.size.y
+        end
+        if not minStart or s < minStart then minStart = s end
+        if not maxEnd or e > maxEnd then maxEnd = e end
+    end
+    if minStart and maxEnd and maxEnd > minStart then
+        lines[#lines + 1] = (minStart + maxEnd) / 2
+    end
+    if #lines == 0 then return newDim end
+    table.sort(lines)
+    local clusters = {}
+    for _, x in ipairs(lines) do
+        local c = clusters[#clusters]
+        if c and x - c.last <= tol then
+            c.sum = c.sum + x
+            c.n = c.n + 1
+            c.last = x
+        else
+            clusters[#clusters + 1] = { sum = x, n = 1, last = x }
+        end
+    end
+    local best = nil
+    for _, c in ipairs(clusters) do
+        local line = c.sum / c.n
+        if line > lo + 2 and line < hi - 2 then
+            if not best or math.abs(line - proposed) < math.abs(best - proposed) then
+                best = line
+            end
+        end
+    end
+    if not best then return newDim end
+    local result
+    if direction == "left" then
+        result = best - me.at.x
+    elseif direction == "right" then
+        result = me.at.x + me.size.x - best
+    elseif direction == "up" then
+        result = best - me.at.y
+    else
+        result = me.at.y + me.size.y - best
+    end
+    local mineDim = horizontal and me.size.x or me.size.y
+    if result < floorDim or result >= mineDim then
+        return newDim
+    end
+    return math.floor(result)
+end
+
+-- Two windows stacked in one column: swiping left or right reshapes the
+-- pair into vertical side-by-side columns instead of resizing. `me` is the
+-- swiped window; its partner is directly above or below it, shares its
+-- width, and no third window shares that column. That keeps the reshape
+-- limited to a clean pair and leaves multi-window columns to the old rules.
+local function stackedColumnPartner(me, wins, direction)
+    if direction ~= "left" and direction ~= "right" then return nil end
+    if me.size.x <= me.size.y * 1.2 then return nil end
+    if me.size.x < MIN_SIDE_W * 2 then return nil end
+    local partner = nil
+    local inColumn = 0
+    for _, o in ipairs(wins) do
+        if o.address ~= me.address then
+            local xov = math.min(me.at.x + me.size.x, o.at.x + o.size.x)
+                - math.max(me.at.x, o.at.x)
+            if xov >= me.size.x * 0.8 then
+                inColumn = inColumn + 1
+                local gapAbove = me.at.y - (o.at.y + o.size.y)
+                local gapBelow = o.at.y - (me.at.y + me.size.y)
+                local above = gapAbove >= -GAP_TOL and gapAbove <= GAP_TOL
+                local below = gapBelow >= -GAP_TOL and gapBelow <= GAP_TOL
+                if (above or below) and math.abs(o.size.x - me.size.x) <= 24 then
+                    if not partner or above then partner = o end
+                end
+            end
+        end
+    end
+    if inColumn ~= 1 or not partner then return nil end
+    return partner
+end
+
+-- Two windows side by side in one row: an up/down swipe reshapes the pair
+-- into stacked rows. `me` is the swiped window; its partner is directly left
+-- or right, shares its height, and no third window shares that row.
+local function stackedRowPartner(me, wins, direction)
+    if direction ~= "up" and direction ~= "down" then return nil end
+    if me.size.y <= me.size.x * 1.1 then return nil end
+    if me.size.y < MIN_SIDE_H * 2 then return nil end
+    local partner = nil
+    local inRow = 0
+    for _, o in ipairs(wins) do
+        if o.address ~= me.address then
+            local yov = math.min(me.at.y + me.size.y, o.at.y + o.size.y)
+                - math.max(me.at.y, o.at.y)
+            if yov >= me.size.y * 0.8 then
+                inRow = inRow + 1
+                local gapLeft = me.at.x - (o.at.x + o.size.x)
+                local gapRight = o.at.x - (me.at.x + me.size.x)
+                local left = gapLeft >= -GAP_TOL and gapLeft <= GAP_TOL
+                local right = gapRight >= -GAP_TOL and gapRight <= GAP_TOL
+                if (left or right) and math.abs(o.size.y - me.size.y) <= 24 then
+                    if not partner or left then partner = o end
+                end
+            end
+        end
+    end
+    if inRow ~= 1 or not partner then return nil end
+    return partner
+end
+
+-- Addresses reshaped by stackedColumnPartner so the NEXT left swipe on the
+-- new vertical column may shrink it past the usual quarter-width floor.
+local reshapedVertical = {}
+
+local function edgeResize(me, wins, direction)
+    if not atMonitorEdge(me, direction) then return false end
+    local horizontal = direction == "left" or direction == "right"
+    local dim = horizontal and me.size.x or me.size.y
+    local minSide = horizontal and MIN_SIDE_W or MIN_SIDE_H
+    -- Row of three full-height columns: swiping the rightmost column
+    -- outward does nothing (#50).  The leftmost column still shrinks (#41).
+    if direction == "right" then
+        local m0 = windowMonitor(me)
+        if m0 then
+            local sc0 = tonumber(m0.scale) or 1
+            if sc0 <= 0 then sc0 = 1 end
+            local lw0 = (tonumber(m0.width) or 0) / sc0
+            local lh0 = (tonumber(m0.height) or 0) / sc0
+            if me.size.y >= lh0 * 0.90
+                and me.size.x >= lw0 * 0.28 and me.size.x <= lw0 * 0.40 then
+                local peers = 0
+                for _, o in ipairs(wins) do
+                    if o.address ~= me.address then
+                        local ov = math.min(me.at.y + me.size.y, o.at.y + o.size.y)
+                            - math.max(me.at.y, o.at.y)
+                        if ov >= me.size.y * 0.80 then peers = peers + 1 end
+                    end
+                end
+                if peers >= 2 then
+                    trace("  edge resize refused: right edge of a three-column row")
+                    return false, true
+                end
+            end
+        end
+    end
+    -- Dwindle only resizes a window along the axis its parent split is
+    -- already trading.  A window with no sibling on this axis (a lone
+    -- full-height column, or a full-width row) ignores the resize, which
+    -- used to read as the swipe doing nothing.  Leave those to pressBand,
+    -- which moves the window one cell and lets the neighbour on the far
+    -- side grow into the freed space.
+    local hasAxisSibling = false
+    for _, o in ipairs(wins) do
+        if o.address ~= me.address then
+            local crossOverlap
+            if horizontal then
+                crossOverlap = math.min(me.at.y + me.size.y, o.at.y + o.size.y)
+                    - math.max(me.at.y, o.at.y)
+            else
+                crossOverlap = math.min(me.at.x + me.size.x, o.at.x + o.size.x)
+                    - math.max(me.at.x, o.at.x)
+            end
+            if crossOverlap > 20 then
+                hasAxisSibling = true
+                break
+            end
+        end
+    end
+    if not hasAxisSibling then
+        trace("  edge resize skipped: no window on this axis to trade with")
+        return false
+    end
+    local newDim = math.max(minSide, math.floor(dim * 0.5))
+    -- Never shrink a desktop-attached window below a quarter of the monitor
+    -- on either axis.  Vertical: #55/#64/#75/#79 all bottom out at 25% of
+    -- the height.  Horizontal: #73/#86 bottom out at 25% of the width.
+    local m = windowMonitor(me)
+    local quarter = 0
+    if m then
+        local sc = tonumber(m.scale) or 1
+        if sc <= 0 then sc = 1 end
+        local axisPx = horizontal and tonumber(m.width) or tonumber(m.height)
+        quarter = math.floor((axisPx or 0) / sc * 0.25)
+    end
+    local floorDim = math.max(minSide, quarter)
+    if direction == "left" and reshapedVertical[me.address]
+        and me.size.y > me.size.x and me.size.x <= quarter + 12 then
+        -- Second swipe after the bottom-left reshape: the vertical column is
+        -- already at the quarter-width floor, so let this swipe shrink it to
+        -- the normal side minimum (the neighbour takes the freed width).
+        floorDim = minSide
+        reshapedVertical[me.address] = nil
+    end
+    if floorDim > newDim then newDim = floorDim end
+    -- Align a horizontal shrink to a split line in the row above/below.
+    newDim = alignedEdgeDim(me, wins, direction, newDim, m, floorDim)
+    -- At a monitor edge with the window already at the minimum size there is
+    -- nothing to shrink.  That is a refusal (vibrate), not a reason to fall
+    -- through to press/retract, which could swap or restack the windows.
+    if newDim >= dim then return false, true end
+
+    if direction == "left" or direction == "up" then
+        -- The focused window owns the edge it swiped toward; shrink it in place.
+        if horizontal then
+            resizeTo(me.address, newDim, me.size.y)
+        else
+            resizeTo(me.address, me.size.x, newDim)
+        end
+        hl.timer(function() refocus(me.address) end, { timeout = 120, type = "oneshot" })
+        return true
+    end
+
+    -- For right/down the focused window sits on the far edge; grow the
+    -- partner on its near side so the focused window shrinks from that side.
+    local partner = sameLinePartner(me, wins, direction)
+    if partner and partner.address ~= me.address then
+        local anchor, other
+        if horizontal then
+            anchor, other = (me.at.x <= partner.at.x) and me or partner,
+                (me.at.x <= partner.at.x) and partner or me
+        else
+            anchor, other = (me.at.y <= partner.at.y) and me or partner,
+                (me.at.y <= partner.at.y) and partner or me
+        end
+        if anchor.address ~= me.address then
+            local gap, span
+            if horizontal then
+                gap = math.max(0, other.at.x - (anchor.at.x + anchor.size.x))
+                span = anchor.size.x + gap + other.size.x
+                local anchorSize = span - gap - newDim
+                if anchorSize > 0 then
+                    resizeTo(anchor.address, anchorSize, anchor.size.y)
+                    hl.timer(function() refocus(me.address) end, { timeout = 120, type = "oneshot" })
+                    return true
+                end
+            else
+                gap = math.max(0, other.at.y - (anchor.at.y + anchor.size.y))
+                span = anchor.size.y + gap + other.size.y
+                local anchorSize = span - gap - newDim
+                if anchorSize > 0 then
+                    resizeTo(anchor.address, anchor.size.x, anchorSize)
+                    hl.timer(function() refocus(me.address) end, { timeout = 120, type = "oneshot" })
+                    return true
+                end
+            end
+        end
+    end
+
+    -- No same-line partner: resize the focused window directly and let the
+    -- tiler re-cut the layout around it.
+    if horizontal then
+        resizeTo(me.address, newDim, me.size.y)
+    else
+        resizeTo(me.address, me.size.x, newDim)
+    end
+    hl.timer(function() refocus(me.address) end, { timeout = 120, type = "oneshot" })
+    return true
+end
+
+local swipeBusy = false
+local swipeQueue = {}
+-- Defined further down (with the close-drag gesture), but needed by a
+-- touchpad swipe: the swipe acts on the window the POINTER is on. After a
+-- swap the focus is still on the window that moved away, so reading the
+-- focused window made the next swipe act on the earlier window.
+local windowUnderCursor
+-- The swap made by the swipe currently running, so an immediately queued
+-- repeat in the same direction can swap the same pair back instead of
+-- treating the window that is now at the edge as an edge-resize.
+local lastSwap = nil
+
+local function field_swipe_now(direction, preferredAddr, queued)
     -- `didSomething` is the whole point of the bump: every branch below that
     -- acts on the layout sets it, and the one exit that does not is the
     -- refusal. It is a local of the pcall rather than a return value because
@@ -1985,6 +2959,10 @@ function FIELD_SWIPE(direction)
     local refused = false
     local ok, err = pcall(function()
         local me = hl.get_active_window()
+        if preferredAddr then
+            local pw = hl.get_window("address:" .. preferredAddr)
+            if pw then me = pw end
+        end
         if not me then return end
         local ws = me.workspace
         if not ws or not ws.id or ws.id < 1 then return end
@@ -2023,7 +3001,14 @@ function FIELD_SWIPE(direction)
         end
 
         local addr = me.address
+        if direction ~= "left" then reshapedVertical[addr] = nil end
         local releaseCursor = cursorHold()
+        local prevSwap = nil
+        if queued and lastSwap and lastSwap.addr == addr
+            and lastSwap.direction == direction then
+            prevSwap = lastSwap
+        end
+        lastSwap = nil
 
         -- 0. A swipe that lands on a window the tiler has already mangled is
         --    the user's way out of it. A window under the size floor is not
@@ -2044,26 +3029,14 @@ function FIELD_SWIPE(direction)
         local target = neighbourInDirection(me, wins, direction)
         trace("  moveTarget=" .. tostring(target and target.class))
         if target then
-            -- Two windows of the same size: for an UP/DOWN swipe the original
-            -- behaviour stands -- the pair trades a cell instead of places,
-            -- because trading places would move the apps without changing a
-            -- single number. For a LEFT/RIGHT swipe that reasoning does not
-            -- hold: side-by-side pairs are exactly where the swipe means
-            -- "exchange the two apps", so the test below is false for them
-            -- and the swap just below runs instead. Measured 2026-10-07:
-            -- the same-size transfer fired as "transfer x by 186/187" on
-            -- exactly the side-by-side pairs where a swap was wanted.
-            local sameSize = (direction == "up" or direction == "down")
-                and math.abs(target.size.x - me.size.x) <= 8
-                and math.abs(target.size.y - me.size.y) <= 8
-            if sameSize and transferTo(addr, target.address, SWIPE_AXIS[direction], wins) then
-                hl.timer(function() refocus(addr) end, { timeout = 140, type = "oneshot" })
-                releaseCursor()
-                didSomething = true
-                return
-            end
+            -- A swipe up or down on a vertical stack always switches with
+            -- the adjacent window, like a two-window stack does. The old
+            -- same-size transfer could fire on a 3+ window stack (the third
+            -- window supplied the slack), so it resized the stack instead of
+            -- switching terminals. Keep the swap for every vertical swipe.
             if swapWith(addr, target.address) then
                 trace("  swapped with " .. tostring(target.class))
+                lastSwap = { addr = addr, partner = target.address, direction = direction }
                 refocus(addr)
             else
                 -- Only if this build ever stops taking `target`.
@@ -2073,7 +3046,86 @@ function FIELD_SWIPE(direction)
             releaseCursor()
             didSomething = true
             return
-        end-- 2. Dead end: PRESS the window against the wall it was swiped at. It
+        end
+        -- A fast repeat in the same direction right after a swap: the
+        -- window is now at the edge, but the swipe still means "swap with
+        -- the other terminal", so undo the previous swap.
+        if prevSwap then
+            local pw = hl.get_window("address:" .. prevSwap.partner)
+            if pw and swapWith(addr, prevSwap.partner) then
+                trace("  rapid repeat: swapped back with " .. tostring(pw.class))
+                lastSwap = { addr = addr, partner = prevSwap.partner, direction = direction }
+                refocus(addr)
+                releaseCursor()
+                didSomething = true
+                return
+            end
+        end
+        -- 2a-pre. Stacked pair in one column, left or right swipe: reshape it
+        --        into vertical side-by-side columns instead of resizing. The
+        --        tiler re-cuts the pair with togglesplit; keep the swiped window
+        --        on the side it swiped towards so a next swipe resizes it.
+        if direction == "left" or direction == "right" then
+            local partner = stackedColumnPartner(me, wins, direction)
+            if partner then
+                trace("  reshape stacked column into vertical columns")
+                hl.dispatch(hl.dsp.focus({ window = me }))
+                -- togglesplit turns the first (top) child into the left
+                -- column. If the swiped window is the second child, swap
+                -- the two nodes first, in the same frame, so the layout
+                -- goes straight from the old rects to the final ones and
+                -- the animation never plays a wrong-direction step.
+                local curIsTop = me.at.y <= partner.at.y
+                local wantTop = direction == "left"
+                if curIsTop ~= wantTop then
+                    hl.dispatch(hl.dsp.window.swap({ target = partner }))
+                    hl.dispatch(hl.dsp.focus({ window = me }))
+                end
+                hl.dispatch(hl.dsp.layout("togglesplit"))
+                if direction == "left" then reshapedVertical[addr] = true end
+                hl.timer(function() refocus(addr) end, { timeout = 80, type = "oneshot" })
+                releaseCursor()
+                didSomething = true
+                return
+            end
+        end
+        -- 2a-pre2. Side-by-side pair in one row, up or down swipe: reshape it
+        --        into stacked rows. Keep the swiped window on the row it
+        --        swiped towards (top for up, bottom for down).
+        if direction == "up" or direction == "down" then
+            local partner = stackedRowPartner(me, wins, direction)
+            if partner then
+                trace("  reshape side-by-side row into stacked rows")
+                hl.dispatch(hl.dsp.focus({ window = me }))
+                -- togglesplit turns the first (left) child into the top row.
+                -- Reorder first, in the same frame, so the compositor goes
+                -- straight from side-by-side to the final rows in one motion.
+                local curIsLeft = me.at.x <= partner.at.x
+                local wantLeft = direction == "up"
+                if curIsLeft ~= wantLeft then
+                    hl.dispatch(hl.dsp.window.swap({ target = partner }))
+                    hl.dispatch(hl.dsp.focus({ window = me }))
+                end
+                hl.dispatch(hl.dsp.layout("togglesplit"))
+                hl.timer(function() refocus(addr) end, { timeout = 80, type = "oneshot" })
+                releaseCursor()
+                didSomething = true
+                return
+            end
+        end
+        -- 2a. Screen edge: resize the pair along this axis.
+        local didEdge, edgeRefused = edgeResize(me, wins, direction)
+        if didEdge then
+            didSomething = true
+            releaseCursor()
+            return
+        end
+        if edgeRefused then
+            refused = true
+            releaseCursor()
+            return
+        end
+        -- 2. Dead end: PRESS the window against the wall it was swiped at. It
         --    gives up exactly ONE GRID CELL along the axis this layout is
         --    splitting, and the neighbour that was sharing its band grows into
         --    it. A window that is already a single cell is left alone -- in a
@@ -2142,6 +3194,92 @@ function FIELD_SWIPE(direction)
     if refused and not didSomething then bumpRefusal(direction) end
 end
 
+-- Serialize swipes: a fast second swipe waits until the tiler has finished
+-- the first resize or swap, so it reads the new geometry and focus instead
+-- of acting on stale positions.
+function FIELD_SWIPE(direction, fromPointer)
+    local aw = hl.get_active_window()
+    -- A touchpad swipe acts on the window under the pointer (fromPointer).
+    -- A keyboard twin has no pointer aim and keeps using the focused window.
+    local target = aw
+    if fromPointer and windowUnderCursor then
+        local under = windowUnderCursor()
+        if under and under.address then target = under end
+    end
+    local addr = target and target.address or nil
+    if swipeBusy then
+        if #swipeQueue < 4 then swipeQueue[#swipeQueue + 1] = { dir = direction, addr = addr } end
+        return
+    end
+    swipeBusy = true
+    local function release()
+        hl.timer(function()
+            if #swipeQueue > 0 then
+                local item = table.remove(swipeQueue, 1)
+                local w = item.addr and hl.get_window("address:" .. item.addr)
+                if w then hl.dispatch(hl.dsp.focus({ window = w })) end
+                hl.timer(function()
+                    field_swipe_now(item.dir, item.addr, true)
+                    release()
+                end, { timeout = 50, type = "oneshot" })
+            else
+                swipeBusy = false
+            end
+        end, { timeout = 350, type = "oneshot" })
+    end
+    -- Every geometry verb acts on the FOCUSED window, so focus the pointer's
+    -- window first when it is not already focused, and hold the pointer in
+    -- place (focus would otherwise warp it). Wait for the queued focus to land
+    -- before the swipe runs.
+    if target and (not aw or aw.address ~= target.address) then
+        local restoreCursor = cursorHold()
+        hl.dispatch(hl.dsp.focus({ window = target }))
+        restoreCursor()
+        hl.timer(function()
+            field_swipe_now(direction, addr)
+            release()
+        end, { timeout = 45, type = "oneshot" })
+        else
+        field_swipe_now(direction, addr)
+        release()
+    end
+end
+
+-- CTRL + three-finger swipe: resize the window instead of swapping it.
+-- The step pushes the shared boundary in the swipe direction, the same way
+-- the SUPER+arrow resize does: right/down moves the boundary right/down,
+-- left/up moves it left/up. Like a plain swipe, it acts on the window under
+-- the pointer, and holds the pointer in place if it has to focus it first.
+local RESIZE_SWIPE_STEP = 160
+function FIELD_RESIZE(direction, fromPointer)
+    local aw = hl.get_active_window()
+    local target = aw
+    if fromPointer and windowUnderCursor then
+        local under = windowUnderCursor()
+        if under and under.address then target = under end
+    end
+    if not target or not target.address then return end
+    local dx, dy = 0, 0
+    if direction == "left" then dx = -RESIZE_SWIPE_STEP
+    elseif direction == "right" then dx = RESIZE_SWIPE_STEP
+    elseif direction == "up" then dy = -RESIZE_SWIPE_STEP
+    else dy = RESIZE_SWIPE_STEP end
+    local function apply()
+        tracef("FIELD_RESIZE %s me=%s step=%d,%d", direction,
+            tostring(target.class), dx, dy)
+        hl.dispatch(hl.dsp.window.resize({ x = dx, y = dy, relative = true }))
+    end
+    if aw and aw.address == target.address then
+        apply()
+    else
+        local restoreCursor = cursorHold()
+        hl.dispatch(hl.dsp.focus({ window = target }))
+        restoreCursor()
+        hl.timer(apply, { timeout = 45, type = "oneshot" })
+    end
+end
+
+
 -- ── 3 fingers: wallpaper carousel first, the bar's own claims second, float attach third, field-swipe last
 
 --
@@ -2164,66 +3302,14 @@ local function SWIPE_DOWN_GUARDS()
         hl.dispatch(hl.dsp.global("quickshell:nowbarPanelClose"))
         return true
     end
-    -- ── THE BAR IS UNDER THE POINTER, SO THIS SWIPE IS THE BAR'S ─────────
-    --
-    -- REQUESTED (2026-10-03): THE POPUP OPENS ONLY WITH THE CURSOR OVER THE
-    -- MIDDLE TOP BAR. Not over the left island, not over the right one, not
-    -- over empty screen -- the middle bar only. Everywhere else this swipe is
-    -- the field layout's, exactly as it was before the popup was given a
-    -- gesture.
-    --
-    -- TWO conditions, both required, and the second one is not decoration:
-    --
-    --   cursorOnMiddleBar()   the pointer is on the middle bar right now,
-    --                         and that bar is actually on screen
-    --
-    -- The second half of the condition is inside the helper: it reads the
-    -- same file, and refuses to answer "yes" for a bar that is not visible,
-    -- so a popup can never be popped for a bar nobody can see.
-    --
-    -- AND IT IS ANSWERED HERE, AHEAD OF THE FLOAT ATTACH BELOW. That ordering
-    -- is the fix for the reported bug (2026-10-11): "three fingers down over
-    -- the bar while fullscreen exits fullscreen instead of opening the popup."
-    --
-    -- The attach is not a no-op on a fullscreen app, which is the part that
-    -- made this look like the gesture being inverted rather than reordered.
-    -- `attachFocusedFloat` answers a COVERING window with `cover.exit()` --
-    -- see its own cover branch, and cover.owns(), which matches a full-screen
-    -- float as well as a real `fs ~= 0`. So with the bar out over a fullscreen
-    -- app and the pointer parked on the middle island -- the exact position
-    -- this popup asks for -- the swipe was spent exiting the cover before the
-    -- gate below was ever asked, and the popup could not open at all. It also
-    -- explains the empty gate log: the trace sits after this guard, so a swipe
-    -- eaten by the attach left no line saying where it went.
-    --
-    -- The pointer outranks the window behind it: parking it on the middle bar
-    -- is the user's statement about what the swipe was aimed at, and the cover
-    -- is merely what happens to be underneath. A swipe that is not positively
-    -- known to be over the middle bar is untouched -- float attach, then field.
-    --
-    -- LOGGED BEFORE THE BRANCHES THAT CAN SPEND THE SWIPE, and through
-    -- gateTrace's own pcall, so that a failure anywhere below still leaves a
-    -- line saying the swipe arrived. The trace is not a nicety here: this gate
-    -- has been wrong in several different ways already and "nothing happened"
-    -- was the only symptom every time -- including this bug, where the swipe
-    -- was spent by the attach above the trace and so left no line at all.
-    -- Written for every swipe that gets this far; the carousel and the card's
-    -- close return above it, and both are visible states on screen.
-    local stripH, midL, midR = barGeometry()
-    local cx, cy = cursorXY()
-    local onBar = cursorOnMiddleBar()
-    gateTrace(string.format(
-        "3fg-down cursor=(%s,%s) mid=%s..%s stripH=%s visible=%s onMiddleBar=%s -> %s",
-        tostring(cx), tostring(cy), tostring(midL), tostring(midR),
-        tostring(stripH), tostring(stripH and "yes" or "no"),
-        tostring(onBar), onBar and "POPUP" or "float-or-field"))
-    if onBar then
-        hl.dispatch(hl.dsp.global("quickshell:nowbarPanelToggle"))
-        return true
-    end
+    -- The pointer position does NOT decide this gesture. Three fingers down
+    -- always means the window layout (or the float attach below), never the
+    -- bar popup just because the cursor happened to rest on the middle bar.
+    -- The carousel and the open card are still checked above because they are
+    -- visible states on screen, not pointer positions.
+    gateTrace("3fg-down -> float-or-field")
     -- A float that should not be one gets attached, and the swipe is
-    -- spent. The verdict on the window under the user's fingers, but only
-    -- once the bar has declined the swipe.
+    -- spent.
     if attachFocusedFloat() then return true end
     return false
 end
@@ -2232,8 +3318,9 @@ end
 -- owns -- the card's close and the popup -- is already answered in the guard
 -- above, so what reaches here is the field.
 local function SWIPE_DOWN_POP()
-    if SWIPE_DOWN_GUARDS() then return end
-    FIELD_SWIPE("down")
+    -- Three fingers always do the window action, never the bar or panel.
+    if attachFocusedFloat() then return end
+    FIELD_SWIPE("down", true)
 end
 
 -- ── THE BINDING ────────────────────────────────────────────────────────
@@ -2315,32 +3402,16 @@ gateTrace("CONFIG LOAD: 3fg-down registered")
 -- the same evdev node (services/TouchpadSwipe.qml), which is also why it
 -- works while no two-finger Hyprland gesture ever does.
 
--- Three fingers UP: over the island / inside the open panel it puts the
--- card away. Everywhere else it moves the focused window into the field
--- above -- the panel case wins only where the panel actually is.
+-- Three fingers UP: an open card is put away; otherwise it moves the focused
+-- window into the field above. The pointer position does not decide this.
 hl.gesture({
     fingers = 3,
     direction = "up",
     disable_inhibit = true,
     action = function()
-        if wallpaperStageOpen() then return end
-        -- Card open: put it away, whichever direction the swipe went. Same
-        -- reasoning as the down handler above, including the ORDERING: this
-        -- has to come before the attach below, because the attach exits a
-        -- cover. Swiping up to dismiss the card over a fullscreen app used to
-        -- leave fullscreen instead -- the same bug as the down swipe, one
-        -- gesture later, and the card stayed on screen through it.
-        if nowBarPanelOpen() then
-            hl.dispatch(hl.dsp.global("quickshell:nowbarPanelClose"))
-            return
-        end
+        -- Three fingers always do the window action, never the bar or panel.
         if attachFocusedFloat() then return end
-        local hovering = readNowBarHover()
-        if hovering == false then
-            FIELD_SWIPE("up")
-            return
-        end
-        hl.dispatch(hl.dsp.global("quickshell:nowbarPanelClose"))
+        FIELD_SWIPE("up", true)
     end
 })
 
@@ -2377,22 +3448,10 @@ hl.gesture({
     direction = "left",
     disable_inhibit = true,
     action = function()
-        if wallpaperStageOpen() then return end
-        -- A float that should not be one gets attached, and the swipe is
-        -- spent here rather than reaching the sidebar close or the field
-        -- move. Left/right included, deliberately: the request was "any
-        -- direction", and a sideways swipe over a floating app is the most
-        -- accidental one there is -- it is the gesture people make while
-        -- reaching past a window that is in their way.
+        -- Three fingers always do the window action, never a sidebar or panel.
         if attachFocusedFloat() then return end
-        -- A cover that was dragged out of the monitor rect is restored on its
-        -- way past, so the workspace you land on is never one whose window
-        -- was left floating. Runs AFTER the sidebar close, which is a real
-        -- mode the swipe might have been meant for, and BEFORE the switch, so
-        -- the repair is already done by the time the desktop changes.
         cover.restoreDrifted()
-        if closeSidebarToward("left") then return end
-        FIELD_SWIPE("left")
+        FIELD_SWIPE("left", true)
     end
 })
 
@@ -2401,11 +3460,52 @@ hl.gesture({
     direction = "right",
     disable_inhibit = true,
     action = function()
-        if wallpaperStageOpen() then return end
+        -- Three fingers always do the window action, never a sidebar or panel.
         if attachFocusedFloat() then return end
         cover.restoreDrifted()
-        if closeSidebarToward("right") then return end
-        FIELD_SWIPE("right")
+        FIELD_SWIPE("right", true)
+    end
+})
+
+-- CTRL + three fingers: RESIZE instead of swap, in all four directions.
+-- Registered with the CTRL modifier so Hyprland picks these over the plain
+-- three-finger binds when CTRL is held. They act on the window under the
+-- pointer, the same as the plain swipes.
+hl.gesture({
+    fingers = 3,
+    direction = "left",
+    mods = "CTRL",
+    disable_inhibit = true,
+    action = function() FIELD_RESIZE("left", true) end
+})
+
+hl.gesture({
+    fingers = 3,
+    direction = "right",
+    mods = "CTRL",
+    disable_inhibit = true,
+    action = function() FIELD_RESIZE("right", true) end
+})
+
+hl.gesture({
+    fingers = 3,
+    direction = "up",
+    mods = "CTRL",
+    disable_inhibit = true,
+    action = function()
+        if attachFocusedFloat() then return end
+        FIELD_RESIZE("up", true)
+    end
+})
+
+hl.gesture({
+    fingers = 3,
+    direction = "down",
+    mods = "CTRL",
+    disable_inhibit = true,
+    action = function()
+        if attachFocusedFloat() then return end
+        FIELD_RESIZE("down", true)
     end
 })
 
@@ -2714,7 +3814,7 @@ function bumpRefusal(direction)
     local ok, err = pcall(function()
         -- Re-entrancy: a second refusal mid-shake is dropped rather than
         -- queued, so a repeated swipe cannot leave a window stranded half way
-        -- through its float cycle.
+        -- through its cycle.
         if vibrateRunning then return end
         local me = hl.get_active_window()
         -- No window, or a window we must not move: silent. The dialog check is
@@ -2727,12 +3827,33 @@ function bumpRefusal(direction)
             return
         end
 
-        -- Already floating (a popup the attach gesture declined): shiver it in
-        -- place. No float/un-float pair is needed, and none is wanted -- its
-        -- geometry belongs to the user, not to the tiler.
         local wasFloating = me.floating and true or false
         local ox, oy = me.at.x, me.at.y
         local ow, oh = me.size.x, me.size.y
+
+        -- A tiled window is shivered by a relative RESIZE along the split it
+        -- belongs to, never by floating it. Floating hands its cell to the
+        -- neighbour for the duration of the shake, and un-floating then
+        -- re-cuts the layout -- a refusal must not change the layout at all.
+        -- Pick the axis that actually trades with a neighbour: side-by-side
+        -- windows share a vertical band (x resize), stacked windows share a
+        -- horizontal band (y resize).
+        local axis = nil
+        if not wasFloating and me.workspace and me.workspace.id then
+            local horiz, vert = false, false
+            for _, o in ipairs(fieldsInWorkspace(me.workspace.id)) do
+                if o.address ~= me.address then
+                    local yov = math.min(me.at.y + me.size.y, o.at.y + o.size.y)
+                        - math.max(me.at.y, o.at.y)
+                    local xov = math.min(me.at.x + me.size.x, o.at.x + o.size.x)
+                        - math.max(me.at.x, o.at.x)
+                    if yov > 20 then horiz = true end
+                    if xov > 20 then vert = true end
+                end
+            end
+            if horiz then axis = "x" elseif vert then axis = "y" end
+        end
+        local useResize = (not wasFloating) and axis ~= nil
 
         -- Focus before EVERY window dispatch. On this build the window
         -- dispatchers act on the FOCUSED window and ignore the address, so a
@@ -2744,55 +3865,60 @@ function bumpRefusal(direction)
             if w then hl.dispatch(hl.dsp.focus({ window = w })) end
         end
 
+        local function restoreAnim()
+            hl.timer(function()
+                -- `speed` is REQUIRED by hl.animation even when re-enabling,
+                -- and these are the values hyprland/general.lua declares.
+                pcall(function()
+                    hl.animation({
+                        leaf = "windowsMove", enabled = true, speed = 4,
+                        bezier = "emphasizedDecel", style = "slide"
+                    })
+                end)
+            end, { timeout = 60, type = "oneshot" })
+        end
+
         -- Put the window back exactly where the layout wants it. Used on the
-        -- normal exit AND on the error path, because a throw midway would
-        -- otherwise strand the app floating and nudged off its slot, which is a
-        -- far worse outcome than no vibration at all.
+        -- normal exit AND on the error path. The beats sum to zero, so this is
+        -- normally a no-op; the correction here covers a dropped beat.
         local function restore()
             pcall(function()
                 focusBack()
-                -- The beats sum to zero, so this is normally a no-op move. It is
-                -- here for the case where a beat was DROPPED (a timer that did
-                -- not land, a throw caught above), which would otherwise leave
-                -- the window a pixel or two off its slot for the rest of the
-                -- session. Absolute, not relative, so it cannot compound.
-                hl.dispatch(hl.dsp.window.move({ x = ox, y = oy }))
-                if not wasFloating then
-                    hl.dispatch(hl.dsp.window.float({ action = "unset" }))
-                    -- The re-tile is what shrinks the neighbour back to its own
-                    -- cell, and it happens with the animation still off, which
-                    -- lands it in a single frame instead of tweening across the
-                    -- next -- without that, the beats smear into a slow slide
-                    -- and the whole thing stops reading as a shiver.
-                    hl.timer(function()
-                        -- `speed` is REQUIRED by hl.animation even when
-                        -- re-enabling, and these are the values
-                        -- hyprland/general.lua declares. Leaving speed out
-                        -- throws "missing required field \"speed\"" -- which
-                        -- aborted this timer body, so windowsMove stayed
-                        -- DISABLED for the rest of the session and every
-                        -- window move after a refusal played with no animation
-                        -- at all.
-                        --
-                        -- The values match restoreMoveAnim() further down;
-                        -- any other place that re-enables windowsMove must
-                        -- agree with it or the desktop silently inherits
-                        -- whatever ran last.
-                        hl.animation({
-                            leaf = "windowsMove", enabled = true, speed = 4,
-                            bezier = "emphasizedDecel", style = "slide"
-                        })
-                    end, { timeout = 60, type = "oneshot" })
+                if useResize then
+                    local cur = hl.get_window("address:" .. me.address)
+                    if cur then
+                        if axis == "x" then
+                            local dx = cur.size.x - ow
+                            if dx ~= 0 then
+                                hl.dispatch(hl.dsp.window.resize({
+                                    x = dx, y = 0, relative = true
+                                }))
+                            end
+                        else
+                            local dy = cur.size.y - oh
+                            if dy ~= 0 then
+                                hl.dispatch(hl.dsp.window.resize({
+                                    x = 0, y = dy, relative = true
+                                }))
+                            end
+                        end
+                    end
+                else
+                    hl.dispatch(hl.dsp.window.move({ x = ox, y = oy }))
+                    if not wasFloating then
+                        hl.dispatch(hl.dsp.window.float({ action = "unset" }))
+                    end
                 end
+                restoreAnim()
             end)
             vibrateRunning = false
         end
 
-        -- Detach and restore the geometry in the SAME TICK. Anything less
-        -- flashes the window to full screen for a frame, which is a far worse
-        -- bug than the one this block exists to fix.
         hl.animation({ leaf = "windowsMove", enabled = false, speed = 1 })
-        if not wasFloating then
+        if not wasFloating and not useResize then
+            -- Lone tiled window with no neighbour to trade with: the float
+            -- path is layout-safe here because there is no other cell to
+            -- reflow, and a relative move on a tiled window is ignored.
             hl.dispatch(hl.dsp.focus({ window = hl.get_window("address:" .. me.address) or me }))
             hl.dispatch(hl.dsp.window.float({ action = "set" }))
             hl.dispatch(hl.dsp.window.resize({ x = ow, y = oh }))
@@ -2800,37 +3926,35 @@ function bumpRefusal(direction)
         end
 
         vibrateRunning = true
-        tracef("refusal: shiver on %s swipe, %d beats", tostring(direction), #VIBRATE_STEPS)
+        tracef("refusal: shiver on %s swipe, %d beats", tostring(direction), #VIBRATE_STEPS - 1)
 
         local i = 0
         local function step()
             i = i + 1
-            focusBack()
-            local okStep = pcall(function()
-                hl.dispatch(hl.dsp.window.move({
-                    x = VIBRATE_STEPS[i],
-                    y = 0,
-                    relative = true,
-                }))
-            end)
-            if not okStep then
-                trace("refusal: step FAILED: " .. tostring(okStep))
+            -- VIBRATE_STEPS ends with a 0 terminator that is not a beat.
+            if i >= #VIBRATE_STEPS then
                 restore()
                 return
             end
-            -- THE LAST BEAT RESTORES IMMEDIATELY. VIBRATE_MS is deliberately
-            -- one shorter than VIBRATE_STEPS (the trailing 0 is the
-            -- terminator and has no interval), so on the final index
-            -- VIBRATE_MS[i] is nil -- and `hl.timer` with a nil timeout throws.
-            -- That throw happens in an ASYNC callback, long after this pcall has
-            -- returned, so nothing catches it: the desktop shows an error
-            -- banner, restore() never runs, and the window is stranded FLOATING
-            -- with the animation off for the rest of the session.
-            --
-            -- Measured: replaying the exact sequence left jetbrains-studio
-            -- floating at 851,1 854x1065 after a full excursion, with no
-            -- restore.
-            if i >= #VIBRATE_STEPS then
+            focusBack()
+            local delta = VIBRATE_STEPS[i]
+            local okStep = pcall(function()
+                if useResize then
+                    hl.dispatch(hl.dsp.window.resize({
+                        x = (axis == "x") and delta or 0,
+                        y = (axis == "y") and delta or 0,
+                        relative = true,
+                    }))
+                else
+                    hl.dispatch(hl.dsp.window.move({
+                        x = delta,
+                        y = 0,
+                        relative = true,
+                    }))
+                end
+            end)
+            if not okStep then
+                trace("refusal: step FAILED: " .. tostring(okStep))
                 restore()
                 return
             end
@@ -3761,7 +4885,7 @@ end
 -- beats a tile, because the float is drawn above the tiled layer -- which is
 -- the whole reason a popup is a popup. Among equals the most recently focused
 -- window wins, which is the closest thing this API offers to z-order.
-local function windowUnderCursor()
+windowUnderCursor = function()
     -- Every read here is guarded, for the reason cursorHold's note gives: this
     -- runs inside a gesture callback, and an exception on any line of it is the
     -- whole close-drag failing, not a missing log line. A pointer position or
@@ -3779,6 +4903,15 @@ local function windowUnderCursor()
         if mon.active_workspace then wsId = mon.active_workspace.id end
         if mon.active_special_workspace then spId = mon.active_special_workspace.id end
     end
+    -- `hl.get_monitor_at_cursor` can be missing or not carry workspaces on
+    -- this build (measured: the pointer lookup matched a window on ANOTHER
+    -- workspace, because with no ids every window was treated as shown).
+    -- Fall back to the active workspace, and if that is unknown too, match
+    -- nothing -- the caller then keeps the focused window.
+    if not wsId then
+        local okAws, aws = pcall(hl.get_active_workspace)
+        if okAws and aws and aws.id then wsId = aws.id end
+    end
     local okWins, wins = pcall(hl.get_windows)
     if not okWins or type(wins) ~= "table" then return nil end
     local best, bestRank, bestOrder = nil, -1, -1e9
@@ -3786,8 +4919,8 @@ local function windowUnderCursor()
         if w.mapped ~= false and w.hidden ~= true and w.at and w.size then
             local wid = w.workspace and w.workspace.id
             local shown = (w.pinned and true)
-                or (wid ~= nil and (wid == wsId or wid == spId))
-                or (not wsId and not spId)
+                or (wid ~= nil and ((wsId ~= nil and wid == wsId)
+                    or (spId ~= nil and wid == spId)))
             if shown then
                 local wx = tonumber(w.at.x) or 0
                 local wy = tonumber(w.at.y) or 0
@@ -4456,6 +5589,9 @@ hl.gesture({
                     end
                 end
                 if smartClose(d.addr) then return end
+                if deliberateDemote and d.addr then
+                    deliberateDemote[d.addr] = os.time()
+                end
                 hl.dispatch(hl.dsp.window.close())
                 -- A close that asks for confirmation ("Save before
                 -- quitting?") does not actually close: the window survived,
@@ -4779,6 +5915,9 @@ local function swipeUpBody()
         if cover.isInternalCover(active) or (active.fullscreen or 0) == 0 then
             cover.exit(active)
         else
+            if deliberateDemote and active.address then
+                deliberateDemote[active.address] = os.time()
+            end
             anchoredTransition(active.address, false)
         end
         return
@@ -5377,8 +6516,21 @@ hl.on("window.open", function(w)
             end
         end
         if not incumbent then return end
+
+        -- A close or explicit fullscreen exit is the user's decision. Do not
+        -- restore this window while that decision is fresh: the arrival hook
+        -- used to put it back fullscreen twice on the way out, causing the
+        -- open-close-open-close flicker after a new window was opened.
+        local function deliberateExit()
+            return type(deliberateDemote) == "table"
+                and deliberateDemote[incumbent] ~= nil
+                and (os.time() - deliberateDemote[incumbent]) <= 5
+        end
+        if deliberateExit() then return end
+
         local function restore(triesLeft)
             pcall(function()
+                if deliberateExit() then return end
                 local live = findWindow(incumbent)
                 if not live then return end
                 local now = hl.get_active_workspace()
@@ -6236,8 +7388,13 @@ local function recentLauncherPids()
     local fh = io.open(LAUNCH_REGISTRY, "r")
     if not fh then return set end
     for line in fh:lines() do
-        local pid, ts, ws = string.match(line, "^(%d+)%s+(%d+)%s*(%-?%d*)$")
+        -- Four columns on a click's line: "<pid> <ts> <ws> asked". The old
+        -- pattern anchored at $ after the third column, so every line open.sh
+        -- writes for a click failed to match and the whole launcher registry
+        -- read as empty. Take the first three tokens and ignore any mark.
+        local pid, ts, rest = string.match(line, "^(%d+)%s+(%d+)%s*(.-)%s*$")
         if pid and ts and (now - tonumber(ts)) <= LAUNCH_WINDOW then
+            local ws = rest and rest:match("^(%-?%d+)")
             local id = tonumber(ws or "")
             set[tonumber(pid)] = (id and id > 0) and id or true
         end
@@ -6477,6 +7634,37 @@ end
 -- covering window its SUPER app chords demote, so the sweep can tell "the
 -- user asked for this one" from "a window arrived and took the screen".
 deliberateDemote = deliberateDemote or {}
+
+-- One marker for every explicit close/exit path. The repair hooks skip a
+-- window while this mark is fresh, so a fullscreen window that is being
+-- closed or exited stays out instead of being re-fullscreened on the way out.
+function markDeliberateDemote(addr)
+    if type(deliberateDemote) ~= "table" then deliberateDemote = {} end
+    if type(addr) == "string" and addr ~= "" then
+        deliberateDemote[addr] = os.time()
+    end
+end
+
+-- Close/kill through Hyprland so the exact window can be marked first. The
+-- shell's close buttons and window-controls.sh call these by name via
+-- `hyprctl dispatch`, since the compositor runs Lua in this same state.
+function closeFocusedWindowDeliberately()
+    local w = hl.get_active_window()
+    if w and w.address then markDeliberateDemote(w.address) end
+    return hl.dsp.window.close()
+end
+
+function killFocusedWindowDeliberately()
+    local w = hl.get_active_window()
+    if w and w.address then markDeliberateDemote(w.address) end
+    return hl.dsp.window.kill()
+end
+
+function closeWindowDeliberately(addr)
+    if not addr or addr == "" then return closeFocusedWindowDeliberately() end
+    markDeliberateDemote(addr)
+    return hl.dsp.window.close({ window = "address:" .. addr })
+end
 
 local coverMemory = {}   -- addr -> { mode, client, ws, at } while it covers
 local lastArrival = {}   -- ws id -> unix time of the last uninvited arrival

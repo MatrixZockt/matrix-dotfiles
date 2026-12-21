@@ -20,7 +20,12 @@ Scope {
         // hover tabs. An empty input mask while closed keeps the surface
         // click-through.
         visible: true
+        // The flag AND "no fullscreen app on this monitor": the same gate the
+        // left sidebar uses, and for the same reason -- a refused open must not
+        // start an entrance that GlobalStates then has to revert, or it reads
+        // as a flicker. See GlobalStates.sidebarOpenBlocked.
         property bool open: GlobalStates.sidebarRightOpen
+            && !GlobalStates.sidebarOpenBlocked
         // 0..1 spring driving the whole motion.
         //
         // NOT a plain `open ? 1 : 0` binding, and that is the whole of the
@@ -201,6 +206,12 @@ Scope {
         readonly property var pointerPos: windowHover.point.position
 
         readonly property bool pointerOnCard: {
+            // On the edge strip, or past the border on the travel strip, is
+            // still on the sidebar: the edge opened it and a hand resting
+            // there must not close it. EdgeReveal's own pointer poller owns
+            // the close once the pointer truly leaves the stay-band.
+            if (GlobalStates.sidebarRightEdgeHover || GlobalStates.sidebarRightOuterHover)
+                return true;
             if (!windowHover.hovered)
                 return false;
             const p = panelWindow.pointerPos;
@@ -370,6 +381,12 @@ Scope {
                 + ` grace=${panelWindow.pointerOutGraceMs}`
                 + ` onCard=${panelWindow.pointerOnCard}`
                 + ` cardLeft=${panelWindow.cardLeft.toFixed(0)}`
+                // Whether a fullscreen app on this monitor is currently
+                // refusing the panel, and what it read: "it will not open" is
+                // otherwise indistinguishable from "it opened and closed".
+                + ` blocked=${GlobalStates.sidebarOpenBlocked}`
+                + ` fullscreen=${GlobalStates.fullscreenOnFocusedMonitor}`
+                + ` allowedOverFullscreen=${GlobalStates.sidebarsAllowedOverFullscreen}`
                 + ` latch=${GlobalStates.sidebarRightEdgeLatch}`;
         }
     }

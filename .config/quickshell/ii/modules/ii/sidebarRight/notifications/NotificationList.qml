@@ -39,7 +39,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.bottom: statusRow.top
+        anchors.bottom: terminalSection.top
         anchors.bottomMargin: 5
 
         clip: true
@@ -127,9 +127,7 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 StyledText {
-                    text: Translation.tr("%1 of the last %2")
-                        .arg(Notifications.history.length)
-                        .arg(Notifications.historyMax)
+                    text: Translation.tr("%1 shown").arg(Notifications.historyWithTerminal.length)
                     font.pixelSize: Appearance.font.pixelSize.smallest
                     color: Appearance.colors.colSubtext
                 }
@@ -141,7 +139,7 @@ Item {
                 Layout.fillHeight: true
                 clip: true
                 spacing: 4
-                model: Notifications.historyNewestFirst
+                model: Notifications.historyWithTerminal
 
                 delegate: Rectangle {
                     id: historyRow
@@ -216,12 +214,101 @@ Item {
 
             StyledText {
                 Layout.fillWidth: true
-                visible: Notifications.history.length === 0
+                visible: Notifications.historyWithTerminal.length === 0
                 horizontalAlignment: Text.AlignHCenter
                 text: Translation.tr("Nothing yet. The notifications you get will show up here.")
                 font.pixelSize: Appearance.font.pixelSize.small
                 color: Appearance.colors.colSubtext
                 wrapMode: Text.Wrap
+            }
+        }
+    }
+
+    // ── Recent terminal notifications (expanded list only) ──────────────
+    Item {
+        id: terminalSection
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: statusRow.top
+        anchors.bottomMargin: visible ? 5 : 0
+        height: visible ? terminalColumn.implicitHeight : 0
+        visible: root.extended && !root.showingHistory && Notifications.terminalHistory.length > 0
+
+        ColumnLayout {
+            id: terminalColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            spacing: 4
+
+            StyledText {
+                Layout.fillWidth: true
+                text: Translation.tr("Recent terminal")
+                font.pixelSize: Appearance.font.pixelSize.smallest
+                color: Appearance.colors.colSubtext
+            }
+
+            Repeater {
+                model: Notifications.terminalHistoryNewestFirst
+                delegate: Rectangle {
+                    id: terminalRow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: terminalRowLayout.implicitHeight + 12
+                    radius: Appearance.rounding.small
+                    color: Appearance.colors.colLayer2
+
+                    RowLayout {
+                        id: terminalRowLayout
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        spacing: 8
+
+                        NotificationAppIcon {
+                            implicitSize: 26
+                            appIcon: terminalRow.modelData.appIcon ?? ""
+                            summary: terminalRow.modelData.summary ?? ""
+                            image: terminalRow.modelData.image ?? ""
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            StyledText {
+                                Layout.fillWidth: true
+                                text: terminalRow.modelData.summary
+                                    || terminalRow.modelData.appName
+                                    || ""
+                                font.pixelSize: Appearance.font.pixelSize.small
+                                font.weight: Font.Medium
+                                color: Appearance.colors.colOnLayer2
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                            }
+                            StyledText {
+                                Layout.fillWidth: true
+                                visible: text !== ""
+                                text: terminalRow.modelData.body ?? ""
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                color: Appearance.colors.colSubtext
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 1
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+                        }
+
+                        StyledText {
+                            Layout.alignment: Qt.AlignTop
+                            text: NotificationUtils.getFriendlyNotifTimeString(terminalRow.modelData.time)
+                            font.pixelSize: Appearance.font.pixelSize.smallest
+                            color: Appearance.colors.colSubtext
+                        }
+                    }
+                }
             }
         }
     }
@@ -292,7 +379,7 @@ Item {
             StyledToolTip {
                 text: root.showingHistory
                     ? Translation.tr("Back to the current notifications")
-                    : Translation.tr("Show the last %1 notifications").arg(Notifications.historyMax)
+                    : Translation.tr("Show recent notifications and terminal messages")
             }
         }
 

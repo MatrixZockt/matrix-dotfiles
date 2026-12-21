@@ -40,7 +40,7 @@ choice=$(printf '%s\n' \
     | fuzzel --dmenu --prompt="Window: ${title}  ") || exit 0
 
 case "$choice" in
-    'Close window')            dispatch 'hl.dsp.window.close()' ;;
+    'Close window')            dispatch '(closeFocusedWindowDeliberately and closeFocusedWindowDeliberately() or hl.dsp.window.close())' ;;
     'Minimize (hide)')         dispatch 'hl.dsp.window.move({ workspace = "special:minimized", follow = false })' ;;
     'Show minimized windows')  dispatch 'hl.dsp.workspace.toggle_special("minimized")' ;;
     'Maximize / restore')      dispatch 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })' ;;
@@ -48,5 +48,5 @@ case "$choice" in
     'Float / tile')            dispatch 'hl.dsp.window.float({ action = "toggle" })' ;;
     'Pin on all workspaces')   dispatch 'hl.dsp.window.pin()' ;;
     'Center on screen')        dispatch 'hl.dsp.window.center()' ;;
-    'Force kill (frozen app)') dispatch 'hl.dsp.window.kill()' ;;
+    'Force kill (frozen app)') dispatch '(killFocusedWindowDeliberately and killFocusedWindowDeliberately() or hl.dsp.window.kill())' ;;
 esac

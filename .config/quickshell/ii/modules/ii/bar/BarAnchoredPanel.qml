@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
+import qs
 import qs.services
 import qs.modules.common
 import qs.modules.common.functions
@@ -67,9 +68,32 @@ Scope {
         }
     }
 
+    // Put a covering fullscreen window back the way it was, a beat after the
+    // card is gone.
+    //
+    // Not in the same breath as `open = false`: the panel surface is still
+    // mapped at that instant, and the compositor is mid-way through the
+    // layout change the lowering caused. Restoring into that state lands the
+    // window in the tiler as an ordinary tiled window -- measured 2026-12-12:
+    // fs=2 became fs=0 at its old slot instead of fullscreen again. A short
+    // delay lets the unmap and the tiling settle first; the window is
+    // fullscreened from a quiet state and stays there.
+    Timer {
+        id: coverRestoreTimer
+        interval: 320
+        repeat: false
+        onTriggered: {
+            if (root.open)
+                return;
+            GlobalStates.restoreCoverAfterPanel();
+        }
+    }
+
     onOpenChanged: {
-        if (!root.open)
+        if (!root.open) {
+            coverRestoreTimer.restart();
             return;
+        }
         // Resolve the screen from the icon's window. Written out rather than
         // chained with `?.` because attached properties do not tolerate
         // optional chaining, and a throw here would leave the card with no
@@ -82,6 +106,12 @@ Scope {
             screen = null;
         }
         root.cardScreen = screen ?? root.fallbackScreen;
+        // A fullscreen client renders above ordinary windows, and on this build
+        // a click through it lands on the app rather than on a card drawn over
+        // it -- which is the reported "I am clicking through the sound popup".
+        // The covering window is lowered to a maximize for as long as the card
+        // is open, then restored on close.
+        GlobalStates.lowerCoverForPanel();
         root.opened();
         // (The FILES app used to be stood down from here -- `filemanager.sh
         // close` -- because it was a popup like this panel and only one of the

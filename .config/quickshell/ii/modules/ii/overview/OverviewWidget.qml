@@ -363,7 +363,7 @@ Item {
                                 Hyprland.dispatch(`hl.dsp.focus({window = "address:${windowData.address}"})`)
                                 event.accepted = true
                             } else if (event.button === Qt.MiddleButton) {
-                                Hyprland.dispatch(`hl.dsp.window.close({window = "address:${windowData.address}"})`)
+                                Hyprland.dispatch(`(closeWindowDeliberately and closeWindowDeliberately("${windowData.address}") or hl.dsp.window.close({ window = "address:${windowData.address}" }))`)
                                 event.accepted = true
                             }
                         }

@@ -1,0 +1,17 @@
+[Unit]
+Description=Check the HDA codec and the audio controller's power state every 5 minutes
+# The boot unit and the resume hook only fire once each. The codec on this
+# laptop has also died MID-SESSION (2026-12-12, 10:07, with no suspend
+# involved), and a dead codec is what turns into "no sound, YouTube stuck,
+# Thunderbird frozen" twenty minutes later. A periodic check is the only thing
+# that covers that window: hda-codec-watch is idempotent and costs a few
+# milliseconds when the codec is healthy.
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

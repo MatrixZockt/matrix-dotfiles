@@ -923,6 +923,20 @@ Item {
         }
         onExited: (code, status) => root.handleAdoptedClipboard(pasteAdoptProc.output, pasteAdoptProc.dest)
     }
+    // The image half of clipboard adoption: when the desktop clipboard holds a
+    // picture rather than files (a browser's "Copy image", an image viewer's
+    // copy), Ctrl+V in a folder writes it out as a real image file. Own
+    // process for the same reason pasteAdoptProc has one.
+    Process {
+        id: imagePasteProc
+        property string output: ""
+        property string dest: ""
+        command: []
+        stdout: StdioCollector {
+            onStreamFinished: imagePasteProc.output = String(this.text ?? "")
+        }
+        onExited: (code, status) => root.handlePastedImage(imagePasteProc.output, imagePasteProc.dest)
+    }
     Process {
         id: conflictProc
         property string output: ""
@@ -1489,10 +1503,16 @@ Item {
         // protocol). And "landed" is not the end of it -- see mtp-contents.
         if (mode === "mtp-mount") {
             root.statusNote = "";
+            const quiet = root.mtpAttemptQuiet;
+            root.mtpAttemptQuiet = false;
             if (code !== 0) {
-                root.notify(Translation.tr("Could not open the device"),
-                    root.firstLine(shellProc.output)
-                        || Translation.tr("Something else may already be reading it."), true);
+                // Silent when the attempt was ours (see mtpAttemptQuiet), and
+                // rate-limited when it was the person's own second click on a
+                // cable that is still not right.
+                if (!quiet)
+                    root.mtpNotice(Translation.tr("Could not open the device"),
+                        root.firstLine(shellProc.output)
+                            || Translation.tr("Something else may already be reading it."), true);
                 root.scanMtpDevices();
                 return;
             }
@@ -4076,6 +4096,8 @@ Item {
         delete retried[dir];
         root.mtpRetried = retried;
         root.statusNote = Translation.tr("Opening") + " " + root.mtpLabel(d) + "…";
+        // A person asked, so a failure is worth a card.
+        root.mtpAttemptQuiet = false;
         root.sh(root.mtpMountCmd("mount " + root.shq(dir) + " " + root.shq(d.name)),
             "mtp-mount", d.name);
     }
@@ -4158,8 +4180,9 @@ Item {
         root.mtpEmpty = Object.assign({}, root.mtpEmpty, { [at]: true });
         // Said out loud, once: the status line is easy to miss, and a phone
         // that lists nothing reads as the file manager being broken rather
-        // than as the phone withholding its storage.
-        root.notify(Translation.tr("Phone is not answering"),
+        // than as the phone withholding its storage. "Once" is mtpNotice's
+        // minute: a replug of the same phone is the same sentence.
+        root.mtpNotice(Translation.tr("Phone is not answering"),
             root.mtpUnlockHint(root.mtpDeviceByMount(at)), true);
     }
     function markMtpAnswering(dir) {
@@ -4178,6 +4201,8 @@ Item {
         if (!d) return;
         const dir = root.mtpMountPoint(d);
         root.statusNote = Translation.tr("Looking again for") + " " + root.mtpLabel(d) + "…";
+        // Nobody asked for this one, so it stays quiet if it fails.
+        root.mtpAttemptQuiet = true;
         // A fresh session, which is the only thing that can pick up a permission
         // granted late. Taking the old one down -- mount and mounter process
         // both, or the device stays claimed and the next mount comes up empty --
@@ -4192,6 +4217,38 @@ Item {
     // while a budget of three covers the half-minute it actually takes and still
     // stops. A person pressing Mount or the row again renews it.
     readonly property int mtpRetryLimit: 3
+    // ── ONE TOAST PER TROUBLE, AND NONE FOR A RETRY (2026-12-14) ──────────
+    //
+    // A cable that only half connects makes the phone appear and disappear a
+    // few times in a row. Each attempt that failed raised its own "Could not
+    // open the device" card, so one bad plug-in produced 3-5 of them, and the
+    // owner asked for one. Two rules fix it:
+    //
+    //   * a QUIET attempt says nothing. Every attempt this app makes by itself
+    //     -- the retry timer below, the revive of a dead session -- runs with
+    //     mtpAttemptQuiet set, and only a person pressing Mount or the row
+    //     (mountMtp) clears it. Nobody asked for a retry, so nobody is told
+    //     about it; the status line and the row still carry the reason.
+    //   * the SAME sentence is drawn at most once a minute (mtpNoticeGap), so
+    //     a cable that flaps ten times still costs one card, not ten. The
+    //     reason is what the card carries, and it does not change between
+    //     attempts on one flawed connection.
+    property bool mtpAttemptQuiet: false
+    property var mtpNoticedAt: ({})
+    readonly property int mtpNoticeGap: 60000
+    function mtpNotice(title, body, critical) {
+        // The TITLE is the key, not the sentence: the reason a mount failed
+        // can differ per attempt (busy, no answer, permission) while it is
+        // still one trouble with one cable, and a body-keyed limit would let
+        // each variant through. Titles here are per kind of trouble.
+        const key = String(title ?? "");
+        const now = Date.now();
+        if (now - Number(root.mtpNoticedAt[key] ?? 0) < root.mtpNoticeGap)
+            return false;
+        root.mtpNoticedAt = Object.assign({}, root.mtpNoticedAt, { [key]: now });
+        root.notify(title, body, critical);
+        return true;
+    }
     function scheduleMtpRetry(d) {
         if (!d) return;
         const dir = root.mtpMountPoint(d);
@@ -4789,8 +4846,10 @@ Item {
         const dir = (!p || p.length === 0)
             ? root.currentFolderPath()
             : (root.isDirPath(p) ? p : root.dirName(p));
+        // "asked": the user pressed "open in terminal", so a fullscreen app
+        // steps aside for it (see custom/general.lua).
         Quickshell.execDetached(["bash", Quickshell.shellPath("scripts/launch/open.sh"),
-            "Terminal", "kitty --directory " + root.shq(dir)]);
+            "Terminal", "kitty --directory " + root.shq(dir), "", "asked"]);
     }
     function showInfo(p) {
         const target = String(p ?? root.currentFolderPath());
@@ -5780,18 +5839,76 @@ Item {
     function handleAdoptedClipboard(output, dest) {
         root.pendingPasteDest = "";
         const list = root.parseAdoptedClipboard(String(output ?? ""));
+        const to = String(dest ?? "");
         if (list.length === 0) {
-            // Nothing on the desktop clipboard either. It used to clear the
-            // "Pasting…" note and stop, which is a keypress that leaves no
-            // trace anywhere -- the second half of "Ctrl+V does nothing".
-            // One line, and the same card a failed paste would raise.
-            root.statusNote = Translation.tr("Nothing to paste");
-            root.ipcSignalToast(Translation.tr("Nothing to paste"), "content_paste_off");
+            // No files on the clipboard. The clipboard may still hold an
+            // IMAGE (a copied picture from a browser or a viewer): paste that
+            // as a real image file in the destination folder.
+            root.pasteClipboardImage(to.length > 0 ? to : root.currentFolderPath());
             return;
         }
         root.clipboard = list;
-        const to = String(dest ?? "");
         root.pasteInto(to.length > 0 ? to : root.currentFolderPath());
+    }
+    // ── Pasting a copied image as a file ─────────────────────────────────
+    //
+    // The desktop clipboard can advertise a picture (image/png, image/jpeg,
+    // ...). wl-paste reads the bytes; this writes them to the folder as
+    // pasted-image-<date>-<time>.<ext>. The bytes go to a hidden .part file
+    // first and are renamed into place only when the read is complete, so a
+    // failed read never leaves a broken picture behind. A name that already
+    // exists gets -2, -3, ... appended.
+    function pasteClipboardImage(dest) {
+        const dir = String(dest ?? "").length > 0 ? String(dest) : root.pasteDestination();
+        if (root.mountForTransfer({ kind: "paste", path: dir })) return;
+        if (root.refuseDeviceDestination(dir)) return;
+        root.statusNote = Translation.tr("Pasting") + "…";
+        imagePasteProc.output = "";
+        imagePasteProc.dest = dir;
+        const script = [
+            "dest=\"$1\"",
+            "types=$(wl-paste --list-types 2>/dev/null)",
+            "mime=\"\"",
+            "for cand in png jpeg webp gif bmp tiff svg+xml; do",
+            "  if printf '%s\\n' \"$types\" | grep -qx \"image/$cand\"; then mime=\"image/$cand\"; break; fi",
+            "done",
+            "[ -n \"$mime\" ] || { echo NOTIMAGE; exit 0; }",
+            "ext=\"${mime#image/}\"",
+            "[ \"$ext\" = jpeg ] && ext=jpg",
+            "[ \"$ext\" = svg+xml ] && ext=svg",
+            "stamp=$(date +%Y%m%d-%H%M%S)",
+            "base=\"pasted-image-$stamp\"",
+            "name=\"$base.$ext\"; n=2",
+            "while [ -e \"$dest/$name\" ]; do name=\"$base-$n.$ext\"; n=$((n+1)); done",
+            "tmp=\"$dest/.$name.part\"",
+            "if wl-paste --no-newline --type \"$mime\" > \"$tmp\" 2>/dev/null && [ -s \"$tmp\" ]; then",
+            "  mv -f \"$tmp\" \"$dest/$name\" && printf 'OK\\t%s\\n' \"$name\" && exit 0",
+            "fi",
+            "rm -f \"$tmp\"",
+            "echo FAIL",
+        ].join("\n");
+        imagePasteProc.command = ["bash", "-c", script, "image-paste", dir];
+        imagePasteProc.running = false;
+        imagePasteProc.running = true;
+    }
+    function handlePastedImage(output, dest) {
+        const text = String(output ?? "").trim();
+        if (text.startsWith("OK\t")) {
+            const name = text.slice(3);
+            root.refresh();
+            root.statusNote = Translation.tr("Image pasted") + ": " + name;
+            root.ipcSignalToast(Translation.tr("Image pasted"), "image");
+            return;
+        }
+        if (text === "FAIL") {
+            root.refresh();
+            root.statusNote = Translation.tr("Could not paste image");
+            root.ipcSignalToast(Translation.tr("Could not paste image"), "content_paste_off");
+            return;
+        }
+        // No image type on the clipboard either: nothing to paste.
+        root.statusNote = Translation.tr("Nothing to paste");
+        root.ipcSignalToast(Translation.tr("Nothing to paste"), "content_paste_off");
     }
     function pasteInto(dir) {
         const dest = String(dir ?? "").length > 0 ? String(dir) : root.pasteDestination();
@@ -11573,9 +11690,17 @@ Item {
                             }
                             StyledText {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredWidth: 0
                                 text: modelData.label
                                 font.pixelSize: Appearance.font.pixelSize.smaller
                                 color: modelData.enabled ? Appearance.colors.colOnLayer0 : Appearance.m3colors.m3outline
+                                // One line, cut with an ellipsis at the row's edge:
+                                // a long label ("Rewind delete — <file name>") used
+                                // to paint straight out of the 258px popup.
+                                wrapMode: Text.NoWrap
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
                             }
                         }
                         MouseArea {

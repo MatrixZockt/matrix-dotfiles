@@ -20,3 +20,4 @@ StatTile 1.0 StatTile.qml
 SettingsAppContent 1.0 SettingsAppContent.qml
 SettingsSearchBox 1.0 SettingsSearchBox.qml
 SettingsShellNew 1.0 SettingsShellNew.qml
+SoundDeviceRow 1.0 SoundDeviceRow.qml

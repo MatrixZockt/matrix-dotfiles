@@ -28,9 +28,14 @@
 #        for what each mode means. There is no second policy table here.
 #
 #            profile       fan mode    cap            turbo
-#            power-saver   battery     20 /  30 W     off
+#            power-saver   quiet       35 /  45 W     on
 #            balanced      quiet       35 /  45 W     on
 #            performance   noisy       vendor (120/160)
+#
+#            Eco uses the same CPU limits as balanced (requested 2026-12-16:
+#            the old 20/30 W turbo-off cap made the desktop lag on battery).
+#            Eco still saves power through the 60 Hz panel and the power-saver
+#            platform profile; it just no longer starves the CPU.
 #
 #     2. THE PANEL REFRESH. A panel can advertise a wide refresh range while
 #        DRM exposes a single mode, so a compositor monitor rule cannot reach a
@@ -49,10 +54,9 @@
 #     3. THE CLOCK POLICY (EPP), which nothing on this machine used to set
 #        per mode: the profile moved EPP, but the boost toggle did not touch
 #        it at all, and power-saver plus boost-on fought over the machine's
-#        speed. The rule is one line: power-saver -> power (always, the mode
-#        was picked to be cool); otherwise profile == performance OR the
-#        shell's boost toggle (performanceMode) -> performance; else the
-#        profile's own PPD value. It drives energy_performance_preference
+#        speed. Power-saver now uses balance_performance (the same as
+#        balanced) so Eco does not lag on battery; performance or the
+#        shell's boost toggle (performanceMode) still picks performance. It drives energy_performance_preference
 #        through the power helper's narrow `epp` op -- never the governor:
 #        pinning scaling_governor to performance locks EPP and makes every
 #        power-profiles-daemon profile switch fail with EBUSY (measured
@@ -83,7 +87,7 @@ BAT_PATH="${BAT_PATH:-/sys/class/power_supply/BAT0}"
 RAPL="/sys/class/powercap/intel-rapl:0"
 NO_TURBO="/sys/devices/system/cpu/intel_pstate/no_turbo"
 
-ELEVATE="/usr/local/sbin/power-helper"
+ELEVATE="/usr/local/sbin/razer-cc-elevate"
 II_CONFIG="$HOME_DIR/.config/illogical-impulse/config.json"
 # The output and its mode are DISCOVERED, not assumed: this ran for one laptop
 # panel at one resolution, which meant every other machine got a monitor rule
@@ -144,15 +148,19 @@ case "${BAT_PATH:-}" in ''|*[!A-Za-z0-9_./-]*) BAT_PATH="/sys/class/power_supply
 # profile -> fan mode. The fan modes are the app's own; see FAN_POWER_POLICY
 # in the vendor app. "noisy" and "default" both mean "vendor limits".
 declare -A FANMODE_FOR=(
-    ["power-saver"]="battery"
+    ["power-saver"]="quiet"
     ["balanced"]="quiet"
     ["performance"]="noisy"
 )
 
 # profile -> panel refresh. Only power-saver drops the panel; the others ask
 # for the panel's preferred mode, which is the 240 Hz the EDID advertises.
+# Eco used to drop the panel to 60 Hz. On this 240 Hz panel that reads as
+# "the screen is lagging", which is exactly how the user reported Eco, so
+# every profile now asks for the panel's preferred mode (240 Hz) and Eco saves
+# power on the CPU cap alone.
 declare -A REFRESH_FOR=(
-    ["power-saver"]="60"
+    ["power-saver"]="preferred"
     ["balanced"]="preferred"
     ["performance"]="preferred"
 )
@@ -162,7 +170,7 @@ declare -A REFRESH_FOR=(
 # for; every other case lands on exactly the value PPD just wrote, which the
 # no-op check in apply_epp turns into no pkexec at all.
 declare -A EPP_FOR=(
-    ["power-saver"]="power"
+    ["power-saver"]="balance_performance"
     ["balanced"]="balance_performance"
     ["performance"]="performance"
 )
@@ -234,6 +242,19 @@ ppd_profile() {
     powerprofilesctl get 2>/dev/null || echo balanced
 }
 
+# The profile the shell's own performance mode asks for. Eco and Performance
+# are the user's explicit choices and must survive on AC and on battery alike;
+# only "default" (the shell's Normal) follows the charger. This used to be a
+# bare AC rule that forced balanced on AC, so picking Eco on AC silently did
+# nothing -- the profile was snapped back and the mode read as broken.
+desired_profile() {
+    case "$(ii_read_power_mode)" in
+        eco)               echo power-saver ;;
+        performance|boost) echo performance ;;
+        *)                 [ "$(ac_now)" = 1 ] && echo balanced || echo power-saver ;;
+    esac
+}
+
 live_cap() {
     # (pl1, pl2, turbo) as the hardware holds them right now.
     local p1 p2 nt
@@ -255,6 +276,27 @@ try:
 except Exception:
     print("default")
 PY
+}
+
+ii_read_power_mode() {
+    # The shell's own key: battery.powerMode. "default" means balanced there.
+    python3 - "$II_CONFIG" <<'PY' 2>/dev/null
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(d.get("battery", {}).get("powerMode", "default"))
+except Exception:
+    print("default")
+PY
+}
+
+ii_fanmode_app_managed() {
+    # Auto (default) and Manual are owned by Razer Command Center: Auto follows
+    # AC/battery there, and Manual follows the app's slider. Overwriting either
+    # here would undo the user's choice and fight the app's own cap enforcer.
+    local m
+    m="$(ii_read_fanmode)"
+    [ "$m" = "default" ] || [ "$m" = "manual" ]
 }
 
 ii_read_power_defaults() {
@@ -333,7 +375,7 @@ PY
 # tick is skipped -- the INTERVAL loop comes back seconds later and applies the
 # cap for real once logind has the session active again.
 #
-# The action probed is org.hyprland.powerhelper rather than fan or decode,
+# The action probed is org.matrix.razercc.nvidia rather than fan or decode,
 # because all three carry the same exec.path annotation and polkit resolves
 # that to ONE of them: the dialog raised for a `pwrlimit` call at 11:09:26 was
 # titled "Writing the NVIDIA power-management settings". Probing the action
@@ -344,13 +386,13 @@ PY
 # a broken install (rule or policy missing). A background daemon must not paper
 # over that with a password box, so it says so in the journal once a minute and
 # keeps probing: a repaired install recovers on its own. The fix is
-# extras/etc/polkit-1/rules.d/60-powerhelper.rules, deployed by `make install`.
+# the org.matrix.razercc policy in /usr/share/polkit-1/actions/.
 GRANT_WAIT_MAX=12          # ~60 s at the default 5 s tick
 grant_misses=0
 
 grant_ready() {
     command -v pkcheck >/dev/null 2>&1 || return 0   # cannot ask: old behaviour
-    pkcheck --action-id org.hyprland.powerhelper --process $$ >/dev/null 2>&1
+    pkcheck --action-id org.matrix.razercc.nvidia --process $$ >/dev/null 2>&1
 }
 
 elevation_ready() {
@@ -365,7 +407,7 @@ elevation_ready() {
         log "polkit grant not in force yet (session settling after wake/login) - waiting, no prompt"
     elif [ "$grant_misses" -gt "$GRANT_WAIT_MAX" ] \
         && [ $(( (grant_misses - GRANT_WAIT_MAX) % GRANT_WAIT_MAX )) -eq 0 ]; then
-        log "polkit grant still not in force after ${GRANT_WAIT_MAX} ticks - check extras/etc/polkit-1/rules.d/60-powerhelper.rules is installed; not prompting"
+        log "polkit grant still not in force after ${GRANT_WAIT_MAX} ticks - check the org.matrix.razercc polkit policy is installed; not prompting"
     fi
     return 1
 }
@@ -566,23 +608,61 @@ set_profile() {
     fi
 }
 
-# Apply everything a profile implies. Called on every profile change.
-converge() {
-    local profile mode pl1 pl2 turbo defaults
-    profile="$(ppd_profile)"
+# Compute what a profile asks for, without touching hardware. Sets the P_*
+# globals so converge() and the loop's drift check use one policy table.
+policy_values() {
+    local profile="$1" mode defaults
     mode="${FANMODE_FOR[$profile]:-quiet}"
-
+    # A Quiet the user picked stays Quiet in every profile. Without this, the
+    # profile mapping above would turn Performance back into "noisy" (vendor
+    # limits) and quietly undo the choice on every profile switch.
+    if [ "$(ii_read_fanmode)" = "quiet" ]; then
+        mode="quiet"
+    fi
+    P_FANMODE="$mode"
     case "$mode" in
-        battery) pl1=20; pl2=30; turbo=0 ;;
-        quiet)   pl1=35; pl2=45; turbo=1 ;;
+        battery) P_PL1=20; P_PL2=30; P_TURBO=0 ;;
+        # Quiet follows the shell's performance mode, and must match
+        # FAN_QUIET_TIERS in razer-command-center -- that app re-asserts the
+        # cap FROM battery.fanMode, so a disagreement is a fight every
+        # REFRESH_CHECK seconds:
+        #   eco -> super quiet, balanced -> normal, performance -> boost,
+        #   all still under Auto's 35/45 W on AC. Turbo stays off: it was
+        #   what made AC loud at any cap.
+        quiet)   case "$profile" in
+                     power-saver) P_PL1=15; P_PL2=20 ;;
+                     performance) P_PL1=28; P_PL2=38 ;;
+                     *)           P_PL1=20; P_PL2=30 ;;
+                 esac
+                 # Turbo only in Performance (boost) on AC. Eco and Balanced
+                 # keep it off on cable, and Performance on battery keeps it
+                 # off too (owner's rule; must match quiet_tier() in the app).
+                 if [ "$profile" = "performance" ] && [ "$(ac_now)" = 1 ]; then
+                     P_TURBO=1
+                 else
+                     P_TURBO=0
+                 fi ;;
         *)       defaults="$(ii_read_power_defaults)"
                  if [ -n "$defaults" ]; then
-                     set -- $defaults; pl1="$1"; pl2="$2"; turbo="$3"
+                     set -- $defaults; P_PL1="$1"; P_PL2="$2"; P_TURBO="$3"
                  else
-                     pl1="$VENDOR_PL1"; pl2="$VENDOR_PL2"; turbo="$VENDOR_TURBO"
-                     log "vendor limits never captured - applying the documented ones"
+                     P_PL1="$VENDOR_PL1"; P_PL2="$VENDOR_PL2"; P_TURBO="$VENDOR_TURBO"
                  fi ;;
     esac
+    P_EPP="${EPP_FOR[$profile]:-balance_performance}"
+    if [ "$profile" != "power-saver" ]; then
+        [ "$profile" = "performance" ] && P_EPP="performance"
+        [ "$(ii_read_perfmode)" = "1" ] && P_EPP="performance"
+    fi
+    P_REFRESH="${REFRESH_FOR[$profile]:-preferred}"
+}
+
+# Apply everything a profile implies. Called on every profile change.
+converge() {
+    local profile mode pl1 pl2 turbo cur_mode
+    profile="$(ppd_profile)"
+    policy_values "$profile"
+    mode="$P_FANMODE"; pl1="$P_PL1"; pl2="$P_PL2"; turbo="$P_TURBO"
 
     log "profile=$profile -> fan mode=$mode cap=$pl1/$pl2 W turbo=$([ "$turbo" = 1 ] && echo on || echo off)"
 
@@ -592,56 +672,41 @@ converge() {
     # `[ -n "$pl1" ]` guard as the cap, which is how a profile change could
     # leave the machine on the previous mode with nothing recorded but a line
     # about vendor limits.
-    local cur_mode
     cur_mode="$(ii_read_fanmode)"
-    if [ "$cur_mode" != "$mode" ]; then
-        if [ "$DRY_RUN" = 1 ]; then
-            log "DRY-RUN would set fanMode $cur_mode -> $mode"
-        elif ii_write_fanmode "$mode"; then
-            log "fanMode $cur_mode -> $mode (the app now re-asserts this cap)"
-        else
-            log "could not write fanMode; applying the cap anyway"
+    if ii_fanmode_app_managed; then
+        log "fanMode=$cur_mode is managed by Razer Command Center; leaving fan mode and CPU cap alone"
+    else
+        if [ "$cur_mode" != "$mode" ]; then
+            if [ "$DRY_RUN" = 1 ]; then
+                log "DRY-RUN would set fanMode $cur_mode -> $mode"
+            elif ii_write_fanmode "$mode"; then
+                log "fanMode $cur_mode -> $mode (the app now re-asserts this cap)"
+            else
+                log "could not write fanMode; applying the cap anyway"
+            fi
         fi
+
+        apply_cap "$pl1" "$pl2" "$turbo"
     fi
 
-    apply_cap "$pl1" "$pl2" "$turbo"
-
-    # The governor follows the profile OR the shell's boost toggle: either
-    # one asking for speed is enough to get it, and neither being on is what
-    # hands the clock policy back to powersave (and to PPD's EPP). The boost
-    # toggle also converges directly from scripts/performance/apply.sh, so a
-    # flip lands now instead of waiting for the profile poll.
-    #
-    # Power-saver wins outright, even over the boost toggle: "reverted to
-    # power save when in power save mode" is the rule the mode was picked for
-    # (on battery the OR above would otherwise pin performance and burn the
-    # pack with the machine asking to be cool). Speed needs both: no eco
-    # profile, and either the performance profile or boost on.
     # The clock policy follows the profile OR the shell's boost toggle,
     # through EPP (see apply_epp for why it is never the governor). The boost
     # toggle also converges directly from scripts/performance/apply.sh, so a
     # flip lands now instead of waiting for the profile poll.
     #
-    # Power-saver wins outright, even over the boost toggle: "reverted to
-    # power save when in power save mode" is the rule the mode was picked for
-    # (on battery the OR below would otherwise run performance and burn the
-    # pack while the machine is asking to be cool). Speed otherwise needs
-    # either the performance profile or boost on; plain balanced with boost
-    # off lands on PPD's own balance_performance.
-    local epp="${EPP_FOR[$profile]:-balance_performance}"
-    if [ "$profile" != "power-saver" ]; then
-        [ "$profile" = "performance" ] && epp="performance"
-        [ "$(ii_read_perfmode)" = "1" ] && epp="performance"
-    fi
-    apply_epp "$epp"
+    # Power-saver still wins over the boost toggle: "reverted to power save
+    # when in power save mode" is the rule the mode was picked for (on battery
+    # the OR below would otherwise pin performance and burn the pack). Eco now
+    # keeps balance_performance EPP (same as balanced) so it does not lag.
+    apply_epp "$P_EPP"
 
-    apply_refresh "${REFRESH_FOR[$profile]:-preferred}"
+    apply_refresh "$P_REFRESH"
 }
 
 # ── one-shot report ─────────────────────────────────────────────────────────
 if [ "$STATUS_ONLY" = 1 ]; then
     profile="$(ppd_profile)"
-    [ "$(ac_now)" = 1 ] && want_profile=balanced || want_profile=power-saver
+    want_profile="$(desired_profile)"
     echo "AC                : $(ac_now) ($(readfile "$AC_PATH"))  (1 = plugged in)"
     echo "battery           : $(battery_state)"
     echo "power profile     : $profile   (auto rule on this AC state: $want_profile)"
@@ -703,11 +768,9 @@ log "start: profile=$last_profile ac=$last_ac battery=$(battery_state)"
 # Align the caps and the refresh with whatever profile we start under. Do NOT
 # force the profile itself here beyond the AC rule: an explicit choice made
 # before login is the owner's.
-if [ "$last_ac" = 1 ] && [ "$last_profile" = "power-saver" ]; then
-    set_profile balanced && last_profile="$(ppd_profile)"
-elif [ "$last_ac" = 0 ] && [ "$last_profile" != "power-saver" ]; then
-    set_profile power-saver && last_profile="$(ppd_profile)"
-fi
+# The profile is NOT forced here. The shell and the app own the choice, and
+# a restart used to snap an explicit Eco or Performance back to balanced
+# (the config key lags PPD by a moment, so this read could be stale). 
 converge
 
 tick=0
@@ -719,7 +782,12 @@ while :; do
     if [ "$ac" != "$last_ac" ]; then
         log "AC changed: $([ "$last_ac" = 1 ] && echo 'on AC -> unplugged' || echo 'on battery -> plugged in')"
         last_ac="$ac"
-        if [ "$ac" = 1 ]; then set_profile balanced; else set_profile power-saver; fi
+        # Follow the charger only for the shell's Normal mode. An explicit
+        # Eco / Performance survives plugging and unplugging, which is what
+        # "eco should still be usable on battery" asks for.
+        if [ "$(ii_read_power_mode)" = "default" ]; then
+            [ "$ac" = 1 ] && set_profile balanced || set_profile power-saver
+        fi
         last_profile="$(ppd_profile)"
         converge
         continue
@@ -734,8 +802,23 @@ while :; do
     fi
 
     # Drift check: `hyprctl reload` resets the output to the config's rule,
-    # which silently undoes a 60 Hz panel for the rest of the session.
+    # which silently undoes a 60 Hz panel for the rest of the session. PPD can
+    # also rewrite EPP to its own profile value (power for power-saver) on
+    # resume, and the startup converge can run before logind grants polkit, so
+    # re-assert the cap and EPP here as well when they have drifted.
     if [ $((tick % (REFRESH_CHECK / INTERVAL > 0 ? REFRESH_CHECK / INTERVAL : 1))) -eq 0 ]; then
-        apply_refresh "${REFRESH_FOR[$profile]:-preferred}" >/dev/null 2>&1 || true
+        policy_values "$profile"
+        if ! ii_fanmode_app_managed; then
+            cur_cap="$(live_cap)"
+            want_cap="$P_PL1 $P_PL2 $([ "$P_TURBO" = 1 ] && echo on || echo off)"
+            if [ "$cur_cap" != "$want_cap" ]; then
+                apply_cap "$P_PL1" "$P_PL2" "$P_TURBO" || true
+            fi
+        fi
+        cur_epp="$(readfile /sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference)"
+        if [ "$cur_epp" != "$P_EPP" ]; then
+            apply_epp "$P_EPP" || true
+        fi
+        apply_refresh "$P_REFRESH" >/dev/null 2>&1 || true
     fi
 done

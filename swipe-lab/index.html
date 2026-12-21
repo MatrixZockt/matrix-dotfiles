@@ -1,0 +1,848 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swipe Behaviour Lab</title>
+<style>
+  :root {
+    --bg: #11100e;
+    --panel: #191714;
+    --panel-2: #211e1a;
+    --line: rgba(255, 236, 210, 0.12);
+    --line-strong: rgba(255, 236, 210, 0.24);
+    --ink: #f2eadf;
+    --muted: #9d9488;
+    --accent: #ff8552;
+    --accent-soft: rgba(255, 133, 82, 0.16);
+    --gold: #f3c677;
+    --blue: #83b7ff;
+    --green: #86d6a5;
+    --shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+    --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background:
+      radial-gradient(1100px 600px at 12% -10%, rgba(255, 133, 82, 0.09), transparent 60%),
+      radial-gradient(900px 500px at 100% 110%, rgba(131, 183, 255, 0.06), transparent 60%),
+      var(--bg);
+    color: var(--ink);
+    font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; }
+  .app-shell { max-width: 1480px; margin: 0 auto; padding: 28px clamp(16px, 3vw, 44px) 52px; }
+
+  header.top {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 24px; flex-wrap: wrap; margin-bottom: 22px;
+  }
+  .eyebrow {
+    font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace;
+    text-transform: uppercase; letter-spacing: 0.18em; font-size: 11px;
+    color: var(--accent); margin: 0 0 8px;
+  }
+  h1 {
+    margin: 0; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-weight: 500; font-size: clamp(30px, 4vw, 48px); letter-spacing: -0.02em; line-height: 1.03;
+  }
+  .sub { color: var(--muted); max-width: 62ch; margin: 10px 0 0; font-size: 14.5px; }
+  .progress-wrap { min-width: 240px; }
+  .progress-meta {
+    display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px;
+    font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace; font-size: 11.5px; color: var(--muted);
+  }
+  .progress-meta strong { color: var(--gold); font-weight: 500; }
+  .progress-bar { height: 5px; background: rgba(255,255,255,0.08); border-radius: 99px; overflow: hidden; }
+  .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--gold)); transition: width 500ms var(--ease); }
+
+  .layout {
+    display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 22px; align-items: start;
+  }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } .levels-panel { position: static !important; max-height: none !important; } }
+
+  .panel {
+    background: linear-gradient(180deg, rgba(255,255,255,0.025), transparent 40%), var(--panel);
+    border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow);
+  }
+  .levels-panel { position: sticky; top: 18px; max-height: calc(100vh - 36px); display: flex; flex-direction: column; overflow: hidden; }
+  .levels-head { padding: 16px 16px 12px; border-bottom: 1px solid var(--line); }
+  .levels-head h2 { margin: 0 0 10px; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .group-select {
+    width: 100%; background: var(--panel-2); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 10px; font-size: 12.5px; outline: none;
+  }
+  .group-select:focus { border-color: var(--accent); }
+  .levels-list { overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .level-item {
+    display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+    background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 9px;
+    padding: 7px 9px; font-size: 12.5px; transition: background 180ms var(--ease), color 180ms var(--ease), border-color 180ms var(--ease);
+  }
+  .level-item:hover { background: rgba(255,255,255,0.04); color: var(--ink); }
+  .level-item.current { background: var(--accent-soft); border-color: rgba(255,133,82,0.35); color: var(--ink); }
+  .level-item.done .dot { background: var(--green); border-color: var(--green); }
+  .level-item .dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--line-strong); flex: 0 0 auto; }
+  .level-item .n { font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace; font-size: 10.5px; opacity: 0.7; min-width: 24px; }
+  .level-item .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .main-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  .scenario-head { padding: 22px 24px 18px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  .scenario-head h2 { margin: 4px 0 0; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; font-weight: 500; font-size: clamp(22px, 2.5vw, 32px); letter-spacing: -0.01em; }
+  .scenario-note { color: var(--muted); font-size: 13.5px; margin-top: 7px; max-width: 68ch; }
+  .badge-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .badge {
+    font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace; font-size: 11px; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--gold); border: 1px solid rgba(243,198,119,0.3);
+    background: rgba(243,198,119,0.08); padding: 5px 9px; border-radius: 99px; white-space: nowrap;
+  }
+  .badge.accent { color: var(--accent); border-color: rgba(255,133,82,0.35); background: var(--accent-soft); }
+
+  .stages {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 20px 24px 24px;
+  }
+  @media (max-width: 800px) { .stages { grid-template-columns: 1fr; } }
+  .stage-card { min-width: 0; }
+  .stage-label { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; gap: 10px; }
+  .stage-label h3 { margin: 0; font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .stage-hint { font-size: 11.5px; color: var(--muted); }
+  .stage {
+    position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: 14px;
+    background:
+      linear-gradient(rgba(255,236,210,0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,236,210,0.045) 1px, transparent 1px),
+      #0d0c0b;
+    background-size: 10% 10%, 10% 10%, auto;
+    border: 1px solid var(--line-strong); overflow: hidden; user-select: none; touch-action: none;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,0.5), inset 0 24px 60px rgba(0,0,0,0.28);
+  }
+  .stage.result { background-color: #0c1012; }
+  .box {
+    position: absolute; min-width: 0; min-height: 0; border-radius: 10px;
+    background: linear-gradient(160deg, #2b2722, #1d1a17);
+    border: 1px solid var(--line-strong);
+    display: flex; align-items: center; justify-content: center;
+    color: #e7dfd2; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-size: clamp(18px, 3vw, 32px); box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+    transition: left 360ms var(--ease), top 360ms var(--ease), width 360ms var(--ease), height 360ms var(--ease), border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
+    overflow: hidden;
+  }
+  .box::after {
+    content: attr(data-id); position: absolute; left: 8px; top: 6px; font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace;
+    font-size: 10px; letter-spacing: 0.08em; color: rgba(242,234,223,0.45);
+  }
+  .box .label { pointer-events: none; letter-spacing: 0.03em; }
+  .box.active {
+    border-color: var(--accent);
+    background: linear-gradient(160deg, #4a2a1b, #2a1b15);
+    box-shadow: 0 0 0 1px var(--accent), 0 0 34px rgba(255,133,82,0.35), 0 8px 24px rgba(0,0,0,0.25);
+  }
+  .box.hover-demo { border-color: var(--gold); }
+  .arrow-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+  .swipe-arrow {
+    position: absolute; width: 110px; height: 44px;
+    left: var(--ax); top: var(--ay); transform: translate(-50%, -50%) rotate(var(--rot));
+    filter: drop-shadow(0 3px 12px rgba(255,133,82,0.45));
+    transition: left 400ms var(--ease), top 400ms var(--ease);
+  }
+  .swipe-arrow svg { width: 100%; height: 100%; display: block; }
+  .arrow-caption {
+    position: absolute; left: var(--ax); top: calc(var(--ay) + 36px); transform: translateX(-50%);
+    font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace; font-size: 10.5px; letter-spacing: 0.1em;
+    color: var(--accent); text-transform: uppercase; white-space: nowrap;
+    background: rgba(17,16,14,0.8); border: 1px solid rgba(255,133,82,0.35); padding: 3px 7px; border-radius: 99px;
+  }
+
+  .result .box { cursor: grab; transition: border-color 160ms ease, box-shadow 160ms ease; }
+  .result .box.dragging { cursor: grabbing; border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue), 0 0 28px rgba(131,183,255,0.3); z-index: 20; opacity: 0.96; }
+  .result .box .resize {
+    position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; cursor: nwse-resize;
+    background: linear-gradient(135deg, transparent 48%, rgba(242,234,223,0.5) 50%, rgba(242,234,223,0.5) 56%, transparent 58%, transparent 68%, rgba(242,234,223,0.5) 70%, rgba(242,234,223,0.5) 76%, transparent 78%);
+  }
+  .result .box.active-target { border-color: rgba(255,133,82,0.55); }
+  .ghost-guide { position: absolute; background: rgba(131,183,255,0.12); pointer-events: none; display: none; }
+  .empty-stage-note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; letter-spacing: 0.03em; pointer-events: none; }
+
+  .controls {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 16px 24px 20px; border-top: 1px solid var(--line);
+  }
+  .controls-left, .controls-right { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .btn {
+    border: 1px solid var(--line-strong); background: rgba(255,255,255,0.035); color: var(--ink);
+    border-radius: 10px; padding: 9px 14px; font-size: 13px; transition: transform 160ms var(--ease), background 160ms var(--ease), border-color 160ms var(--ease);
+  }
+  .btn:hover { background: rgba(255,255,255,0.08); border-color: rgba(255,236,210,0.4); }
+  .btn:active { transform: translateY(1px) scale(0.99); }
+  .btn:focus-visible, select:focus-visible, .level-item:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #1b120d; font-weight: 600; }
+  .btn.primary:hover { background: #ff9a6e; }
+  .btn.ghost { background: transparent; color: var(--muted); }
+  .btn.ghost:hover { color: var(--ink); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .save-state { font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace; font-size: 11.5px; color: var(--muted); }
+  .save-state.ok { color: var(--green); }
+  .save-state.err { color: #ff8a8a; }
+
+  .tip { display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; border: 1px dashed var(--line-strong); border-radius: 12px; color: var(--muted); font-size: 12.5px; background: rgba(255,255,255,0.02); }
+  .tip strong { color: var(--ink); font-weight: 600; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-family: "Berkeley Mono", "SFMono-Regular", Consolas, monospace; font-size: 11px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .swatch.orange { background: var(--accent); }
+  .swatch.blue { background: var(--blue); }
+
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(8,7,6,0.78); display: none; align-items: center; justify-content: center; padding: 20px; z-index: 50; }
+  .modal-backdrop.open { display: flex; }
+  .modal { width: min(720px, 100%); max-height: 86vh; overflow: auto; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 18px; padding: 24px; box-shadow: var(--shadow); }
+  .modal h2 { margin: 0 0 8px; font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; font-weight: 500; font-size: 30px; }
+  .modal pre { background: #0d0c0b; border: 1px solid var(--line); border-radius: 12px; padding: 14px; overflow: auto; max-height: 40vh; font-size: 11.5px; color: #cfc6b9; }
+  @media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="top">
+    <div>
+      <p class="eyebrow">Hyprland gesture lab</p>
+      <h1>Swipe Behaviour Lab</h1>
+      <p class="sub">Each level shows a terminal layout and one three-finger swipe. Rearrange the boxes on the right to show what should happen, then press Next. Your answers are saved to the local server.</p>
+    </div>
+    <div class="progress-wrap">
+      <div class="progress-meta"><span>Level <strong id="levelCounter">1 / 1</strong></span><span id="doneCount">0 answered</span></div>
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="panel levels-panel" aria-label="Levels">
+      <div class="levels-head">
+        <h2>Scenarios</h2>
+        <select class="group-select" id="groupSelect" aria-label="Scenario group"></select>
+      </div>
+      <div class="levels-list" id="levelsList"></div>
+    </aside>
+
+    <div class="main-col">
+      <section class="panel">
+        <div class="scenario-head">
+          <div>
+            <div class="badge-row">
+              <span class="badge accent" id="groupBadge">2×2 grid</span>
+              <span class="badge" id="swipeBadge">Swipe left on A</span>
+            </div>
+            <h2 id="scenarioTitle">Swipe left on box A</h2>
+            <p class="scenario-note" id="scenarioNote"></p>
+          </div>
+          <div class="legend">
+            <span><i class="swatch orange"></i>swiped box</span>
+            <span><i class="swatch blue"></i>drag / resize</span>
+          </div>
+        </div>
+
+        <div class="stages">
+          <div class="stage-card">
+            <div class="stage-label"><h3>Before · gesture</h3><span class="stage-hint">hovered box + swipe arrow</span></div>
+            <div class="stage" id="beforeStage" aria-label="Starting layout"></div>
+          </div>
+          <div class="stage-card">
+            <div class="stage-label"><h3>After · your result</h3><span class="stage-hint" id="resultHint">drag boxes · resize from bottom-right corner</span></div>
+            <div class="stage result" id="resultStage" aria-label="Your desired result"></div>
+          </div>
+        </div>
+
+        <div class="controls">
+          <div class="controls-left">
+            <button class="btn" id="prevBtn">← Back</button>
+            <button class="btn ghost" id="sameBtn">Same as before</button>
+            <button class="btn ghost" id="resetBtn">Reset result</button>
+          </div>
+          <div class="controls-right">
+            <span class="save-state" id="saveState">Not saved yet</span>
+            <button class="btn ghost" id="finishBtn">Finish</button>
+            <button class="btn primary" id="nextBtn">Next →</button>
+          </div>
+        </div>
+      </section>
+      <div class="tip">
+        <span aria-hidden="true">◈</span>
+        <div><strong>How to fill a level:</strong> read the arrow in the Before stage. In the After stage, drag boxes to new positions and use the small bottom-right corner to resize them. If nothing should move, press “Same as before”. Press <strong>Next</strong> to save and continue.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal">
+  <div class="modal">
+    <h2>All answers collected</h2>
+    <p class="sub" style="margin-top:0">They are stored in <code>swipe-lab/answers.json</code> on this machine. Copy the JSON below if you want to share it.</p>
+    <pre id="summaryJson"></pre>
+    <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px">
+      <button class="btn" id="closeModal">Close</button>
+      <button class="btn primary" id="copyJson">Copy JSON</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const N = 100;
+  const layouts = {
+    grid2x2: {
+      group: "2×2 grid",
+      boxes: [
+        { id: "A", label: "Terminal A", x: 0, y: 0, w: 50, h: 50 },
+        { id: "B", label: "Terminal B", x: 50, y: 0, w: 50, h: 50 },
+        { id: "C", label: "Terminal C", x: 0, y: 50, w: 50, h: 50 },
+        { id: "D", label: "Terminal D", x: 50, y: 50, w: 50, h: 50 }
+      ]
+    },
+    top2bottom1: {
+      group: "2 above · 1 below",
+      boxes: [
+        { id: "A", label: "Terminal A", x: 0, y: 0, w: 50, h: 50 },
+        { id: "B", label: "Terminal B", x: 50, y: 0, w: 50, h: 50 },
+        { id: "C", label: "Terminal C", x: 0, y: 50, w: 100, h: 50 }
+      ]
+    },
+    top1bottom2: {
+      group: "1 above · 2 below",
+      boxes: [
+        { id: "A", label: "Terminal A", x: 0, y: 0, w: 100, h: 50 },
+        { id: "B", label: "Terminal B", x: 0, y: 50, w: 50, h: 50 },
+        { id: "C", label: "Terminal C", x: 50, y: 50, w: 50, h: 50 }
+      ]
+    },
+    row3: {
+      group: "3 columns",
+      boxes: [
+        { id: "A", label: "Terminal A", x: 0, y: 0, w: 33.333, h: 100 },
+        { id: "B", label: "Terminal B", x: 33.333, y: 0, w: 33.333, h: 100 },
+        { id: "C", label: "Terminal C", x: 66.666, y: 0, w: 33.334, h: 100 }
+      ]
+    },
+    col3: {
+      group: "3 rows",
+      boxes: [
+        { id: "A", label: "Terminal A", x: 0, y: 0, w: 100, h: 33.333 },
+        { id: "B", label: "Terminal B", x: 0, y: 33.333, w: 100, h: 33.333 },
+        { id: "C", label: "Terminal C", x: 0, y: 66.666, w: 100, h: 33.334 }
+      ]
+    },
+    two: {
+      group: "2 columns",
+      boxes: [
+        { id: "A", label: "Terminal A", x: 0, y: 0, w: 50, h: 100 },
+        { id: "B", label: "Terminal B", x: 50, y: 0, w: 50, h: 100 }
+      ]
+    },
+    resized: {
+      group: "After an edge resize",
+      boxes: [
+        { id: "A", label: "Terminal A", x: 0, y: 0, w: 33.333, h: 50 },
+        { id: "B", label: "Terminal B", x: 33.333, y: 0, w: 66.667, h: 50 },
+        { id: "C", label: "Terminal C", x: 0, y: 50, w: 50, h: 50 },
+        { id: "D", label: "Terminal D", x: 50, y: 50, w: 50, h: 50 }
+      ]
+    }
+  };
+
+  const dirs = ["left", "right", "up", "down"];
+  const arrowText = { left: "←", right: "→", up: "↑", down: "↓" };
+  const dirLabel = { left: "left", right: "right", up: "up", down: "down" };
+  const dirRot = { right: 0, down: 90, left: 180, up: -90 };
+  const scenarios = [];
+
+  function addScenario(key, boxId, dir, note) {
+    const layout = layouts[key];
+    const box = layout.boxes.find(b => b.id === boxId);
+    scenarios.push({
+      id: scenarios.length + 1,
+      layoutKey: key,
+      group: layout.group,
+      boxes: layout.boxes.map(b => ({ ...b })),
+      boxId,
+      dir,
+      title: `Swipe ${dir} on box ${boxId}`,
+      note: note || defaultNote(layout, box, dir)
+    });
+  }
+
+  function defaultNote(layout, box, dir) {
+    const edge = isAtEdge(box, dir, layout);
+    const toward = neighborInDirection(layout.boxes, box, dir);
+    if (toward) return `Box ${box.id} is swiped ${dir} toward box ${toward.id}. Show the result you expect.`;
+    if (edge) return `Box ${box.id} is at the screen edge. A swipe ${dir} here should resize, not swap. Show the new sizes and positions.`;
+    return `Box ${box.id} is swiped ${dir} with no box directly beside it in that direction. Show what should happen.`;
+  }
+
+  function isAtEdge(box, dir, layout) {
+    const eps = 0.6;
+    if (dir === "left") return box.x <= eps;
+    if (dir === "right") return box.x + box.w >= 100 - eps;
+    if (dir === "up") return box.y <= eps;
+    if (dir === "down") return box.y + box.h >= 100 - eps;
+    return false;
+  }
+
+  function neighborInDirection(boxes, me, dir) {
+    const horizontal = dir === "left" || dir === "right";
+    const forward = dir === "right" || dir === "down";
+    let best = null, bestScore = Infinity;
+    for (const o of boxes) {
+      if (o.id === me.id) continue;
+      const overlap = horizontal
+        ? Math.min(me.y + me.h, o.y + o.h) - Math.max(me.y, o.y)
+        : Math.min(me.x + me.w, o.x + o.w) - Math.max(me.x, o.x);
+      if (overlap <= 3) continue;
+      const ahead = horizontal ? (forward ? o.x >= me.x + me.w - 1 : o.x + o.w <= me.x + 1)
+                               : (forward ? o.y >= me.y + me.h - 1 : o.y + o.h <= me.y + 1);
+      if (!ahead) continue;
+      const dist = horizontal
+        ? Math.abs((o.x + o.w / 2) - (me.x + me.w / 2))
+        : Math.abs((o.y + o.h / 2) - (me.y + me.h / 2));
+      const score = dist - 10000;
+      if (score < bestScore) { bestScore = score; best = o; }
+    }
+    return best;
+  }
+
+  // Complete set: every box × every direction in each layout.
+  for (const key of ["grid2x2", "top2bottom1", "top1bottom2", "row3", "col3", "two"]) {
+    for (const b of layouts[key].boxes) {
+      for (const d of dirs) addScenario(key, b.id, d);
+    }
+  }
+  // Extra checks after an edge resize.
+  for (const b of layouts.resized.boxes) {
+    for (const d of dirs) addScenario("resized", b.id, d, null);
+  }
+
+  const answers = {};
+  const STORAGE_KEY = "swipe-lab-answers-v1";
+  let index = 0;
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    Object.assign(answers, saved);
+  } catch (e) {}
+
+  const els = {
+    before: document.getElementById("beforeStage"),
+    result: document.getElementById("resultStage"),
+    title: document.getElementById("scenarioTitle"),
+    note: document.getElementById("scenarioNote"),
+    groupBadge: document.getElementById("groupBadge"),
+    swipeBadge: document.getElementById("swipeBadge"),
+    levelCounter: document.getElementById("levelCounter"),
+    doneCount: document.getElementById("doneCount"),
+    progressFill: document.getElementById("progressFill"),
+    groupSelect: document.getElementById("groupSelect"),
+    levelsList: document.getElementById("levelsList"),
+    saveState: document.getElementById("saveState"),
+    prev: document.getElementById("prevBtn"),
+    next: document.getElementById("nextBtn"),
+    same: document.getElementById("sameBtn"),
+    reset: document.getElementById("resetBtn"),
+    finish: document.getElementById("finishBtn"),
+    modal: document.getElementById("modal"),
+    summaryJson: document.getElementById("summaryJson"),
+    closeModal: document.getElementById("closeModal"),
+    copyJson: document.getElementById("copyJson")
+  };
+
+  const groups = [];
+  for (const s of scenarios) if (!groups.includes(s.group)) groups.push(s.group);
+
+  groups.forEach((g, i) => {
+    const opt = document.createElement("option");
+    opt.value = g;
+    opt.textContent = `${g} · ${scenarios.filter(s => s.group === g).length} levels`;
+    els.groupSelect.appendChild(opt);
+  });
+
+  els.groupSelect.addEventListener("change", () => {
+    const first = scenarios.findIndex(s => s.group === els.groupSelect.value);
+    if (first >= 0) go(first);
+  });
+
+  function cloneBoxes(boxes) { return boxes.map(b => ({ ...b })); }
+
+  function currentAnswerBoxes() {
+    const sc = scenarios[index];
+    const a = answers[sc.id];
+    return a && a.boxes ? cloneBoxes(a.boxes) : cloneBoxes(sc.boxes);
+  }
+
+  function setAnswerBoxes(boxes) {
+    const sc = scenarios[index];
+    const snapped = autoSnapBoxes(cloneBoxes(boxes));
+    const outcome = classifyOutcome(sc, snapped);
+    answers[sc.id] = { layout: sc.layoutKey, boxId: sc.boxId, dir: sc.dir, boxes: snapped, outcome, answered_at: new Date().toISOString() };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(answers));
+    renderMeta();
+  }
+
+  function renderBefore() {
+    const sc = scenarios[index];
+    els.before.innerHTML = "";
+    for (const b of sc.boxes) {
+      const el = document.createElement("div");
+      el.className = "box" + (b.id === sc.boxId ? " active" : "");
+      el.style.left = b.x + "%";
+      el.style.top = b.y + "%";
+      el.style.width = b.w + "%";
+      el.style.height = b.h + "%";
+      el.dataset.id = b.id;
+      el.innerHTML = `<span class="label">${b.id}</span>`;
+      els.before.appendChild(el);
+    }
+    const me = sc.boxes.find(b => b.id === sc.boxId);
+    const ax = me.x + me.w / 2;
+    const ay = me.y + me.h / 2;
+    const layer = document.createElement("div");
+    layer.className = "arrow-layer";
+    layer.style.setProperty("--ax", ax + "%");
+    layer.style.setProperty("--ay", ay + "%");
+    layer.style.setProperty("--rot", dirRot[sc.dir] + "deg");
+    layer.innerHTML = `
+      <div class="swipe-arrow" style="--ax:${ax}%;--ay:${ay}%;--rot:${dirRot[sc.dir]}deg">
+        <svg viewBox="0 0 110 44" aria-hidden="true">
+          <path d="M8 22 H86" stroke="#ff8552" stroke-width="5" stroke-linecap="round" fill="none"/>
+          <path d="M74 7 L100 22 L74 37 Z" fill="#ff8552"/>
+        </svg>
+      </div>
+      <div class="arrow-caption" style="--ax:${ax}%;--ay:${ay}%">swipe ${arrowText[sc.dir]} ${dirLabel[sc.dir]}</div>`;
+    els.before.appendChild(layer);
+  }
+
+  function renderResult() {
+    const sc = scenarios[index];
+    const boxes = currentAnswerBoxes();
+    els.result.innerHTML = "";
+    const ordered = [...boxes].sort((a, b) => (a.id === sc.boxId ? 1 : 0) - (b.id === sc.boxId ? 1 : 0));
+    for (const b of ordered) {
+      const el = document.createElement("div");
+      el.className = "box" + (b.id === sc.boxId ? " active-target" : "");
+      el.style.left = b.x + "%";
+      el.style.top = b.y + "%";
+      el.style.width = b.w + "%";
+      el.style.height = b.h + "%";
+      el.dataset.id = b.id;
+      el.innerHTML = `<span class="label">${b.id}</span><div class="resize" title="Drag to resize"></div>`;
+      els.result.appendChild(el);
+      attachDrag(el, b.id, boxes);
+      el.addEventListener("mouseenter", () => {
+        const beforeEl = els.before.querySelector(`.box[data-id="${b.id}"]`);
+        if (beforeEl) beforeEl.classList.add("hover-demo");
+      });
+      el.addEventListener("mouseleave", () => {
+        const beforeEl = els.before.querySelector(`.box[data-id="${b.id}"]`);
+        if (beforeEl) beforeEl.classList.remove("hover-demo");
+      });
+    }
+  }
+
+  let dragState = null;
+  const SNAPS = [0, 8.333, 16.667, 25, 33.333, 41.667, 50, 58.333, 66.667, 75, 83.333, 91.667, 100];
+  const SNAP_FRACTIONS = Array.from({ length: 13 }, (_, i) => Math.round((i * 100 / 12) * 1000) / 1000);
+  function nearestFraction(v) {
+    let best = SNAP_FRACTIONS[0], bd = Infinity;
+    for (const f of SNAP_FRACTIONS) { const d = Math.abs(f - v); if (d < bd) { bd = d; best = f; } }
+    return best;
+  }
+  function snapAxis(values) {
+    const sorted = [...values].sort((a, b) => a - b);
+    const clusters = [];
+    for (const v of sorted) {
+      if (clusters.length && Math.abs(v - clusters[clusters.length - 1][clusters[clusters.length - 1].length - 1]) <= 6) {
+        clusters[clusters.length - 1].push(v);
+      } else clusters.push([v]);
+    }
+    const map = new Map();
+    for (const c of clusters) {
+      const mean = c.reduce((a, b) => a + b, 0) / c.length;
+      const snapped = nearestFraction(mean);
+      for (const v of c) map.set(v, snapped);
+    }
+    return map;
+  }
+  function autoSnapBoxes(boxes) {
+    const xs = [], ys = [];
+    for (const b of boxes) { xs.push(b.x, b.x + b.w); ys.push(b.y, b.y + b.h); }
+    const mx = snapAxis(xs), my = snapAxis(ys);
+    return boxes.map(b => {
+      let x1 = mx.get(b.x), x2 = mx.get(b.x + b.w);
+      let y1 = my.get(b.y), y2 = my.get(b.y + b.h);
+      if (x2 <= x1) x2 = Math.min(100, x1 + 8.333);
+      if (y2 <= y1) y2 = Math.min(100, y1 + 8.333);
+      return { ...b, x: round2(x1), y: round2(y1), w: round2(x2 - x1), h: round2(y2 - y1) };
+    });
+  }
+  function boxesEqual(a, b) {
+    const am = Object.fromEntries(a.map(x => [x.id, x]));
+    const bm = Object.fromEntries(b.map(x => [x.id, x]));
+    return Object.keys(am).every(id => bm[id] && ['x','y','w','h'].every(k => Math.abs(am[id][k] - bm[id][k]) < 0.05));
+  }
+  function directionCandidates(boxes, box, direction) {
+    const horizontal = direction === 'left' || direction === 'right';
+    const forward = direction === 'right' || direction === 'down';
+    const out = [];
+    for (const o of boxes) {
+      if (o.id === box.id) continue;
+      if (horizontal) {
+        const overlap = Math.min(box.y + box.h, o.y + o.h) - Math.max(box.y, o.y);
+        if (overlap <= 3) continue;
+        if (forward && o.x >= box.x + box.w - 0.5) out.push(o);
+        else if (!forward && o.x + o.w <= box.x + 0.5) out.push(o);
+      } else {
+        const overlap = Math.min(box.x + box.w, o.x + o.w) - Math.max(box.x, o.x);
+        if (overlap <= 3) continue;
+        if (forward && o.y >= box.y + box.h - 0.5) out.push(o);
+        else if (!forward && o.y + o.h <= box.y + 0.5) out.push(o);
+      }
+    }
+    return out;
+  }
+  function classifyOutcome(sc, boxes) {
+    if (boxesEqual(sc.boxes, boxes)) {
+      const src = sc.boxes.find(b => b.id === sc.boxId);
+      const cands = directionCandidates(sc.boxes, src, sc.dir);
+      if (cands.length > 1) return { type: 'hover-dependent', candidates: cands.map(c => c.id) };
+      return { type: 'vibrate' };
+    }
+    const slots = Object.fromEntries(sc.boxes.map(b => [b.id, b]));
+    let isSwap = true;
+    for (const b of boxes) {
+      const sameSlot = Object.values(slots).some(s => ['x','y','w','h'].every(k => Math.abs(b[k] - s[k]) < 0.05));
+      if (!sameSlot) { isSwap = false; break; }
+    }
+    return { type: isSwap ? 'swap' : 'resize' };
+  }
+  function snapVal(v, tol = 1.7) {
+    let best = v, bd = tol;
+    for (const s of SNAPS) {
+      const d = Math.abs(v - s);
+      if (d < bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function round2(v) { return Math.round(v * 1000) / 1000; }
+
+  function attachDrag(el, id, boxes) {
+    const startDrag = (ev, mode) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const rect = els.result.getBoundingClientRect();
+      const box = boxes.find(b => b.id === id);
+      const target = ev.currentTarget.closest(".box");
+      dragState = {
+        id, mode, rect, box,
+        startX: ev.clientX, startY: ev.clientY,
+        orig: { x: box.x, y: box.y, w: box.w, h: box.h }
+      };
+      target.classList.add("dragging");
+      if (el.setPointerCapture && ev.pointerId != null) {
+        try { ev.target.setPointerCapture(ev.pointerId); } catch (e) {}
+      }
+    };
+    el.addEventListener("pointerdown", (ev) => {
+      if (ev.target.classList.contains("resize")) return;
+      startDrag(ev, "move");
+    });
+    const handle = el.querySelector(".resize");
+    if (handle) handle.addEventListener("pointerdown", (ev) => startDrag(ev, "resize"));
+  }
+
+  window.addEventListener("pointermove", (ev) => {
+    if (!dragState) return;
+    const { id, mode, rect, box, startX, startY, orig } = dragState;
+    const dx = ((ev.clientX - startX) / rect.width) * 100;
+    const dy = ((ev.clientY - startY) / rect.height) * 100;
+    if (mode === "move") {
+      box.x = round2(clamp(snapVal(orig.x + dx), 0, 100 - box.w));
+      box.y = round2(clamp(snapVal(orig.y + dy), 0, 100 - box.h));
+    } else {
+      const right = snapVal(orig.x + orig.w + dx);
+      const bottom = snapVal(orig.y + orig.h + dy);
+      box.w = round2(clamp(right - box.x, 8, 100 - box.x));
+      box.h = round2(clamp(bottom - box.y, 8, 100 - box.y));
+    }
+    const el = els.result.querySelector(`.box[data-id="${id}"]`);
+    if (el) {
+      el.style.left = box.x + "%";
+      el.style.top = box.y + "%";
+      el.style.width = box.w + "%";
+      el.style.height = box.h + "%";
+    }
+  });
+
+  window.addEventListener("pointerup", () => {
+    if (!dragState) return;
+    const el = els.result.querySelector(`.box[data-id="${dragState.id}"]`);
+    if (el) el.classList.remove("dragging");
+    const boxes = currentAnswerBoxes().map(b => b.id === dragState.id ? { ...dragState.box } : b);
+    dragState = null;
+    setAnswerBoxes(boxes);
+    renderResult();
+  });
+
+  function renderMeta() {
+    const sc = scenarios[index];
+    els.title.textContent = sc.title;
+    els.note.textContent = sc.note;
+    els.groupBadge.textContent = sc.group;
+    els.swipeBadge.textContent = `Swipe ${arrowText[sc.dir]} ${dirLabel[sc.dir]} on ${sc.boxId}`;
+    els.levelCounter.textContent = `${index + 1} / ${scenarios.length}`;
+    const done = Object.keys(answers).length;
+    els.doneCount.textContent = `${done} answered`;
+    els.progressFill.style.width = `${(done / scenarios.length) * 100}%`;
+    els.prev.disabled = index === 0;
+    els.next.textContent = index === scenarios.length - 1 ? "Finish ✓" : "Next →";
+    els.groupSelect.value = sc.group;
+    const ans = answers[sc.id];
+    if (els.resultHint) {
+      if (ans && ans.outcome) {
+        if (ans.outcome.type === "vibrate") els.resultHint.textContent = "Unchanged = window vibrates (nothing swaps)";
+        else if (ans.outcome.type === "hover-dependent") els.resultHint.textContent = "Unchanged = pointer hover picks the target (" + (ans.outcome.candidates || []).join(" / ") + ")";
+        else els.resultHint.textContent = "Outcome: " + ans.outcome.type + " · drag boxes · resize corner";
+      } else {
+        els.resultHint.textContent = "drag boxes · resize from bottom-right corner";
+      }
+    }
+    renderList();
+  }
+
+  function renderList() {
+    const sc = scenarios[index];
+    els.levelsList.innerHTML = "";
+    scenarios.forEach((s, i) => {
+      if (s.group !== sc.group) return;
+      const b = document.createElement("button");
+      b.className = "level-item" + (i === index ? " current" : "") + (answers[s.id] ? " done" : "");
+      b.innerHTML = `<span class="dot"></span><span class="n">${String(i + 1).padStart(2, "0")}</span><span class="t">${s.boxId} ${arrowText[s.dir]} ${dirLabel[s.dir]}</span>`;
+      b.addEventListener("click", () => go(i));
+      els.levelsList.appendChild(b);
+    });
+    const cur = els.levelsList.querySelector(".current");
+    if (cur) cur.scrollIntoView({ block: "nearest" });
+  }
+
+  function go(i) {
+    if (i < 0 || i >= scenarios.length) return;
+    index = i;
+    renderMeta();
+    renderBefore();
+    renderResult();
+    if (!answers[scenarios[index].id]) {
+      els.saveState.textContent = "Unsaved — arrange boxes, press Next";
+      els.saveState.className = "save-state";
+    } else {
+      els.saveState.textContent = "Saved ✓";
+      els.saveState.className = "save-state ok";
+    }
+  }
+
+  let saveTimer = null;
+  async function saveAll() {
+    const payload = {
+      saved_at: new Date().toISOString(),
+      total: scenarios.length,
+      answers
+    };
+    try {
+      const res = await fetch("/api/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "save failed");
+      els.saveState.textContent = `Saved to server ✓ (${data.count}/${scenarios.length})`;
+      els.saveState.className = "save-state ok";
+    } catch (e) {
+      els.saveState.textContent = "Saved locally (server offline)";
+      els.saveState.className = "save-state err";
+    }
+  }
+
+  function markCurrent() {
+    const sc = scenarios[index];
+    if (!answers[sc.id]) {
+      const boxes = autoSnapBoxes(cloneBoxes(sc.boxes));
+      answers[sc.id] = { layout: sc.layoutKey, boxId: sc.boxId, dir: sc.dir, boxes, outcome: classifyOutcome(sc, boxes), answered_at: new Date().toISOString() };
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(answers));
+    renderMeta();
+    saveAll();
+  }
+
+  els.prev.addEventListener("click", () => { if (index > 0) go(index - 1); });
+  els.next.addEventListener("click", () => {
+    markCurrent();
+    if (index >= scenarios.length - 1) {
+      showSummary();
+    } else {
+      go(index + 1);
+    }
+  });
+  els.same.addEventListener("click", () => {
+    const sc = scenarios[index];
+    setAnswerBoxes(cloneBoxes(sc.boxes));
+    renderResult();
+    const outcome = answers[sc.id].outcome;
+    els.saveState.textContent = outcome.type === "vibrate" ? "Unchanged → window vibrates · press Next" : outcome.type === "hover-dependent" ? "Unchanged → pointer picks the swap target · press Next" : "Result = before · press Next";
+    els.saveState.className = "save-state";
+  });
+  els.reset.addEventListener("click", () => {
+    const sc = scenarios[index];
+    delete answers[sc.id];
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(answers));
+    renderMeta();
+    renderResult();
+    els.saveState.textContent = "Reset · press Next to save";
+    els.saveState.className = "save-state";
+  });
+  els.finish.addEventListener("click", () => {
+    markCurrent();
+    showSummary();
+  });
+  function showSummary() {
+    els.summaryJson.textContent = JSON.stringify({ answers }, null, 2);
+    els.modal.classList.add("open");
+  }
+  els.closeModal.addEventListener("click", () => els.modal.classList.remove("open"));
+  els.copyJson.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(els.summaryJson.textContent);
+      els.copyJson.textContent = "Copied ✓";
+      setTimeout(() => (els.copyJson.textContent = "Copy JSON"), 1500);
+    } catch (e) {}
+  });
+
+  // Load any answers already saved on the server.
+  fetch("/api/answers").then(r => r.json()).then(data => {
+    const serverAnswers = data && data.answers ? data.answers : {};
+    for (const [id, ans] of Object.entries(serverAnswers)) {
+      if (!answers[id]) answers[id] = ans;
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(answers));
+    renderMeta();
+  }).catch(() => {});
+
+  // Keyboard shortcuts: left/right change level.
+  window.addEventListener("keydown", (ev) => {
+    if (ev.target.matches("input, select, textarea")) return;
+    if (ev.key === "ArrowRight" && index < scenarios.length - 1) { markCurrent(); go(index + 1); }
+    if (ev.key === "ArrowLeft" && index > 0) go(index - 1);
+  });
+
+  go(0);
+})();
+</script>
+</body>
+</html>

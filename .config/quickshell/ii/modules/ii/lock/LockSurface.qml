@@ -56,7 +56,7 @@ MouseArea {
         // pill toolbar's, or the sheet's) are in different parents, so anchors
         // are not available to it.
         const p = anchorItem.mapToItem(root, 0, 0);
-        powerMenu.x = Math.round(Math.max(8, Math.min(p.x + p.width - powerMenu.width, root.width - powerMenu.width - 8)));
+        powerMenu.x = Math.round(Math.max(8, Math.min(p.x + anchorItem.width - powerMenu.width, root.width - powerMenu.width - 8)));
         powerMenu.y = Math.round(Math.max(8, p.y - powerMenu.height - 8));
         root.powerMenuOpen = true;
     }

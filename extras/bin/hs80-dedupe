@@ -36,6 +36,7 @@ JSON, never from a full graph dump, so a poll costs a couple of milliseconds.
 
 import json
 import os
+import re
 import select
 import subprocess
 import sys
@@ -191,6 +192,129 @@ def restore_profile(card_name):
         set_profile(card_name, available[0])
 
 
+VOLUME_CONTROL = "Headset Playback Volume"
+
+
+def db_state_path():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state"
+    )
+    return os.path.join(base, "hs80-dedupe", "hardware-db")
+
+
+def wanted_hardware_db():
+    """The hardware dB the user chose (0 dB until they move it)."""
+    path = os.environ.get("HS80_HW_DB_STATE", db_state_path())
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = float(handle.read().strip())
+        return max(-120.0, min(24.0, value))
+    except Exception:
+        return 0.0
+
+
+def read_mixer_control(card, index):
+    """One 'Headset Playback Volume' control, whatever its channel count."""
+    out = run([
+        "amixer", "-c", str(card), "cget",
+        f"name='{VOLUME_CONTROL}',index={index}",
+    ])
+    if not out:
+        return None
+    info = re.search(
+        r"type=INTEGER.*?min=(-?\d+),max=(-?\d+)", out, re.S
+    )
+    values = re.search(r":\s*values=([0-9,]+)", out)
+    dbrange = re.search(
+        r"dBminmax-min=(-?[0-9.]+)dB,max=(-?[0-9.]+)dB", out
+    )
+    if not info or not values or not dbrange:
+        return None
+    low, high = int(info.group(1)), int(info.group(2))
+    vals = [int(v) for v in values.group(1).split(",") if v != ""]
+    if not vals or high <= low:
+        return None
+    return {
+        "index": index,
+        "min": low,
+        "max": high,
+        "values": vals,
+        "dbmin": float(dbrange.group(1)),
+        "dbmax": float(dbrange.group(2)),
+    }
+
+
+def value_for_db(control, target_db):
+    span_db = control["dbmax"] - control["dbmin"]
+    span_val = control["max"] - control["min"]
+    if span_db <= 0 or span_val <= 0:
+        return control["max"]
+    clamped = max(control["dbmin"], min(control["dbmax"], target_db))
+    return int(round(control["min"] + (clamped - control["dbmin"]) / span_db * span_val))
+
+
+def pin_hardware_volume(card_name):
+    """Hold the card's HARDWARE output level at the user's dB (0 dB default).
+
+    Requested 2026-12-15: "the sound on the headphones seems undervolumed --
+    -dB, not 0 dB -- fix it permanently so it does not change back down".
+
+    THE WIRED CARD HAS TWO CONTROLS WITH THE SAME NAME. `Headset,0`
+    (numid=6) is a mono control with range 0..23 (-42..+4 dB) and its
+    playback switch is off; `Headset,1` (numid=8) is the real stereo output
+    level with range 0..32 (-64..0 dB). The wireless receiver only has the
+    stereo one. Running `amixer sget Headset` or `sset Headset` picks the
+    FIRST control, and the old parser looked for a 'Front Left: Playback'
+    line -- which a Mono control never prints. So on the cable nothing was
+    pinned at all, and the stereo control stayed at its start-up value
+    (measured here: 16/32 = -32 dB) while PipeWire showed 100 % / 0 dB.
+
+    Address both controls explicitly by name and index, parse Mono just as
+    well as Front Left/Right, and target the actual dB scale rather than
+    "top of the slider" (top of Headset,0 is +4 dB, not 0 dB).
+
+    The target dB is read from the state file the sound panel writes, so the
+    panel's headphone-dB control and this pin never fight: moving the slider
+    changes the pin's target, and the daemon keeps the card there after a
+    reset or reconnect.
+    """
+    props = card_info(card_name).get("properties") or {}
+    alsa_card = (props.get("alsa.card") or "").strip()
+    if not alsa_card:
+        return
+    target_db = wanted_hardware_db()
+    for index in (0, 1, 2, 3):
+        control = read_mixer_control(alsa_card, index)
+        if control is None:
+            continue
+        target = value_for_db(control, target_db)
+        if all(value == target for value in control["values"]):
+            continue
+        current = ",".join(str(v) for v in control["values"])
+        if DRY:
+            print(
+                f"[dry] hs80-dedupe: {card_name} {VOLUME_CONTROL}#{index} "
+                f"{current} -> {target} ({target_db:.1f} dB)",
+                flush=True,
+            )
+            continue
+        subprocess.run(
+            [
+                "amixer", "-c", alsa_card, "cset",
+                f"name='{VOLUME_CONTROL}',index={index}",
+                ",".join(str(target) for _ in control["values"]),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        print(
+            f"hs80-dedupe: {card_name} {VOLUME_CONTROL}#{index} "
+            f"{current} -> {target} ({target_db:.1f} dB)",
+            flush=True,
+        )
+
+
 def reconcile():
     cards = hs80_cards()
     if not cards:
@@ -321,6 +445,22 @@ def main():
 
 
 def safe_reconcile():
+    # The hardware level is pinned on EVERY pass, not only when the card set
+    # changes: the receiver puts its own value back while it sleeps, and this
+    # daemon already runs on every audio event plus a 60 s net, so the level is
+    # back at 0 dB within a second of anything moving it.
+    #
+    # Only cards that are switched ON are touched: a card whose profile is off
+    # is not playing and must not be poked.
+    try:
+        for card in hs80_cards():
+            profile = card["profile"]
+            if profile is None:
+                profile = (card_info(card["name"]).get("active_profile") or "").strip()
+            if profile and profile != "off":
+                pin_hardware_volume(card["name"])
+    except Exception as error:
+        print(f"hs80-dedupe: volume pin: {error}", file=sys.stderr, flush=True)
     try:
         return reconcile()
     except Exception as error:

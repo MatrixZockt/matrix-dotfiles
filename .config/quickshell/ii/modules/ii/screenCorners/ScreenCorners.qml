@@ -12,6 +12,11 @@ import Quickshell.Hyprland
 Scope {
     id: screenCorners
     readonly property Toplevel activeWindow: ToplevelManager.activeToplevel
+    // The pointer-edge strips (HEADLESS-L/R, see custom/pointer-edges.lua) are
+    // not screens: corner panels on them caught the pointer while a fullscreen
+    // app let it leave the panel, and their clickless bottom corners toggled
+    // the side bars from off-screen. Build corners for the real panels only.
+    readonly property var realScreens: Quickshell.screens.filter(s => !String(s.name).startsWith("HEADLESS"))
     property var actionForCorner: ({
         [RoundCorner.CornerEnum.TopLeft]: () => GlobalStates.sidebarLeftOpen = !GlobalStates.sidebarLeftOpen,
         [RoundCorner.CornerEnum.BottomLeft]: () => GlobalStates.sidebarLeftOpen = !GlobalStates.sidebarLeftOpen,
@@ -140,7 +145,7 @@ Scope {
     }
 
     Variants {
-        model: Quickshell.screens
+        model: screenCorners.realScreens
 
         Scope {
             id: monitorScope

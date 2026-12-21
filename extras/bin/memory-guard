@@ -212,6 +212,13 @@ PRESSURE = env_int("PRESSURE", 10, 1, 100)
 HARD_FLOOR_MB = env_int("HARD_FLOOR", 1536, 64, 1 << 20)   # 0 = 2% of RAM
 GROWTH_FLOOR_MB = env_int("GROWTH_FLOOR", 2, 1, 4096)      # MB/s that counts as growing
 TREND_FLOOR_MB = env_int("TREND_FLOOR", 3072, 256, 1 << 20)  # 0 = 10% of RAM
+# The per-process growth tracker walks every pid in /proc (comm, status,
+# starttime) and measured ~4-5% of a core every 2 s on this desktop, almost all
+# of it while there is plenty of RAM. Sample it every 2 s only when memory is
+# getting close to the trend floor; above TRACK_FAST_MB a 30 s sample is enough
+# to know who is growing, and the trend trigger itself reads meminfo/PSI only.
+TRACK_FAST_MB = env_int("TRACK_FAST_MB", 8192, 512, 1 << 20)
+TRACK_SLOW_S = env_int("TRACK_SLOW_S", 30, 2, 600)
 DRAIN_MB = env_int("DRAIN", 40, 1, 100000)                # MB/s of fall = heading for the wall
 
 # DRY RUN BY DEFAULT (2026-11-19). The guard closed an IDE build JVM four
@@ -782,8 +789,13 @@ def main():
     cooldown_until = 0.0
     heartbeat = env_int("HEARTBEAT", 60, 0, 3600)
     next_report = time.monotonic() + heartbeat if heartbeat else 0.0
+    next_track = 0.0
     while True:
-        tracker.sample()
+        if time.monotonic() >= next_track:
+            tracker.sample()
+            avail_now_mb = (meminfo() or {}).get("MemAvailable", 0) // 1024
+            gap = INTERVAL if avail_now_mb < TRACK_FAST_MB else TRACK_SLOW_S
+            next_track = time.monotonic() + gap
         if time.monotonic() - started < warmup:
             time.sleep(INTERVAL)
             continue

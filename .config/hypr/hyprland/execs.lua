@@ -65,8 +65,28 @@ hl.on("hyprland.start", function ()
     -- flock because this file is parsed on every config reload: without it a
     -- reload stacks a second watcher and every copy is stored twice. The lock
     -- dies with the watcher, so a crash is recoverable on the next reload.
-    hl.exec_cmd([[bash -c 'exec 9>"$XDG_RUNTIME_DIR/ii-clip-plain.lock"; flock -n 9 || exit 0; exec wl-paste --type text --watch "$HOME/.config/hypr/custom/scripts/clipboard-plain.sh"']])
-    hl.exec_cmd("wl-paste --type image --watch bash -c 'cliphist store && qs -c $qsConfig ipc call cliphistService update'")
+    -- The wrapper drains the payload wl-paste hands over on stdin and bounds
+    -- the rewrite with a timeout. Without both, one stuck run wedges the
+    -- watcher for the whole session and rich copies stop being stripped --
+    -- 2026-12-13, which is what made Ctrl+V freeze in Brave.
+    hl.exec_cmd([[bash -c 'exec 9>"$XDG_RUNTIME_DIR/ii-clip-plain.lock"; flock -n 9 || exit 0; exec wl-paste --type text --watch "$HOME/.config/hypr/custom/scripts/clipboard-plain-watch.sh"']])
+    -- Same lock, same reason: this file is parsed on every reload, and without
+    -- it each reload stacked another image watcher. 32 of them were running on
+    -- 2026-12-13, each one storing the same copy into the history again.
+    -- `timeout` bounds cliphist store: wl-paste can wait forever for a child whose
+    -- stdin never gets EOF (seen 2026-12-15, the watcher sat 75 min and no image
+    -- was stored or announced again). The update call runs either way.
+    hl.exec_cmd([[bash -c 'exec 8>"$XDG_RUNTIME_DIR/ii-clip-image.lock"; flock -n 8 || exit 0; exec wl-paste --type image --watch bash -c "timeout 4 cliphist store; qs -c $qsConfig ipc call cliphistService update"']])
+    -- X11 -> Wayland text bridge. Hyprland 0.57.2 advertises an XWayland
+    -- selection's MIME types to Wayland clients but the data transfer hangs
+    -- (wl-paste --list-types works, reading times out). That made copy buttons
+    -- in XWayland Electron apps (Claude Desktop, WhatsApp) land in the X11
+    -- clipboard and never reach Wayland apps or the clipboard history. This
+    -- daemon watches X11 CLIPBOARD via XFixes, reads the text directly over
+    -- X11 and puts it on the Wayland clipboard with wl-copy (plain text).
+    -- Same flock pattern as the watchers: one instance per session/reload.
+    -- Compiles from the source beside the other clipboard scripts when needed.
+    hl.exec_cmd([[bash -c 'exec 7>"$XDG_RUNTIME_DIR/ii-clip-x11-bridge.lock"; flock -n 7 || exit 0; bin="$HOME/.local/bin/x11-clip-bridge"; src="$HOME/.config/hypr/custom/scripts/x11-clip-bridge.c"; if [ ! -x "$bin" ] || [ "$src" -nt "$bin" ]; then cc -O2 -o "$bin" "$src" -lX11 -lXfixes || exit 0; fi; exec "$bin"']])
 
     -- ydotoold: the virtual-input daemon the clipboard's paste AND dictation
     -- need. Without it every Ctrl+V synthesis dies with "Connection refused",

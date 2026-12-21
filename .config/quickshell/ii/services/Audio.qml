@@ -26,19 +26,21 @@ Singleton {
     property PwNode source: Pipewire.defaultAudioSource
     // ── One scale for volume, and its end is 100% ─────────────────────────
     //
-    // `hardMaxValue` is the sink value the shell calls 100%: 2.0, which is what
-    // PipeWire accepts on this machine and what the loud end has always been.
-    // What changed is only the NAME it is called. The sink used to be read as
-    // "1.0 = 100%", so the shell displayed up to 200% and every surface had to
-    // know that its percentage was really a fraction of two -- which is how the
-    // bar could say "200%" at all.
+    // `hardMaxValue` is the sink value the shell calls 100%. It is 2.0: the top
+    // of PipeWire's range on this machine, so 100% is the loudest it can go.
     //
-    // Now there is ONE scale, 0..1, whose top is `hardMaxValue`, and the two
-    // functions below (`currentVolume` / `setSinkVolume`) are the only places
-    // that know the ratio. Nothing in the UI can read above 100%, and the whole
-    // loud range is still reachable -- rescaled, not capped: "100%" now means
-    // what "200%" used to.
-    readonly property real hardMaxValue: 2.00 // People keep joking about setting volume to 5172% so...
+    // History of this number, so it is not moved again by accident:
+    //   · 2.0 -- chosen again on 2026-12-13 ("set it back to 100% with 2.0 max
+    //     value, I don't want it to go over 100%"). The UI never names a number
+    //     above 100%; 2.0 is only what that 100% means to PipeWire.
+    //   · 1.0 / 1.5 -- tried the same day and rejected as too quiet.
+    //
+    // It applies to every output -- cable USB, wireless receiver, Bluetooth,
+    // speaker, HDMI -- because it is one sink number, not a per-device setting.
+    // The two functions below (`currentVolume` / `setSinkVolume`) are the only
+    // places that know the ratio. Changing it does NOT touch the sound: a sink
+    // at 0.75 keeps 0.75 and only the percentage the UI names changes.
+    readonly property real hardMaxValue: 2.00
     property string audioTheme: Config.options.sounds.theme
     // The shell's own volume fraction (0..1, 100% = `hardMaxValue`). A MIRROR,
     // never a write path: the sink is the only thing that reaches PipeWire, so
@@ -755,8 +757,33 @@ Timer {
         // pw-cat take it as `--properties`, paplay as `--property`; the last
         // two fallbacks cannot be marked, but they only run on a machine with
         // no PipeWire tooling at all, which is not this one.
+        // ── The chime must not inherit WirePlumber's memory of itself ──────
+        //
+        // WirePlumber remembers a stream's volume, mute and target device per
+        // `application.name` in `~/.local/state/wireplumber/stream-properties`
+        // and replays them on the next stream with that name. For a normal
+        // player that is the feature you want. For this chime it was the bug:
+        // the entry for `ii-system-sound` was left as
+        //
+        //     {"mute": true, "target": "auto_null", ...}
+        //
+        // by the loudness-floor experiment that once muted the chime to stop
+        // it overdriving. Every chime since then started MUTED and pinned to
+        // the `auto_null` dummy sink, so a notification made no sound at all --
+        // on speakers or headphones, while music and video played normally,
+        // because those streams had no such stale entry. Measured 2026-12-11:
+        // `pw-play` with the mark alone spawns `Mute: yes`; with these two
+        // properties it spawns `Mute: no` on the default sink.
+        //
+        // So the transient chime opts out of both restores. It is a 311 ms
+        // sound with no settings of its own -- the mixer's System Sounds row
+        // is the one control over it and that is applied per spawn below -- so
+        // there is nothing worth remembering, and any old memory of it (a mute
+        // from a previous session, a target on a device that is now gone) must
+        // never be able to silence a notification again.
         const tag = `{ application.name = ${root.systemSoundAppName}`
-            + ` node.name = ${root.systemSoundAppName} }`;
+            + ` node.name = ${root.systemSoundAppName}`
+            + ` state.restore-props = false state.restore-target = false }`;
         // pw-play and pw-cat are PipeWire's own players; paplay is the only one
         // here that takes a level above unity. The rest are kept purely as a
         // fallback for a machine that somehow has no pw-* binary, and play at
@@ -765,14 +792,33 @@ Timer {
             // paplay is tried FIRST, and only when the floor actually asks for
             // more than unity -- it is the one player here that accepts it.
             // Below unity the pw-* branch runs as before, unchanged.
+            // ── A chime can never outlive its sound ────────────────────────────
+            //
+            // 2026-12-12: the internal-speaker codec was dead and its sink
+            // accepted data but never played it, so `pw-play` blocked forever
+            // inside PipeWire. Nothing bounds a player's life, so every
+            // notification of the session left one `pw-play` and one corked
+            // stream behind: 97 of them, hours old, all on the dead sink. The
+            // desktop looked "frozen" -- YouTube and Thunderbird sat corked
+            // behind the same device -- and the leaked players had to be
+            // killed by hand. A sound is 311 ms; a player that is still alive
+            // after a few seconds has already failed, and its stream is the
+            // thing that takes the rest of the audio stack down with it.
+            //
+            // So every branch runs under a hard kill deadline (`timeout -s
+            // KILL`), and a blocked chime now dies quietly instead of
+            // accumulating. Losing the sound of one notification is the
+            // correct cost; wedging playback for every other app is not.
             Quickshell.execDetached(["sh", "-c",
                 "f=\"$1\"; v=\"$2\"; p=\"$3\"; pv=\"$4\"; an=\"$5\"; "
+                + "T=\"\"; command -v timeout >/dev/null 2>&1 && T=\"timeout -s KILL 5\"; "
                 + "if [ \"$pv\" -gt 65536 ] && command -v paplay >/dev/null 2>&1; then "
-                + "exec paplay --volume=\"$pv\" --property=\"application.name=$an\" --property=\"node.name=$an\" \"$f\"; fi; "
-                + "if command -v pw-play >/dev/null 2>&1; then exec pw-play --volume \"$v\" --properties \"$p\" \"$f\"; "
-                + "elif command -v pw-cat >/dev/null 2>&1; then exec pw-cat --volume \"$v\" --properties \"$p\" \"$f\"; "
-                + "elif command -v paplay >/dev/null 2>&1; then exec paplay \"$f\"; "
-                + "elif command -v canberra-gtk-play >/dev/null 2>&1; then exec canberra-gtk-play -f \"$f\"; fi",
+                + "exec $T paplay --volume=\"$pv\" --property=\"application.name=$an\" --property=\"node.name=$an\" "
+                + "--property=\"state.restore-props=false\" --property=\"state.restore-target=false\" \"$f\"; fi; "
+                + "if command -v pw-play >/dev/null 2>&1; then exec $T pw-play --volume \"$v\" --properties \"$p\" \"$f\"; "
+                + "elif command -v pw-cat >/dev/null 2>&1; then exec $T pw-cat --volume \"$v\" --properties \"$p\" \"$f\"; "
+                + "elif command -v paplay >/dev/null 2>&1; then exec $T paplay \"$f\"; "
+                + "elif command -v canberra-gtk-play >/dev/null 2>&1; then exec $T canberra-gtk-play -f \"$f\"; fi",
                 "system-sound", path, level, tag, String(paplayVolume), root.systemSoundAppName]);
             return true;
         } catch (error) {
@@ -1039,18 +1085,42 @@ Timer {
     // `sink.audio.volume` themselves, each with its own idea of what 1.0 meant
     // -- and once the scale moved, a single missed site would have been a
     // control that silently stopped at half volume.
+    // The last level the default sink really had. `sink` is null for a moment
+    // while the default switches (a device leaves, a profile changes, the
+    // wireless receiver re-enumerates), and reading the volume then gave 0.
+    // Anything that computed from that 0 -- every control does `currentVolume()
+    // + step`, and the OSD mirrors it -- produced a flash of silence that ended
+    // as soon as the node came back: "the sound sometimes goes to 0 for a split
+    // second, then back to normal". A missing reading is not a level of 0, so
+    // the last real one is kept and used instead.
+    property real lastVolumeFraction: 0
+    onSinkChanged: {
+        const v = root.sink?.audio?.volume;
+        if (v === undefined || v === null || isNaN(v)) return;
+        root.lastVolumeFraction = Math.max(0, Math.min(1, v / root.hardMaxValue));
+    }
+    Connections {
+        target: root.sink?.audio ?? null
+        function onVolumeChanged() {
+            const v = root.sink?.audio?.volume;
+            if (v === undefined || v === null || isNaN(v)) return;
+            root.lastVolumeFraction = Math.max(0, Math.min(1, v / root.hardMaxValue));
+        }
+    }
+
     function currentVolume(): real {
-        const raw = Audio.sink?.audio?.volume ?? 0;
+        const raw = Audio.sink?.audio?.volume;
+        if (raw === undefined || raw === null || isNaN(raw))
+            return root.lastVolumeFraction;
         return Math.max(0, Math.min(1, raw / root.hardMaxValue));
     }
 
+
     function setSinkVolume(fraction: real): void {
         if (!Audio.sink?.audio) return;
-        // Clamped to 0..1 of the SHELL's scale -- 100%, not 200%. `hardMaxValue`
-        // is 2.0 because that is the amplifier's usable headroom (PipeWire
-        // accepts it: `wpctl set-volume 150%` reads back 1.50) and it is the
-        // same ceiling the volume rail has always drawn; calling it "100%" is
-        // what keeps the UI from ever naming a number above the scale it draws.
+        // Clamped to 0..1 of the SHELL's scale. That top is the sink value in
+        // `hardMaxValue` (2.0), so the rail's end is the loudest this scale
+        // offers and it never asks for more.
         //
         // Sustained maximum is inert: the sink only writes when the value
         // changes, and both the swipe's band and the rail stop at the ceiling
@@ -1072,6 +1142,10 @@ Timer {
         // handler already draws that line for scrolling up, see its
         // `if (Audio.sink.audio.muted && step > 0)`.
         const wasSilent = Audio.currentVolume() <= 0;
+        // Logged so "why did the volume move" is a journal query, like every
+        // other automatic audio decision here. One line per real move.
+        if (Math.abs(clamped - root.currentVolume()) > 0.005)
+            console.log(`[audio] volume write ${Math.round(root.currentVolume() * 100)} -> ${Math.round(clamped * 100)} (sink ${Audio.sink.name})`);
         Audio.sink.audio.volume = clamped * root.hardMaxValue;
         if (clamped <= 0 && !Audio.sink.audio.muted)
             Audio.sink.audio.muted = true;

@@ -87,7 +87,14 @@ Singleton {
     // (QML allows exactly ONE handler per property, hence the merge: the
     // right sidebar's notification bookkeeping lives in the same block as its
     // publish, not in a second `onSidebarRightOpenChanged` beside it.)
-    onSidebarLeftOpenChanged: root.publishSidebarState()
+    onSidebarLeftOpenChanged: {
+        root.publishSidebarState();
+        // The refusal: a door opened it over a fullscreen app, so it goes back
+        // down. See sidebarOpenBlocked above for why the card itself never
+        // starts its entrance in that case.
+        if (root.sidebarLeftOpen && root.sidebarOpenBlocked)
+            root.sidebarLeftOpen = false;
+    }
     // Opening the notification centre marks what is in it read -- and does NOT
     // time the corner cards out any more.
     //
@@ -99,6 +106,11 @@ Singleton {
     // it from. The card is layered above the sidebars now (custom/rules.lua),
     // so it can simply stay, and stay usable, until its own timer expires.
     onSidebarRightOpenChanged: {
+        if (root.sidebarRightOpen && root.sidebarOpenBlocked) {
+            root.sidebarRightOpen = false;
+            root.publishSidebarState();
+            return;
+        }
         if (root.sidebarRightOpen)
             Notifications.markAllRead();
         root.publishSidebarState();
@@ -207,6 +219,105 @@ Singleton {
     // the first place, so it has no leave to report.
     property bool sidebarLeftEdgeLatch: false
     property bool sidebarRightEdgeLatch: false
+
+    // ── The pointer PAST the edge counts as hovering that sidebar ─────────
+    //
+    // Requested 2026-12-15: "everything behind the sidebar line -- further to
+    // the right of the right sidebar, further to the left of the left one --
+    // also count as hovering over the sidebar".
+    //
+    // While a window is fullscreen, custom/pointer-edges.lua makes the layout
+    // wider than the screen so the pointer can travel past the border (19 px
+    // on the left, 6 px on the right). Those columns are other, invisible
+    // outputs -- HEADLESS-L and HEADLESS-R -- so the strip that lives on the
+    // panel's own border never sees the pointer there: the hover hint vanished
+    // and only the exact border line still accepted a double click.
+    //
+    // The strip on each invisible output now fills that whole output and writes
+    // these two flags, and the panel's own strip reads them as its own hover.
+    // So "past the line" and "on the line" are one gesture, which is what the
+    // pointer already looks like from the chair.
+    //
+    // ONE FLAG PER EDGE, same reason as the latches above: each is written only
+    // by the strip that owns that side of the screen.
+    property bool sidebarLeftOuterHover: false
+    property bool sidebarRightOuterHover: false
+    // The pointer is on the panel's own edge strip for this side (or past it,
+    // through outerHover above). Published by EdgeReveal.qml. The sidebars
+    // read it as "still on the sidebar" so a hand resting on the edge does not
+    // close the panel its own hover just opened.
+    property bool sidebarLeftEdgeHover: false
+    property bool sidebarRightEdgeHover: false
+
+    // The last click on either surface of an edge, shared so the border strip
+    // and the out-of-screen strip together make ONE double click. Over a
+    // fullscreen app the pointer travels past the border into the headless
+    // strip: click one lands on the border strip, click two on the headless
+    // one, and Qt's per-surface double click never fires. These two clocks
+    // join them. Milliseconds from Date.now(); 0 = no click yet.
+    property double sidebarLeftLastClickAt: 0
+    property double sidebarRightLastClickAt: 0
+
+    // ── No sidebars over a fullscreen app ───────────────────────────────
+    //
+    // A fullscreen client -- a game, a video, a dashboard that runs fullscreen
+    // as its normal state -- is a picture the user asked to see whole. A
+    // sidebar drifting across it (or sitting open but invisible underneath it)
+    // is not something anyone asked for, so while one covers the FOCUSED
+    // monitor, opening a sidebar is refused HERE.
+    //
+    // Here, and not at each door, because there are fourteen of them: the edge
+    // strips, the bar's own buttons, the screen corners, the two bar
+    // components, the keybinds, the IPC and scripts. Every one of them does
+    // nothing but write one of the two flags below, so a guard on those two
+    // flags covers the whole set with no site left to forget.
+    //
+    // `sidebar.showInFullscreen` is the switch, read in the same shape
+    // EdgeReveal.qml reads it, so the strips and the flags cannot disagree: on
+    // means "over fullscreen is allowed", off means "never there at all".
+    readonly property bool sidebarsAllowedOverFullscreen:
+        Config.options?.sidebar?.showInFullscreen ?? true
+
+    // Any non-zero fullscreen value on the focused desktop counts, exactly as
+    // EdgeReveal counts them: 1 is real fullscreen, 2 a maximized window. Both
+    // cover the desktop from the point of view of somebody reaching for an
+    // edge. Read from the compositor's own client list (HyprlandData, i.e.
+    // `hyprctl clients`), and scoped by desktop id -- a fullscreen window on
+    // the second screen must not take the sidebars away on this one.
+    readonly property bool fullscreenOnFocusedMonitor: {
+        const wsId = Number(HyprlandData.activeWorkspace?.id ?? -1);
+        if (!Number.isFinite(wsId) || wsId < 1)
+            return false;
+        const list = HyprlandData.windowList ?? [];
+        for (let i = 0; i < list.length; i++) {
+            const c = list[i];
+            if (!c || c.hidden) continue;
+            if (Number(c.fullscreen ?? 0) === 0) continue;
+            if (Number(c.workspace?.id) !== wsId) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /// True while a sidebar must not be open: fullscreen app up on this
+    /// monitor, and the sidebars not allowed over fullscreen. The two panels
+    /// bind their own `open` state to this as well as the flag (see
+    /// SidebarLeft/SidebarRight), so the refusal never starts an entrance that
+    /// is reverted a frame later -- the flag goes back to false below, and the
+    /// card was never told to come out in the first place.
+    readonly property bool sidebarOpenBlocked:
+        root.fullscreenOnFocusedMonitor && !root.sidebarsAllowedOverFullscreen
+
+    // An app going fullscreen WHILE a sidebar is open closes it, which is the
+    // same rule stated from the other side: nothing of the shell is drawn over
+    // a fullscreen window, and nothing of it stays open underneath one either.
+    onSidebarOpenBlockedChanged: {
+        if (!root.sidebarOpenBlocked)
+            return;
+        root.sidebarLeftOpen = false;
+        root.sidebarRightOpen = false;
+    }
+
     property bool sidebarLeftOpen: false
     // One-shot tab request for the left sidebar ("Music"), consumed on arrival
     property string sidebarLeftTargetTab: ""
@@ -1090,11 +1201,18 @@ property bool loadingFailFlash: false
         // private one is already up.
         const hit = root.findRunningApp(command, label ?? "");
         const running = hit && root.isSingleInstance(hit.class) ? hit : null;
-        // Same super-menu-only rule as launchEntry: the window it opens (or
-        // jumps to) must not end up behind a fullscreen app. Nothing else
-        // (CLI, scripts, dock, taskbar, start menu) touches the layout.
-        if (fromSuperMenu)
-            root.stepAsideFullscreen();
+        // EVERY launch from the shell steps aside from a fullscreen app.
+        //
+        // This used to be the SUPER menu alone (`fromSuperMenu`), on the
+        // theory that only the menu asked for the screen. The user's rule
+        // (2026-12-14) is the wider one: whatever the shell opens was asked
+        // for, so the fullscreen app steps down and the new window is seen --
+        // the launcher, the search card, the dock, the taskbar, the start
+        // menu, a notification, the file manager. The launch paths that must
+        // NOT do this are the ones no click asked for, and those do not come
+        // through here at all: a script's launch is recognised by the
+        // compositor from open.sh's registry (see custom/general.lua).
+        root.stepAsideFullscreen();
         if (running) {
             root.focusRunningApp(running, label ?? "");
             return;
@@ -1129,7 +1247,11 @@ property bool loadingFailFlash: false
         // Taken BEFORE the window exists, which is what the tray guard reads --
         // and taken here so the Qt spawn stays off the launch path.
         const allowed = root.allowTrayLaunch(command);
-        Quickshell.execDetached(["bash", `${Directories.scriptPath}/launch/open.sh`, label ?? "", command, allowed]);
+        // The last word, "asked", is what tells the compositor this launch was
+        // a CLICK and not a script (see open.sh's fourth argument): a window
+        // opened by a script keeps a fullscreen app alone, everything else
+        // takes the screen.
+        Quickshell.execDetached(["bash", `${Directories.scriptPath}/launch/open.sh`, label ?? "", command, allowed, "asked"]);
     }
 
     // ── Getting out from under a fullscreen app ──────────────────────────
@@ -1149,17 +1271,46 @@ property bool loadingFailFlash: false
     // Three ways a window can cover a monitor, three doors off it -- the same
     // measurement as the notification reveal (services/Notifications.qml ->
     // stepAside). Getting this wrong makes the call a silent no-op: a
-    // browser's own fullscreen (fs=2 with a client half) exits by toggling
-    // `fullscreen`, this desktop's cover (fs=2, no client half) by toggling
+    // browser's own fullscreen (fs=2 with a client half) exits by unsetting
+    // `fullscreen`, this desktop's cover (fs=2, no client half) by clearing
     // `fullscreen_state`, a maximized window (fs=1) by unsetting `maximized`.
-    // Window dispatchers act on the FOCUSED window, so the cover is focused
-    // first.
+    //
+    // Each door NAMES its window (see luaWindow). It used to focus the cover
+    // first and then let the door act on "the focused window", which is not a
+    // window this code can reach: `hl.dsp.focus({ window = "address:0x..." })`
+    // is rejected by this build ("expected a window object or selector") and
+    // fails silently, so what actually moved was whichever window the user
+    // happened to be on. Measured 2026-12-14.
     //
     // No exceptions: a SUPER-menu launch attaches the fullscreen app even when
     // the app being opened is that same window (asked for 2026-12-06 -- "super
     // menu launches should remove the fullscreen desktop app to an attached
     // one"). Every other way of opening an app keeps the fullscreen exactly as
     // it is; see the `fromSuperMenu` arguments below.
+    // A window, said the way this build's dispatchers accept it.
+    //
+    // Not the `"address:0x..."` string: every window dispatcher here wants a
+    // real window object, and the only place one can be made is Lua -- so the
+    // address is looked up in the compositor's own client list at the moment
+    // the dispatch runs. Verified live: the object form moves and reshapes the
+    // window it names, the string form does nothing at all.
+    function luaWindow(addr) {
+        return `hl.get_window("address:${addr}")`;
+    }
+
+    // Send a dispatch the way hyprctl does -- as the command LINE it is.
+    //
+    // NOT Hyprland.dispatch: measured 2026-12-14, the same string that clears a
+    // cover when run through hyprctl does nothing at all when handed to the
+    // shell's own dispatcher (it returns no error either), and every window
+    // dispatcher this file needs carries the quoted `"address:0x..."` selector
+    // inside it. hyprctl parses the argument exactly as written, so the one
+    // command in this file that has to land -- a fullscreen app stepping aside
+    // -- is sent this way.
+    function hyprDispatch(cmd) {
+        Quickshell.execDetached(["hyprctl", "dispatch", cmd]);
+    }
+
     function stepAsideFullscreen() {
         const ws = HyprlandData.activeWorkspace?.id ?? -1;
         if (typeof ws !== "number" || ws < 0)
@@ -1174,13 +1325,83 @@ property bool loadingFailFlash: false
             return;
         const fs = Number(cover.fullscreen ?? 0);
         const clientHalf = Number(cover.fullscreenClient ?? 0);
-        Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`);
+        const target = `window = ${luaWindow(addr)}`;
         if (fs === 1)
-            Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })`);
+            hyprDispatch(`hl.dsp.window.fullscreen({ ${target}, mode = "maximized", action = "unset" })`);
         else if (clientHalf !== 0)
-            Hyprland.dispatch(`hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })`);
+            hyprDispatch(`hl.dsp.window.fullscreen({ ${target}, mode = "fullscreen", action = "unset" })`);
         else
-            Hyprland.dispatch(`hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "toggle" })`);
+            hyprDispatch(`hl.dsp.window.fullscreen_state({ ${target}, internal = 0, client = 0, action = "set" })`);
+    }
+
+    // ── A BAR PANEL NEEDS THE SCREEN, NOT THE LAYOUT ─────────────────────
+    // REQUESTED (2026-12-12): "fix it so i can change volume also while an app
+    // is in fullscreen, currently when i open the sound popup window i am
+    // clicking through it".
+    //
+    // This is NOT stepAsideFullscreen above. That one is a permanent exit: the
+    // user asked for another app, the fullscreen is left behind and SUPER+F
+    // puts it back. A bar panel is a two-second visit -- the volume slider, the
+    // calendar -- and the video underneath has to be exactly as the user left
+    // it when the card closes.
+    //
+    // So this LOWERS the window instead of exiting it: `internal = 1` keeps it
+    // the size of the screen (a maximize inside the workarea, which is what the
+    // pinned bar already calls "Full Screen"), and a non-fullscreen window is
+    // drawn BELOW every layer surface -- so the card is on top and the pointer
+    // lands on it. The original state is held here and put back on close.
+    //
+    // A maximized window (fs=1) is left alone: the layer surface is already
+    // above it, and touching it would be a visible change for nothing.
+    property string panelCoverAddress: ""
+    property int panelCoverFullscreen: 0
+    property int panelCoverClient: 0
+
+    function lowerCoverForPanel() {
+        if (root.panelCoverAddress.length > 0)
+            return;
+        const ws = HyprlandData.activeWorkspace?.id ?? -1;
+        if (typeof ws !== "number" || ws < 0)
+            return;
+        const cover = (HyprlandData.windowList ?? []).find(w =>
+            (w.workspace?.id ?? -1) === ws
+            && !w.hidden
+            && Number(w.fullscreen ?? 0) !== 0);
+        if (!cover)
+            return;
+        const addr = String(cover.address ?? "");
+        if (addr.length === 0)
+            return;
+        const fs = Number(cover.fullscreen ?? 0);
+        if (fs === 1)
+            return;
+        root.panelCoverAddress = addr;
+        root.panelCoverFullscreen = fs;
+        root.panelCoverClient = Number(cover.fullscreenClient ?? 0);
+        console.log("[panelCover] lowering " + String(cover.class ?? "") + " " + addr
+            + " from fs=" + fs + " client=" + root.panelCoverClient);
+        Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`);
+        Hyprland.dispatch(`hl.dsp.window.fullscreen_state({ internal = 1, client = 0, action = "set" })`);
+    }
+
+    function restoreCoverAfterPanel() {
+        const addr = root.panelCoverAddress;
+        const fs = root.panelCoverFullscreen;
+        const clientHalf = root.panelCoverClient;
+        root.panelCoverAddress = "";
+        root.panelCoverFullscreen = 0;
+        root.panelCoverClient = 0;
+        if (addr.length === 0)
+            return;
+        // Gone while the card was open (closed, or the workspace changed):
+        // there is nothing to put back, and focusing a dead address is a
+        // dispatcher error rather than a no-op.
+        const still = (HyprlandData.windowList ?? []).some(w => String(w.address ?? "") === addr);
+        if (!still)
+            return;
+        console.log("[panelCover] restoring " + addr + " to fs=" + fs + " client=" + clientHalf);
+        Hyprland.dispatch(`hl.dsp.focus({ window = "address:${addr}" })`);
+        Hyprland.dispatch(`hl.dsp.window.fullscreen_state({ internal = ${fs}, client = ${clientHalf}, action = "set" })`);
     }
 
     // ── Launch choke point for DesktopEntry objects ──────────────────────
@@ -1192,9 +1413,12 @@ property bool loadingFailFlash: false
     // one place. Desktop actions ("New window", "Open in private browsing")
     // deliberately stay direct: they ask for a NEW session, not "the app".
     //
-    // `fromSuperMenu` is the one behaviour that differs by caller: the SUPER
-    // menu gets out from under a fullscreen window (see stepAsideFullscreen),
-    // everything else leaves the layout alone.
+    // Every caller now gets out from under a fullscreen window (see
+    // stepAsideFullscreen): launcher, start menu, dock, taskbar, notification,
+    // file manager. `fromSuperMenu` is kept in the signature because the
+    // callers still pass it, but it no longer narrows anything -- the
+    // distinction that matters (a click versus a script) is decided from the
+    // launch itself, not from which surface asked.
     function launchEntry(entry, fromSuperMenu = false) {
         if (!entry)
             return;
@@ -1203,8 +1427,7 @@ property bool loadingFailFlash: false
         // the app is one of the single-instance ones.
         const hit = root.findRunningEntry(entry);
         const running = hit && root.isSingleInstance(hit.class) ? hit : null;
-        if (fromSuperMenu)
-            root.stepAsideFullscreen();
+        root.stepAsideFullscreen();
         if (running) {
             root.focusRunningApp(running, label);
             return;
@@ -1234,7 +1457,10 @@ property bool loadingFailFlash: false
             root.launchPendingCommandDraft = cmd;
             root.showLoading(label);
             const allowed = root.allowTrayLaunch(cmd);
-            Quickshell.execDetached(["bash", `${Directories.scriptPath}/launch/open.sh`, label, cmd, allowed]);
+            // "asked" for the same reason as openApp: a click here may take
+            // the screen from a fullscreen app, and the compositor has to be
+            // able to tell that from a script's launch.
+            Quickshell.execDetached(["bash", `${Directories.scriptPath}/launch/open.sh`, label, cmd, allowed, "asked"]);
             return;
         }
         root.showLoading(label);
@@ -1352,10 +1578,8 @@ property bool loadingFailFlash: false
             return;
         const isApp = result.type === Translation.tr("App");
         if (!isApp) {
-            // A command/settings result from the SUPER menu needs the same room
-            // as an app does; anything else leaves fullscreen alone.
-            if (fromSuperMenu)
-                root.stepAsideFullscreen();
+            // A command/settings result needs the same room as an app does.
+            root.stepAsideFullscreen();
             result.execute();
             return;
         }
@@ -1443,6 +1667,28 @@ property bool loadingFailFlash: false
                 nameHits.push(w);
         }
         return root.pickAppWindow(clsHits) ?? root.pickAppWindow(nameHits);
+    }
+
+    // Find a window for a launch label after its command exited without a NEW
+    // window appearing. Already-running single-instance apps (Claude, Slack,
+    // Freebuff, ...) and warm shell apps hand the request to the running copy
+    // and exit 0; the window is there, it is just not a new address. The
+    // launcher must focus that window instead of letting the failsafe announce
+    // "Couldn't open ..." over an app that is open on screen.
+    function findRunningWindowByLabel(label) {
+        const name = String(label ?? "").trim();
+        if (name.length === 0)
+            return null;
+        const windows = HyprlandData.windowList ?? [];
+        const hits = [];
+        for (let i = 0; i < windows.length; i++) {
+            const w = windows[i];
+            if (w.mapped === false)
+                continue;
+            if (root.classSegmentMatch(String(w.class ?? ""), name))
+                hits.push(w);
+        }
+        return root.pickAppWindow(hits);
     }
 
     function classSegmentMatch(windowClass, name) {
@@ -1569,6 +1815,41 @@ property bool loadingFailFlash: false
             }
         }
 
+        const addr = win.address?.startsWith("0x") ? win.address : `0x${win.address ?? ""}`;
+
+        // ── On a monitor nobody can see? Move it here, say nothing. ─────────
+        // This desktop keeps two thin edge strips as real monitors
+        // (HEADLESS-L is 19 px wide, HEADLESS-R is 6 px). A window that ends
+        // up on their workspaces -- 5 and 6 -- is running, parked and mapped,
+        // with a perfectly valid workspace id, and it is INVISIBLE. The
+        // ordinary path below switched the view to that workspace, focused it
+        // and announced "%1 is already open" over a window the user could not
+        // see anywhere. Measured on this machine: Thunderbird sat on workspace
+        // 5 on HEADLESS-L at 7x1543 px. Moving the window to the workspace the
+        // user is on is the only thing that can put it in front of them.
+        const mon = (HyprlandData.monitors ?? []).find(m => m.id === win.monitor);
+        const blind = !!mon && (mon.width < 200 || mon.height < 200);
+        // The other way to be invisible: on a SPECIAL workspace that is not the
+        // tray vault (the minimize vault `special:minimized`, a scratchpad). Its
+        // id is negative, so the workspace switch below is skipped and the focus
+        // after it is this file's documented silent no-op -- the card spoke over
+        // a window that stayed behind a hidden workspace. Same answer as the
+        // blind monitor: move it to the workspace the user is on.
+        const special = !!win.workspace && win.workspace.id < 0;
+        if (blind || special) {
+            const tgt = TrayApps.currentDesktopId();
+            // A close-to-tray app moved onto a workspace without permission is
+            // parked again by TrayApps' watcher within the second -- the user
+            // clicks, sees it for a moment, and it is gone. This click IS the
+            // permission (the same grant TrayApps.show makes), so it is taken
+            // here before the move.
+            const trayEntry = TrayApps.registry.find(e => e.cls === win.class);
+            if (trayEntry)
+                TrayApps.setIntent(trayEntry.cls, true, "already open on a hidden monitor");
+            Hyprland.dispatch(`hl.dsp.window.move({ workspace = ${tgt}, follow = true, window = "address:${addr}" })`);
+            return;   // the window arriving IS the feedback: no card
+        }
+
         const name = String(label ?? "").trim();
         const what = name.length > 0 ? name : (win.class || Translation.tr("App"));
         root.loadingText = Translation.tr("%1 is already open").arg(what);
@@ -1586,7 +1867,6 @@ property bool loadingFailFlash: false
         loadingLineTimer.stop();
         loadingInfoTimer.restart();           // auto-hide quickly
 
-        const addr = win.address?.startsWith("0x") ? win.address : `0x${win.address ?? ""}`;
         // This Hyprland build runs a Lua config: dispatch arguments are
         // evaluated as Lua expressions, and the classic string dispatchers
         // ("focuswindow address:…") do not exist -- hyprctl answers them
@@ -1796,7 +2076,10 @@ property bool loadingFailFlash: false
             // `open.sh` reported is a fact about a process that died without
             // opening anything, and some unrelated window appearing later must
             // not retract it.
-            if (!root.loadingPending && !root.launchFailsafeVerdict)
+            // Also watch while a failure verdict is on screen: if the app's
+            // window turns up a moment after a non-zero exit or the failsafe,
+            // the window is the truth and the failure card must go away.
+            if (!root.loadingPending && !root.loadingFailed)
                 return;
             for (const address of HyprlandData.addresses) {
                 if (root.loadingWindowBaseline.indexOf(address) === -1) {
@@ -1995,9 +2278,43 @@ property bool loadingFailFlash: false
             if (root.loadingPending && root.loadingText === wanted)
                 root.finishLoading();
         }
+        // The command finished successfully without a new window. Focus an
+        // already-open window for this app when there is one, then end the
+        // wait quietly: exit 0 is not a failure, even if the app handed off
+        // to a running instance or forked its real window into a child.
+        function ok(label: string): void {
+            if (!root.loadingPending)
+                return;
+            const name = String(label ?? "").trim();
+            // Only end the wait this launch raised. A long-running app closing
+            // later (its parent shell now exits 0) must not cancel the wait for
+            // a different app the user clicked in the meantime.
+            const current = String(root.launchFailsafeName ?? "").trim();
+            if (name.length > 0 && current.length > 0
+                && name.toLowerCase() !== current.toLowerCase())
+                return;
+            const win = root.findRunningWindowByLabel(name);
+            if (win) {
+                root.focusRunningApp(win, name);
+                if (root.loadingPending)
+                    root.finishLoading();
+                return;
+            }
+            root.finishLoading();
+        }
         function error(text: string): void {
             if (!root.loadingPending)
                 return;
+            // Never report "Couldn't open X" while an X window is already on
+            // screen: that is an already-open hand-off, so focus it instead.
+            const name = root.launchFailsafeName || root.loadingText || "";
+            const win = root.findRunningWindowByLabel(name);
+            if (win) {
+                root.focusRunningApp(win, name);
+                if (root.loadingPending)
+                    root.finishLoading();
+                return;
+            }
             root.showLoadingError(text);
         }
         // Arm the launch failsafe without launching anything: the same wait

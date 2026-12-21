@@ -63,6 +63,12 @@ DialogListItem {
         return bits.join(`  ·  `);
     }
 
+    // Password visibility for the prompt below; reset every time the prompt
+    // closes or the row moves to another network so a revealed password never
+    // stays revealed.
+    property bool passwordRevealed: false
+    onWifiNetworkChanged: root.passwordRevealed = false
+
     contentItem: ColumnLayout {
         anchors {
             fill: parent
@@ -161,18 +167,46 @@ DialogListItem {
             id: passwordPrompt
             Layout.topMargin: 10
             visible: root.wifiNetwork?.askingPassword ?? false
+            onVisibleChanged: {
+                if (!visible)
+                    root.passwordRevealed = false;
+            }
 
-            MaterialTextField {
-                id: passwordField
+            Item {
                 Layout.fillWidth: true
-                placeholderText: Translation.tr("Password")
 
-                // Password
-                echoMode: TextInput.Password
-                inputMethodHints: Qt.ImhSensitiveData
+                MaterialTextField {
+                    id: passwordField
+                    anchors.fill: parent
+                    rightPadding: 40
+                    placeholderText: Translation.tr("Password")
 
-                onAccepted: {
-                    Network.changePassword(root.wifiNetwork, passwordField.text);
+                    // Password
+                    echoMode: root.passwordRevealed ? TextInput.Normal : TextInput.Password
+                    inputMethodHints: root.passwordRevealed
+                        ? Qt.ImhNoPredictiveText
+                        : Qt.ImhSensitiveData
+
+                    onAccepted: {
+                        Network.changePassword(root.wifiNetwork, passwordField.text);
+                    }
+                }
+
+                MaterialSymbol {
+                    iconSize: Appearance.font.pixelSize.normal
+                    text: root.passwordRevealed ? "visibility_off" : "visibility"
+                    color: Appearance.colors.colOnSurfaceVariant
+                    anchors {
+                        verticalCenter: parent.verticalCenter
+                        right: parent.right
+                        rightMargin: 12
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.passwordRevealed = !root.passwordRevealed
+                    }
                 }
             }
 

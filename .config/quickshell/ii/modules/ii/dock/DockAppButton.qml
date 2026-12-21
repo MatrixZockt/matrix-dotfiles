@@ -234,7 +234,7 @@ DockButton {
                         for (let i = 0; i < wins.length; i++) {
                             const addr = wins[i]?.HyprlandToplevel?.address;
                             if (addr)
-                                Hyprland.dispatch(`hl.dsp.window.close({ window = "address:0x${addr}" })`);
+                                Hyprland.dispatch(`(closeWindowDeliberately and closeWindowDeliberately("0x${addr}") or hl.dsp.window.close({ window = "address:0x${addr}" }))`);
                         }
                     }
                 }

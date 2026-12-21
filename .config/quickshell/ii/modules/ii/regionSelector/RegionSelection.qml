@@ -95,10 +95,71 @@ PanelWindow {
     property bool dragging: false
     // Two-click confirm: releasing the drag FREEZES the selection instead of
     // snipping -- lifting fingers to reach the far corner must not lock in a
-    // partial box. The frozen box stays on screen (handles + toolbar); the
-    // NEXT press is the "lock in" click that actually snips. Esc still cancels,
-    // and any drag adjustment un-freezes again.
+    // partial box. The frozen box stays on screen; a CLICK confirms it, while
+    // a DRAG adjusts/resizes it (un-freezes and draws from the press point).
+    // A touchpad double-tap-drag starts with a tap that looks like a click, so
+    // a frozen click waits CONFIRM_DELAY_MS before sniping: if the second touch
+    // arrives and drags inside that window, the wait is cancelled and the drag
+    // resizes the box instead (2026-12-21). Esc still cancels.
     property bool selectionFrozen: false
+    property bool pressStartedFrozen: false
+    property bool dragAdjusting: false
+    property bool confirmPending: false
+    // Continuous resize mode: a double-tap turns it on, the box follows the
+    // pointer while it only hovers, and a second double-tap turns it off.
+    property bool resizeMode: false
+    property real resizeAnchorX: 0
+    property real resizeAnchorY: 0
+    property bool pressWasSecondTap: false
+    property bool pressWasResizing: false
+    property real lastFrozenTapAt: 0
+    readonly property int clickSlop: 6
+    readonly property int doubleTapMs: 380
+    readonly property int confirmDelayMs: 460
+
+    function regionBindingsOver() {
+        // Break any bindings left by a drag and keep the current box numbers.
+        root.regionX = Math.min(root.dragStartX, root.draggingX)
+        root.regionY = Math.min(root.dragStartY, root.draggingY)
+        root.regionWidth = Math.abs(root.draggingX - root.dragStartX)
+        root.regionHeight = Math.abs(root.draggingY - root.dragStartY)
+    }
+
+    function startResizeMode(px, py) {
+        const hasBox = root.regionWidth > 0 && root.regionHeight > 0;
+        root.resizeAnchorX = hasBox ? root.regionX : px;
+        root.resizeAnchorY = hasBox ? root.regionY : py;
+        root.resizeMode = true;
+        root.selectionFrozen = false;
+        root.confirmPending = false
+        root.dragStartX = root.resizeAnchorX
+        root.dragStartY = root.resizeAnchorY
+        if (hasBox) {
+            root.draggingX = root.regionX + root.regionWidth
+            root.draggingY = root.regionY + root.regionHeight
+        } else {
+            root.draggingX = px
+            root.draggingY = py
+        }
+        root.restoreRegionBindings()
+    }
+
+    function stopResizeMode() {
+        root.resizeMode = false
+        root.regionBindingsOver()
+        root.selectionFrozen = true
+        root.pressWasResizing = false
+        root.lastFrozenTapAt = 0
+    }
+
+    function restoreRegionBindings() {
+        // setRegionToTargeted() and regionBindingsOver() assign plain numbers;
+        // a fresh drag needs the live bindings back.
+        root.regionWidth = Qt.binding(() => Math.abs(root.draggingX - root.dragStartX))
+        root.regionHeight = Qt.binding(() => Math.abs(root.draggingY - root.dragStartY))
+        root.regionX = Qt.binding(() => Math.min(root.dragStartX, root.draggingX))
+        root.regionY = Qt.binding(() => Math.min(root.dragStartY, root.draggingY))
+    }
     property list<point> points: []
     property var mouseButton: null
     property var imageRegions: []
@@ -403,35 +464,120 @@ PanelWindow {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         hoverEnabled: true
 
+        Timer {
+            id: confirmTimer
+            interval: root.confirmDelayMs
+            repeat: false
+            onTriggered: {
+                if (!root.confirmPending) return
+                root.confirmPending = false
+                root.snip()
+            }
+        }
+
         // Controls
         onPressed: (mouse) => {
-            if (root.selectionFrozen) {
-                // Second press = lock it in. Confirm with the region exactly
-                // as frozen (click's own coords would shrink it to zero).
-                root.mouseButton = mouse.button;
-                root.snip();
-                return;
+            // A new press cancels a waiting confirm: this may be the second
+            // touch of a touchpad double-tap, not a confirm click.
+            confirmTimer.stop()
+            root.confirmPending = false
+            root.mouseButton = mouse.button
+            const secondTap = root.lastFrozenTapAt > 0
+                && (Date.now() - root.lastFrozenTapAt) <= root.doubleTapMs
+                && (root.selectionFrozen || root.resizeMode)
+            root.lastFrozenTapAt = 0
+            root.pressWasSecondTap = secondTap
+            root.pressWasResizing = root.resizeMode
+            if (root.resizeMode) {
+                // Do not disturb the resizing box coordinates on a tap.
+                root.dragging = false
+                root.pressStartedFrozen = false
+                root.dragAdjusting = false
+                return
             }
-            // Starting a new drag: freeze is off.
-            root.selectionFrozen = false;
-            // setRegionToTargeted() broke these bindings by assigning; restore
-            // them so a fresh drag draws its own box, not the frozen one.
-            root.regionWidth = Qt.binding(() => Math.abs(root.draggingX - root.dragStartX));
-            root.regionHeight = Qt.binding(() => Math.abs(root.draggingY - root.dragStartY));
-            root.regionX = Qt.binding(() => Math.min(root.dragStartX, root.draggingX));
-            root.regionY = Qt.binding(() => Math.min(root.dragStartY, root.draggingY));
-            root.dragStartX = mouse.x;
-            root.dragStartY = mouse.y;
-            root.draggingX = mouse.x;
-            root.draggingY = mouse.y;
-            root.dragging = true;
-            root.mouseButton = mouse.button;
+            root.pressStartedFrozen = root.selectionFrozen
+            root.dragAdjusting = false
+            root.dragStartX = mouse.x
+            root.dragStartY = mouse.y
+            root.draggingX = mouse.x
+            root.draggingY = mouse.y
+            root.dragDiffX = 0
+            root.dragDiffY = 0
+            root.points = []
+            root.dragging = true
+            if (!root.selectionFrozen) {
+                root.restoreRegionBindings()
+            }
         }
         onReleased: (mouse) => {
-            // Detect if it was a click -> Try to select targeted region
-            if (root.draggingX === root.dragStartX && root.draggingY === root.dragStartY) {
+            // ── A release OUTSIDE the surface is not a click (2026-12-14) ──
+            //
+            // The pointer can leave the panel at the left and right edge:
+            // custom/pointer-edges.lua widens two thin headless strips there
+            // while a fullscreen window is up. When the pointer crosses the
+            // edge this surface loses it, Qt cancels the drag and reports a
+            // release at a point outside the window (measured: a release at
+            // x=1708 on a 1707 wide screen, with the button still held).
+            //
+            // Freezing on that was the "snapshot without a click": the box
+            // froze as if the user let go, and their next press -- meant to
+            // keep dragging or to confirm -- fired the shot. So a release
+            // outside the surface only ends the drag; nothing freezes, and
+            // the next press starts a new selection.
+            if (mouse.x < 0 || mouse.x > mouseArea.width
+                || mouse.y < 0 || mouse.y > mouseArea.height) {
+                root.dragging = false
+                root.pressStartedFrozen = false
+                root.pressWasSecondTap = false
+                root.pressWasResizing = false
+                root.dragAdjusting = false
+                root.confirmPending = false
+                confirmTimer.stop()
+                return
+            }
+            root.dragging = false
+            // A second tap inside the double-tap window toggles continuous
+            // resizing instead of confirming the snip.
+            if (root.pressWasSecondTap) {
+                root.pressWasSecondTap = false
+                if (root.pressStartedFrozen && !root.resizeMode) {
+                    root.pressStartedFrozen = false
+                    root.dragAdjusting = false
+                    root.startResizeMode(mouse.x, mouse.y)
+                    return
+                }
+                if (root.pressWasResizing && root.resizeMode) {
+                    root.stopResizeMode()
+                    root.snip()
+                    return
+                }
+            }
+            if (root.pressWasResizing && root.resizeMode) {
+                root.pressWasResizing = false
+                root.stopResizeMode()
+                root.snip()
+                return
+            }
+            // A press on a frozen box that did not drag is a confirm click.
+            // Wait briefly so a double-tap can start resizing instead.
+            if (root.pressStartedFrozen && !root.dragAdjusting) {
+                root.pressStartedFrozen = false
+                root.lastFrozenTapAt = Date.now()
+                root.confirmPending = true
+                confirmTimer.restart()
+                return
+            }
+            root.pressStartedFrozen = false
+            root.dragAdjusting = false
+            // Click without moving: snap tiny jitter away and select a target.
+            if (Math.abs(root.draggingX - root.dragStartX) <= root.clickSlop
+                && Math.abs(root.draggingY - root.dragStartY) <= root.clickSlop) {
+                root.draggingX = root.dragStartX
+                root.draggingY = root.dragStartY
                 if (root.targetedRegionValid()) {
-                    root.setRegionToTargeted();
+                    root.setRegionToTargeted()
+                } else {
+                    root.regionBindingsOver()
                 }
             }
             // Circle dragging?
@@ -446,19 +592,44 @@ PanelWindow {
                 root.regionY = minY - padding;
                 root.regionWidth = maxX - minX + padding * 2;
                 root.regionHeight = maxY - minY + padding * 2;
+            } else {
+                // Lifting the finger must not stop the box: keep resizing it
+                // while the cursor only hovers. A double-tap stops it later.
+                root.resizeAnchorX = root.dragStartX
+                root.resizeAnchorY = root.dragStartY
+                root.resizeMode = true
+                root.selectionFrozen = false
+                root.pressWasResizing = false
+                root.lastFrozenTapAt = 0
+                return
             }
-            // Freeze, don't fire: the user lifted their fingers to adjust or
-            // to reach the whole screen. The next press locks it in.
-            root.selectionFrozen = true;
+            root.selectionFrozen = true
         }
         onPositionChanged: (mouse) => {
-            root.updateTargetedRegion(mouse.x, mouse.y);
-            if (!root.dragging) return;
-            root.draggingX = mouse.x;
-            root.draggingY = mouse.y;
-            root.dragDiffX = mouse.x - root.dragStartX;
-            root.dragDiffY = mouse.y - root.dragStartY;
-            root.points.push({ x: mouse.x, y: mouse.y });
+            root.updateTargetedRegion(mouse.x, mouse.y)
+            if (root.resizeMode) {
+                // Hover resizes continuously until another double-tap stops it.
+                root.draggingX = mouse.x
+                root.draggingY = mouse.y
+                root.dragDiffX = mouse.x - root.resizeAnchorX
+                root.dragDiffY = mouse.y - root.resizeAnchorY
+                return
+            }
+            if (!root.dragging) return
+            if (root.pressStartedFrozen && !root.dragAdjusting) {
+                // Wait for real movement before unfreezing: below this it is a
+                // click (confirm) or tap jitter.
+                if (Math.abs(mouse.x - root.dragStartX) <= root.clickSlop
+                    && Math.abs(mouse.y - root.dragStartY) <= root.clickSlop) return
+                root.dragAdjusting = true
+                root.selectionFrozen = false
+                root.restoreRegionBindings()
+            }
+            root.draggingX = mouse.x
+            root.draggingY = mouse.y
+            root.dragDiffX = mouse.x - root.dragStartX
+            root.dragDiffY = mouse.y - root.dragStartY
+            root.points.push({ x: mouse.x, y: mouse.y })
         }
         
         Loader {
@@ -622,7 +793,7 @@ PanelWindow {
             id: regionSelectionControls
             z: 10
             visible: root.phase === RegionSelection.Phase.Select
-            readonly property bool selecting: root.dragging || root.selectionFrozen
+            readonly property bool selecting: root.dragging || root.selectionFrozen || root.resizeMode
             enabled: !selecting
             anchors {
                 horizontalCenter: parent.horizontalCenter

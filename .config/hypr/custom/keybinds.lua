@@ -238,7 +238,7 @@ do
     for i = 1, 4 do
         hl.unbind("SUPER + SHIFT + " .. arrowkey[i])
         hl.bind("SUPER + SHIFT + " .. arrowkey[i],
-            hl.dsp.window.move({ direction = focusdir[i] }),
+            function() MOVE_FOCUSED_DIRECTION(focusdir[i]) end,
             { description = "Window: Move window" })
     end
 end
@@ -250,6 +250,12 @@ end
 -- removed on 2026-10-22. One gesture, one verb: it closes.
 hl.unbind("SUPER + Q")
 hl.bind("SUPER + Q", function()
+    -- Closing is the user's decision. Mark the window so the fullscreen
+    -- arrival-repair hooks do not restore it before the close finishes.
+    local win = hl.get_active_window()
+    if win and win.address and deliberateDemote then
+        deliberateDemote[win.address] = os.time()
+    end
     hl.dispatch(hl.dsp.window.close())
 end, { description = "Window: Close" })
 
@@ -285,6 +291,29 @@ hl.bind("XF86MonBrightnessDown",
 hl.unbind("SUPER + C")
 hl.bind("SUPER + C", hl.dsp.global("quickshell:colorPicker"),
     { description = "Utilities: Pick color #RRGGBB >> clipboard" })
+
+-- Screen translation (2026-12-21):
+--   SUPER + T         show the full-screen translation border, drag a region;
+--                     only that region is OCR'd and translated, result in a
+--                     small desktop-style popup card (QuickTranslate.qml)
+--   SUPER + ALT + T   full-desktop LIVE translation toggle
+--   SUPER + SHIFT + T stop the live session
+--
+-- The live mode uses kizurium-live.sh (Kizurium against a private
+-- XDG_CONFIG_HOME so the desktop stays visible under its overlay).
+--
+-- Unbinds are required because the base file binds SUPER + T to the terminal
+-- and SUPER + SHIFT + T to quickshell:screenTranslate, and this fork fires
+-- EVERY bind on a chord. The terminal keeps SUPER + RETURN and CTRL + ALT + T.
+hl.unbind("SUPER + T")
+hl.bind("SUPER + T", hl.dsp.exec_cmd(shellIpc("quickTranslate toggle")),
+    { description = "Utilities: Translate selected screen area" })
+hl.unbind("SUPER + ALT + T")
+hl.bind("SUPER + ALT + T", hl.dsp.exec_cmd("~/.config/quickshell/ii/scripts/translate/kizurium-live.sh toggle"),
+    { description = "Utilities: Translate whole screen live" })
+hl.unbind("SUPER + SHIFT + T")
+hl.bind("SUPER + SHIFT + T", hl.dsp.exec_cmd("~/.config/quickshell/ii/scripts/translate/kizurium-live.sh stop"),
+    { description = "Utilities: Stop live screen translation" })
 
 -- ── A SUPER launch must not land behind a fullscreen app ─────────────────
 -- REQUESTED (2026-12-07): "keybinds with SUPER that open other windows like
@@ -364,7 +393,9 @@ end
 -- per chord.
 for _, chord in ipairs({
     "SUPER + Return",   -- terminal (App: Terminal)
-    "SUPER + T",        -- terminal
+    -- "SUPER + T" is NOT here any more: it is the screen translator now (see
+    -- the Kizurium block above), and a translator panel has no window to bring
+    -- forward, so the step-aside would only fight the region selector.
     "SUPER + E",        -- file manager (the shell's Files popup)
     "SUPER + W",        -- browser
     "SUPER + X",        -- text editor
@@ -1031,6 +1062,30 @@ hl.bind("SUPER + ALT + D", hl.dsp.window.fullscreen({ mode = "maximized", action
 hl.unbind("SUPER + S")
 hl.bind("SUPER + S", hl.dsp.global("quickshell:regionScreenshot"), { description = "Utilities: Screen snip" })
 
+-- SUPER+S is the ONLY snip. The base config also puts the same snip on
+-- SUPER+SHIFT+S, which made two chords for one action and left the shift one
+-- ambiguous. That chord is freed here and given to the sound reload below.
+
+-- ── Reload the sound (SUPER+SHIFT+S) ───────────────────────────────────
+-- For the case where the audio is silent or broken and a logout is the wrong
+-- answer: restart the services and re-apply the speaker amplifier, then put
+-- the volume back. custom/scripts/sound-reload.sh says what each step is for
+-- and why both faults look the same from the outside.
+--
+-- The release interrupt is NOT decoration. This chord is in SUPER_CHORD_LIST
+-- further down, which is what stops the release after a SUPER tap from opening
+-- app search a beat later. That list also binds the chord to the interrupt, but
+-- only the FIRST bind on a chord is the one this compositor fires (the reason
+-- the stock task-manager bind had to be unbound), so the interrupt has to be
+-- called from here -- exactly what the V, Tab, Z and L chords already do.
+local function reloadSound()
+    hl.exec_cmd(shellIpc("search toggleReleaseInterrupt"))
+    hl.exec_cmd("$HOME/.config/hypr/custom/scripts/sound-reload.sh")
+end
+
+hl.unbind("SUPER + SHIFT + S")
+hl.bind("SUPER + SHIFT + S", reloadSound, { description = "Utilities: Reload sound" })
+
 -- SUPER+R is the quick record: starts a fullscreen wf-recorder capture
 -- right away (no region picker) and the shell shows a small floating REC
 -- pill while it runs. Pressing it again stops the recording. The pill also
@@ -1358,7 +1413,7 @@ ALT + SUPER + A, ALT + SUPER + D, ALT + SUPER + Down, ALT + SUPER + Equal,
 ALT + SUPER + Escape, ALT + SUPER + F, ALT + SUPER + F11, ALT + SUPER + F12,
 ALT + SUPER + H, ALT + SUPER + Left, ALT + SUPER + M, ALT + SUPER + R,
 ALT + SUPER + Right, ALT + SUPER + S, ALT + SUPER + Space, ALT + SUPER + Tab,
-ALT + SUPER + Up, CTRL + ALT + SUPER + Left, CTRL + ALT + SUPER + Right,
+ALT + SUPER + T, ALT + SUPER + Up, CTRL + ALT + SUPER + Left, CTRL + ALT + SUPER + Right,
 CTRL + ALT + SUPER + Slash, CTRL + ALT + SUPER + T, CTRL + SUPER + B,
 CTRL + SUPER + Backslash, CTRL + SUPER + BracketLeft, CTRL + SUPER + BracketRight,
 CTRL + SUPER + Down, CTRL + SUPER + H, CTRL + SUPER + J, CTRL + SUPER + K,

@@ -1,0 +1,38 @@
+# Keep the HDA audio controller out of RUNTIME POWER MANAGEMENT, for good.
+#
+# THE CAUSE OF THE DAILY "NO SOUND / NO SPEAKERS" FAILURE. Measured on
+# 2026-12-12: the Intel HDA function at 00:1f.3 sat at
+#
+#     /sys/bus/pci/devices/0000:00:1f.3/power/control      = auto
+#     /sys/bus/pci/devices/0000:00:1f.3/power/runtime_status = suspended
+#
+# with the ALC298 answering 0x0 on the HDA bus -- the codec was parked in a
+# low-power state and could not be woken. The kernel backtrace from the first
+# occurrence names that exact path:
+#
+#   hda_codec_runtime_resume
+#     hda_call_codec_resume
+#       hda_set_power_state
+#         snd_hdac_codec_read
+#           snd_hdac_bus_get_response   <- never returns
+#
+# and once one verb is stuck, every later one queues behind it: PipeWire blocks
+# inside the driver, and then every app that plays sound blocks with it.
+#
+# WHY THE MODPROBE OPTION WAS NOT ENOUGH. /etc/modprobe.d/99-hda-no-runtime-
+# suspend.conf sets `snd_hda_intel power_save=0`, but on this laptop the HDA
+# function is bound to SOF (`sof-audio-pci-intel-tgl`), not to snd_hda_intel,
+# so that parameter never applies to the device that actually dies. The sysfs
+# control below is per PCI device and independent of which driver is bound, so
+# it holds either way.
+#
+# `power/control = "on"` means "never autosuspend this device". The cost is a
+# little idle power on the audio function -- the same trade the modprobe file
+# already chose -- and it removes the resume path that wedges the codec.
+# Machine suspend/resume still works: this is runtime (idle) power management,
+# not system sleep.
+#
+# Applied at every boot and at every device re-add by the hda-codec-watch
+# unit as well, because sysfs values do not survive a reboot and a udev rule
+# alone runs before the driver has finished probing on some boots.
+ACTION=="add|change", SUBSYSTEM=="pci", KERNEL=="0000:00:1f.3", ATTR{power/control}="on"

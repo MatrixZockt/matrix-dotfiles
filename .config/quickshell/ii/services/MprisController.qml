@@ -453,11 +453,48 @@ Singleton {
 		return /notification|event|alert|alarm|phone/.test(role)
 	}
 
+	// ── A PAUSED MUSIC PLAYER KEEPS ITS STREAM OPEN, AND IT IS NOT SOUND ──
+	//
+	// mpv -- the player behind the shell's own music tab -- holds its sink-input
+	// open and UNCORKED while it has a track loaded and nothing playing.
+	// Measured 2026-12-15: `corked=false`, `media.name="ALSA Playback"`,
+	// `application.name="PipeWire ALSA [mpv]"`, with `music status` reporting
+	// `playing=false track=Alone With You`.
+	//
+	// Reading that stream as "something is being heard" is what broke the
+	// three-finger tap, and this is the whole of that bug:
+	//   * the tap asked what was playing, saw an output that had no player to
+	//     stop (the daemon's identity is "Music", so nothing matched it), so it
+	//     took the SILENCE branch and stopped nothing;
+	//   * that branch cleared the switch's memory first, so the video it had
+	//     paused one press ago was forgotten -- and the press after it started
+	//     "something" instead of bringing the video back.
+	// From the chair: "sometimes the three-finger tap does not play the video
+	// that just stopped". Every press logged `silenced nothing ... audible=true`.
+	//
+	// The daemon's own idle stream is therefore not an output. A REAL mpv video
+	// is not touched: it publishes an MPRIS player and is judged by that player's
+	// own state, exactly like every other app.
+	function isIdleDaemonStream(stream) {
+		const name = String(stream?.properties?.["application.name"] ?? "")
+		if (!/\bmpv\b/i.test(name)) return false
+		// The shell's own music daemon is playing: this is real sound.
+		if (MusicPlayer.hasTrack && MusicPlayer.paused === false) return false
+		// Somebody else's mpv is playing (a video the person started): that is
+		// real sound, and it owns an MPRIS player of its own.
+		const playingMpv = Mpris.players.values.some(p => !root.isProxyBus(p)
+			&& !String(p.dbusName ?? "").startsWith(root.localBus)
+			&& /\bmpv\b/i.test(String(p.identity ?? ""))
+			&& p.isPlaying === true)
+		return !playingMpv
+	}
+
 	function audibleStreams(appKey) {
 		const key = String(appKey ?? "").toLowerCase()
 		return (root.sinkInputs ?? []).filter(s => {
 			if (s?.corked === true || s?.mute === true) return false
 			if (root.isAlertStream(s)) return false
+			if (root.isIdleDaemonStream(s)) return false
 			if (key === "") return true
 			const props = s?.properties ?? {}
 			return String(props["application.name"] ?? "").toLowerCase().includes(key)
@@ -568,8 +605,13 @@ Singleton {
 		const all = Mpris.players.values.filter(p => !root.isProxyBus(p))
 		const local = all.find(p => String(p.dbusName ?? "").startsWith(root.localBus))
 		// The shell's music player is mpv under the hood, and its stream says
-		// "mpv"; naming it Music keeps the bar off a bare "mpv".
-		if (local && (want === "mpv" || want === "music")) return local
+		// "PipeWire ALSA [mpv]" -- not "mpv", which is what this test used to
+		// look for, so the match failed and the stream came back with NO player.
+		// That null is half of the three-finger-tap bug (see isIdleDaemonStream:
+		// the tap read an output it could not stop, silenced nothing, and forgot
+		// the video it had just paused). Naming it Music keeps the bar off a
+		// bare "mpv" as well.
+		if (local && (want === "mpv" || want === "music" || /\bmpv\b/.test(want))) return local
 		return all.find(p => {
 			const id = String(p?.identity ?? "").toLowerCase()
 			return id !== "" && (id === want || id.includes(want) || want.includes(id))
@@ -625,12 +667,38 @@ Singleton {
 			}
 		}
 	}
+	// ── A BROWSER STREAM IS ENOUGH REASON TO ASK WHICH TAB ────────────────
+	//
+	// The probe used to run ONLY while the shell already believed a browser was
+	// sounding, and that belief is built from the probe's own answer:
+	//
+	//   probe stopped -> `browserAudibleTabs` is empty -> `browserTabPlaying`
+	//   is false -> `isBrowserChimeOnly()` calls the Brave stream a chime -> the
+	//   browser never enters `heardApps` -> `browserSounding` stays false -> the
+	//   probe stays stopped.
+	//
+	// A closed loop with no way in. Measured 2026-12-15: a YouTube tab plainly
+	// audible (`brave-audible-tab.py list` returned its title, the sink-input
+	// was uncorked) while `mpris sound` reported `apps=[] tabPlaying=false`.
+	// From the chair that is "the three-finger tap does not play the video" and
+	// "the bar does not show the video" -- the shell simply could not see it.
+	//
+	// So an UNCORKED BROWSER STREAM is also a reason to ask, whether or not the
+	// shell has decided the browser is sounding yet. That opens the loop: the
+	// probe answers, the answer gates the chime test, and the state settles on
+	// what is really playing.
+	readonly property bool browserStreamPresent: (root.sinkInputs ?? []).some(s => {
+		if (s?.corked === true || s?.mute === true) return false
+		return root.isBrowserName(s?.properties?.["application.name"] ?? "")
+	})
+
 	Timer {
-		// Only while a browser is the thing being heard: this spawns python, and
-		// there is no reason to pay for that when the sound is music or a game.
-		interval: 1200
+		// Slower when the browser is not believed to be sounding: this spawns
+		// python, and Chromium keeps a stream open for a while after a pause, so
+		// a lingering stream must not cost a process every 1.2s for minutes.
+		interval: root.browserSounding ? 1200 : 2500
 		repeat: true
-		running: root.browserSounding
+		running: root.browserSounding || root.browserStreamPresent
 		onTriggered: {
 			if (!tabProbe.running) tabProbe.running = true
 		}
@@ -1002,6 +1070,20 @@ Singleton {
 			stopped.push("local")
 		}
 
+		// ── Nothing stopped means no new memory ──────────────────────────
+		//
+		// `stopped` is empty when the only thing "sounding" had no player to
+		// pause: a notification chime from an app with no player (Claude,
+		// WhatsApp Desktop), a game, or any other bare stream. Writing the empty
+		// list here is what made the next press forget the video this switch had
+		// paused one press earlier -- the reported "sometimes the three-finger
+		// tap does not play the video that just stopped". The switch has stopped
+		// nothing, so its memory must stay exactly as it was.
+		if (stopped.length === 0) {
+			root.pauseWavesLeft = 0
+			return ""
+		}
+
 		const at = stopped.indexOf(heard)
 		if (at >= 0 && at !== stopped.length - 1) {
 			stopped.splice(at, 1)
@@ -1119,14 +1201,31 @@ Singleton {
 			&& root.soundAppPlayer === null && !root.isBrowserName(bareApp)
 		if (audiblePlaying || audibleWithoutPlayer || localPlaying
 				|| browserPlaying || otherPlaying) {
-			// Something is playing: stop that. A fresh stop starts a fresh memory.
-			root.tapSilenced = []
+			// ── THE MEMORY IS CLEARED BY THE STOP, NOT BEFORE IT ────────────
+			//
+			// `tapSilenced` used to be emptied HERE, before the stop was
+			// attempted -- so a press that had decided "something is playing"
+			// and then found nothing it could stop still threw away the video
+			// it had paused a press earlier. The next press then had no memory
+			// and started "something" instead of bringing that video back.
+			//
+			// That is the reported "sometimes the three-finger tap does not
+			// play the video that just stopped", and the usual trigger was a
+			// stream that is not media at all: the music daemon's idle output
+			// (fixed at isIdleDaemonStream), a notification chime from an app
+			// with no player (Claude, WhatsApp Desktop), or a game, which has
+			// no player for the switch to pause either. None of them can be
+			// stopped, so none of them may cost the switch its memory.
+			//
+			// `silenceEverything` writes the fresh list itself when it really
+			// stops something, and returns "" without touching it otherwise.
 			const silenced = root.silenceEverything()
 			// The switch has decided: what it stopped is stopped, so the mark
 			// says so now rather than when the bus catches up.
 			if (silenced !== "") root.notePlaybackIntent(false)
 			else root.tabIntentActive = false
-			console.log(`[tap] 3-finger tap: silenced ${silenced || "nothing"} (browser=${browserPlaying} players=${otherPlaying} local=${localPlaying} audible=${audiblePlaying || audibleWithoutPlayer})`)
+			const kept = (root.tapSilenced ?? []).length
+			console.log(`[tap] 3-finger tap: silenced ${silenced || "nothing"} (browser=${browserPlaying} players=${otherPlaying} local=${localPlaying} audible=${audiblePlaying} bareApp=${audibleWithoutPlayer} remembered=${kept})`)
 			return
 		}
 		if (remembered.length > 0) {

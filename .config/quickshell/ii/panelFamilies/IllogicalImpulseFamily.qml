@@ -16,6 +16,8 @@ import qs.modules.ii.onScreenDisplay
 import qs.modules.ii.onScreenKeyboard
 import qs.modules.ii.overview
 import qs.modules.ii.polkit
+import qs.modules.ii.liveTranslate
+import qs.modules.ii.quickTranslate
 import qs.modules.ii.recording
 import qs.modules.ii.regionSelector
 import qs.modules.ii.screenCorners
@@ -92,6 +94,13 @@ Scope {
     PanelLoader { component: TileSeamOverlay {} }
     PanelLoader { component: ScreenCorners {} }
     PanelLoader { component: ScreenTranslator {} }
+    // SUPER+T's full-desktop live translation: a border around the output and a
+    // chip in the corner that changes languages, downloads one for offline use,
+    // or deletes it. Separate from ScreenTranslator above, which is the
+    // Google-Cloud-key screenshot flow; this one is keyless and live.
+    PanelLoader { component: LiveTranslateHud {} }
+    // SUPER+T: full-screen translation border, drag a region, small result card.
+    PanelLoader { component: QuickTranslate {} }
     PanelLoader { component: SessionScreen {} }
     PanelLoader { component: SidebarLeft {} }
     PanelLoader { component: SidebarRight {} }

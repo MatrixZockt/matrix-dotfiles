@@ -11,6 +11,12 @@
 [Unit]
 Description=ii music daemon - headless mpv playback engine for the shell's Music tab
 PartOf=graphical-session.target
+# The engine must start after the audio stack, and only speak PipeWire.
+# Started while PipeWire was down, mpv fell back to the dead sndio driver:
+# every track failed with "couldn't write data: No such device" and the queue
+# skipped through songs instantly with no sound.
+After=pipewire.service wireplumber.service pipewire-pulse.service
+Wants=pipewire.service wireplumber.service
 
 [Service]
 # --loop-playlist=inf: the queue NEVER runs dry. measured cause of the
@@ -19,7 +25,7 @@ PartOf=graphical-session.target
 # sent mpv to idle -- reproduced over the IPC (1 track -> idle-active=true
 # after end). looping the playlist keeps both the app's shuffle (which
 # permutes the queue) and the sidebar's library playable forever.
-ExecStart=/usr/bin/mpv --no-video --no-audio-display --idle=yes --input-ipc-server=%t/ii-music-ipc --volume=80 --keep-open=no --really-quiet --loop-playlist=inf
+ExecStart=/usr/bin/mpv --no-video --no-audio-display --ao=pipewire --idle=yes --input-ipc-server=%t/ii-music-ipc --volume=80 --keep-open=no --really-quiet --loop-playlist=inf
 Restart=always
 RestartSec=2
 

@@ -292,9 +292,25 @@ Singleton {
     // signal here at all. `wl-paste --watch` is the standard answer -- one
     // long-lived process, one line per clipboard change, no focus, no polling --
     // and it was confirmed to fire on this compositor.
+    // `wl-paste --watch <cmd>` hands the clipboard data to the command on its
+    // STDIN and does not read it itself. A command that never reads -- the old
+    // `echo changed` -- leaves the pipe full at 64 KB, so the transfer for that
+    // copy never finishes and the watcher cannot report the next change: on
+    // 2026-12-13 a 166 KB image on the clipboard stopped the "Copied" toast
+    // from firing. Draining costs the bytes of one copy per change, straight
+    // into the null device.
+    //
+    // Measured while chasing that: a stalled watcher does NOT block the source
+    // for anyone else -- wl-copy still served a 480 KB image to a fresh reader
+    // with the old watcher running. So this is a fix for the watcher, not for a
+    // paste freezing in another app.
     Process {
         id: clipboardWatch
-        command: ["wl-paste", "--watch", "bash", "-c", "echo changed"]
+        // `timeout` bounds the drain: wl-paste can wait forever for a child whose
+        // stdin never gets EOF (seen 2026-12-15, the watcher sat 65 min and no
+        // copy toast fired again). With the bound the child exits at worst after
+        // 2 s, `echo changed` still reports the copy, and the watcher wakes up.
+        command: ["wl-paste", "--watch", "bash", "-c", "timeout 2 cat >/dev/null; echo changed"]
         running: true
         stdout: SplitParser {
             onRead: line => {

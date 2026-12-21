@@ -61,7 +61,17 @@ VIDEO_CANCEL=/tmp/ii-idle-cancel
 # A marker that outlives the sleep means the sleep never returned -- and the
 # net is what puts the panel back in that case. See before-sleep.sh's header.
 PANEL_NET="${II_PANEL_NET:-/tmp/ii-panel-off-net}"
-DEV=${BRIGHTNESS_DEVICE:-intel_backlight}
+resolve_backlight_device() {
+    if [ -n "${BRIGHTNESS_DEVICE:-}" ]; then
+        printf '%s' "$BRIGHTNESS_DEVICE"
+        return
+    fi
+    local helper="$HOME/.config/quickshell/ii/scripts/system/brightness-device.sh" d=""
+    [ -x "$helper" ] && d=$(bash "$helper" device 2>/dev/null)
+    [ -n "$d" ] || d=intel_backlight
+    printf '%s' "$d"
+}
+DEV=$(resolve_backlight_device)
 FALLBACK=1   # percentage used if brightnessctl is missing entirely
 
 # The compositor half of a mode lives in its own program: this Hyprland runs the
@@ -121,32 +131,25 @@ restore_brightness() {
     fi
 }
 
+# ── The backlight is never changed from here ────────────────────────────
+#
+# REMOVED 2026-12-15 on request: "the brightness keeps changing automatically,
+# remove that function". This function used to drop the panel to
+# `battery.idleDimPercent` (1%) after five idle minutes and put it back on the
+# next input -- an automatic change of the thing the eye is most sensitive to,
+# in the middle of reading a page.
+#
+# The FUNCTION is gone, not renamed away: it stays as an empty function so every
+# caller below still reads as one idle sequence, and so the backlight has ONE
+# writer left in this session -- the brightness keys and the shell's slider.
+#
+# What idling still does is decided by the mode (Settings > General > Power &
+# idle) and happens in the compositor only: `veil` mutes the finished frame,
+# `eco` stops redrawing hard. Both restore on the first input. Neither touches
+# the backlight, so the picture never changes brightness on its own.
 dim_to_floor() {
-    if command -v brightnessctl >/dev/null 2>&1; then
-        # Capture once: the brightness we are dimming FROM. If a state file is
-        # already there, an earlier dim is still in effect -- keep the ORIGINAL
-        # value instead of overwriting it with the dimmed one, so two dims
-        # still restore to full brightness once.
-        if [ ! -f "$STATE_BRIGHTNESS" ]; then
-            cur=$(current_pct)
-            [ -n "$cur" ] && echo "$cur" > "$STATE_BRIGHTNESS"
-        fi
-        brightnessctl -d "$DEV" set "$(dim_pct)%" >/dev/null 2>&1
-    elif [ -w "/sys/class/backlight/$DEV/brightness" ]; then
-        # No brightnessctl: a very low fixed brightness through sysfs, keeping
-        # the picture visible. Never turn the display off -- visible-but-dim
-        # is the whole point.
-        if [ ! -f "$STATE_BRIGHTNESS" ]; then
-            cur_raw=$(cat "/sys/class/backlight/$DEV/brightness" 2>/dev/null || echo 0)
-            max=$(cat "/sys/class/backlight/$DEV/max_brightness" 2>/dev/null || echo 100)
-            # Store a percentage (restore_brightness re-applies it as one).
-            echo $(( cur_raw * 100 / (max > 0 ? max : 1) )) > "$STATE_BRIGHTNESS" 2>/dev/null || true
-        fi
-        max=$(cat "/sys/class/backlight/$DEV/max_brightness" 2>/dev/null || echo 100)
-        echo $(( max * $(dim_pct) / 100 )) > "/sys/class/backlight/$DEV/brightness" 2>/dev/null || true
-    else
-        : "$FALLBACK"
-    fi
+    : "$FALLBACK"
+    return 0
 }
 
 # ── compositor knobs ────────────────────────────────────────────────────────
@@ -342,8 +345,22 @@ wake_heal() {
 # mode dimmed the panel over a playing film. The fullscreen+audio pair needs no
 # cooperation from the application at all.
 watching_video() {
+    command -v pactl >/dev/null 2>&1 || return 1
+
+    # 0) A CALL HOLDS THE SCREEN TOO. Someone in a meeting (Meet, Zoom, a
+    #    phone call) is using the machine without touching it: the window is
+    #    not fullscreen, so the fullscreen rule below did not fire and the
+    #    panel dimmed to 1% every five idle minutes in the middle of a call.
+    #    An app capturing a source that is neither corked nor muted is the
+    #    sign of a call; cava (the bar's music visualiser) is excluded because
+    #    it always holds the default source.
+    if pactl list source-outputs 2>/dev/null | awk -v RS='' '
+        /Corked: no/ && /Mute: no/ && !/[Cc][Aa][Vv][Aa]/ { found = 1 }
+        END { exit !found }'; then
+        return 0
+    fi
+
     command -v hyprctl >/dev/null 2>&1 || return 1
-    command -v pactl   >/dev/null 2>&1 || return 1
 
     # 1) A fullscreen window somewhere. All monitors: a film on the external
     #    screen must hold the laptop panel too (idle dimming is per-machine,

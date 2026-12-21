@@ -52,15 +52,6 @@ WindowDialog {
         Layout.rightMargin: -Appearance.rounding.large
     }
 
-    // Devices the adapter has forgotten but the shell has not. Above the live
-    // list, because a device you actually use should not have to compete with
-    // whatever the adapter happens to be hearing right now. It keeps its own
-    // component -- three screens list bluetooth devices and the history has to
-    // appear in all of them -- but it is now a card like everything else here.
-    BluetoothRecentSection {
-        Layout.fillWidth: true
-    }
-
     DialogListGroup {
         title: Translation.tr("Paired devices")
         visible: root.pairedDevices.length > 0

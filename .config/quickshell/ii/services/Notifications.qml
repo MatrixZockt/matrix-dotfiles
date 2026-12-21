@@ -56,7 +56,17 @@ Singleton {
             return (typeof hint === "string" && hint.length > 0) ? hint : "";
         }
         property bool isSignal: signalKind !== ""
-        property string appIcon: notification?.appIcon ?? ""
+        property string appIcon: {
+            const raw = String(notification?.appIcon ?? "");
+            const name = String(notification?.appName ?? "");
+            // Claude Desktop sends a file URL inside its packed app.asar,
+            // which the icon theme cannot resolve. Use the installed icon.
+            if (name.toLowerCase() === "claude"
+                && (raw === "" || raw.startsWith("file:")
+                    || raw.toLowerCase().includes("claude")))
+                return "claude-desktop";
+            return raw;
+        }
         property string appName: notification?.appName ?? ""
         property string body: notification?.body ?? ""
         property string image: notification?.image ?? ""
@@ -97,6 +107,7 @@ Singleton {
             const index = root.list.findIndex((notif) => notif.notificationId === notificationId);
             const notifObject = root.list[index];
             print("[Notifications] Notification timer triggered for ID: " + notificationId + ", transient: " + notifObject?.isTransient);
+            if (!notifObject) { destroy(); return; }
             if (notifObject.isTransient) root.discardNotification(notificationId);
             else root.timeoutNotification(notificationId);
             destroy()
@@ -263,6 +274,85 @@ Singleton {
 
     function clearHistory() {
         root.history = [];
+        root.clearTerminalHistory();
+    }
+
+    // ── The last 3 terminal messages ────────────────────────────────────
+    //
+    // Terminal notifications (Claude, Freebuff, kitty, ...) show their popup
+    // and stay in the live notification list until the right sidebar is closed.
+    // Closing the sidebar moves them out of the live list into this small
+    // in-memory history, so reopening the sidebar shows them in the "Recent
+    // terminal" section of the expanded list, not as live rows. No file, no
+    // archive.
+    readonly property int terminalHistoryMax: 3
+    property var terminalHistory: []
+    readonly property var terminalHistoryNewestFirst: root.terminalHistory.slice().reverse()
+    property var historyWithTerminal: {
+        const merged = root.history.concat(root.terminalHistory);
+        merged.sort((a, b) => (b.time || 0) - (a.time || 0));
+        return merged;
+    }
+
+    function isTerminalNotification(notif) {
+        if (!notif) return false;
+        const names = ["kitty", "alacritty", "foot", "wezterm", "org.wezfurlong.wezterm", "ghostty", "com.mitchellh.ghostty", "konsole", "xterm"];
+        const live = notif.notification;
+        const values = [notif.appIcon, notif.appName, live ? live.appIcon : "", live ? live.desktopEntry : ""];
+        for (const value of values) {
+            const base = String(value ?? "").split("/").pop()
+                .replace(/\.(desktop|png|svg|xpm|ico)$/i, "").toLowerCase();
+            if (names.indexOf(base) >= 0) return true;
+        }
+        return false;
+    }
+
+    function rememberTerminalNotification(notif) {
+        if (!notif) return;
+        const entry = {
+            "notificationId": notif.notificationId,
+            "appName": notif.appName ?? "",
+            "appIcon": notif.appIcon ?? "",
+            "summary": notif.summary ?? "",
+            "body": notif.body ?? "",
+            "image": notif.image ?? "",
+            "urgency": String(notif.urgency ?? "normal"),
+            "time": notif.time ?? Date.now(),
+            "terminal": true,
+        };
+        const next = root.terminalHistory.slice();
+        next.push(entry);
+        while (next.length > root.terminalHistoryMax)
+            next.shift();
+        root.terminalHistory = next;
+    }
+
+    function clearTerminalHistory() {
+        root.terminalHistory = [];
+    }
+
+    // Move live terminal notifications out of the list when the right sidebar
+    // closes. Their popup already ran once; after closing and reopening the
+    // sidebar they show only in the expanded "Recent terminal" section.
+    function sweepTerminalNotificationsFromList() {
+        for (let i = root.list.length - 1; i >= 0; i--) {
+            const entry = root.list[i];
+            if (!root.isTerminalNotification(entry))
+                continue;
+            root.rememberTerminalNotification(entry);
+            root.discardNotification(entry.notificationId);
+        }
+    }
+
+    property bool sidebarRightWasOpen: false
+    Connections {
+        target: GlobalStates
+        function onSidebarRightOpenChanged() {
+            const nowOpen = GlobalStates.sidebarRightOpen;
+            if (!nowOpen && root.sidebarRightWasOpen)
+                root.sweepTerminalNotificationsFromList();
+            root.sidebarRightWasOpen = nowOpen;
+        }
     }
 
     property var latestTimeForApp: ({})
@@ -312,7 +402,8 @@ Singleton {
         // Transients are popups, never history: NotifTimer discards them at
         // timeout, and they must not reach the file either -- a shell killed
         // mid-popup would otherwise resurrect "Copied" as a permanent row.
-        return JSON.stringify(list.filter((notif) => !notif.isTransient)
+        return JSON.stringify(list.filter((notif) => !notif.isTransient
+                && !root.isTerminalNotification(notif))
             .map((notif) => notifToJSON(notif)), null, 2);
     }
     
@@ -1207,6 +1298,57 @@ Singleton {
     signal discardAll();
     signal timeout(id: var);
 
+    // ── Burst guard and offline mail ─────────────────────────────────────
+    //
+    // Booting without Wi-Fi made Thunderbird emit ~12 notifications in four
+    // seconds (2026-12-20), each with its own chime. Two guards, both before
+    // any sound, card or history entry:
+    //   * a mail client gets nothing while Network reports no network at all
+    //     -- offline there is no new mail to announce, only connection noise;
+    //   * any app is limited to one notification per cooldown, so a burst of
+    //     duplicates cannot turn into a wall of popups and chimes. Shell
+    //     notices, signals and critical alerts are exempt: those are feedback
+    //     the user caused and must never be swallowed by a rate limit.
+    readonly property int burstCooldownMs: 8000
+    property var burstLastAt: ({})
+
+    function isOfflineMailNotification(notification) {
+        if (Network.connectivity !== "none")
+            return false;
+        const ids = root.identitiesOf(
+            String(notification.appName ?? ""),
+            String(notification.desktopEntry ?? ""),
+            String(notification.appIcon ?? ""));
+        return ids.some(id => root.identityText(String(id ?? "")).includes("thunderbird"));
+    }
+
+    function isBurstExempt(notification) {
+        const hints = notification?.hints ?? {};
+        const signal = hints["x-ii-signal"];
+        if (signal !== undefined && signal !== null)
+            return true;
+        const name = String(notification.appName ?? "");
+        if (name === GlobalStates.saveableAppName || name === "Shell")
+            return true;
+        return String(notification.urgency ?? "").toLowerCase() === "critical";
+    }
+
+    function isBurstDuplicate(notification) {
+        if (root.isBurstExempt(notification))
+            return false;
+        const key = root.identityText(String(notification.appName ?? ""));
+        if (key.length === 0)
+            return false;
+        const now = Date.now();
+        const last = Number(root.burstLastAt[key] ?? 0);
+        if (now - last < root.burstCooldownMs)
+            return true;
+        const next = Object.assign({}, root.burstLastAt);
+        next[key] = now;
+        root.burstLastAt = next;
+        return false;
+    }
+
 	NotificationServer {
         id: notifServer
         // actionIconsSupported: true
@@ -1221,6 +1363,18 @@ Singleton {
 
         onNotification: (notification) => {
             notification.tracked = true
+            // The two flood guards come first: no app sound, no chime, no
+            // popup, no history row for a notification that is dropped here.
+            if (root.isOfflineMailNotification(notification)) {
+                console.log("[Notifications] suppressing offline mail notification: " + String(notification.appName ?? ""));
+                notification.dismiss();
+                return;
+            }
+            if (root.isBurstDuplicate(notification)) {
+                console.log("[Notifications] suppressing burst notification: " + String(notification.appName ?? ""));
+                notification.dismiss();
+                return;
+            }
             // ── A muted app stops here ─────────────────────────────────
             //
             // Counted, chime, then dismissed: no popup and no card, but the
@@ -1250,8 +1404,10 @@ Singleton {
 
 			// Remembered before anything can dismiss it. A transient is
 			// feedback and a signal is the clipboard's own card, so neither
-			// belongs in a history of notifications.
-			if (!newNotifObject.isTransient && !newNotifObject.isSignal)
+			// belongs in a history of notifications. Terminal notifications
+			// go into their own small in-memory list instead of the history.
+			const terminal = root.isTerminalNotification(newNotifObject);
+			if (!newNotifObject.isTransient && !newNotifObject.isSignal && !terminal)
 				root.archive(newNotifObject);
 
             // ── Our own saveable notices skip the popup ────────────────
@@ -1272,21 +1428,26 @@ Singleton {
                 String(notification.appName ?? ""),
                 String(notification.desktopEntry ?? ""),
                 String(notification.appIcon ?? ""));
-            if ((!root.popupInhibited || throughDnd) && !saveable) {
-                newNotifObject.popup = true;
-                // ALWAYS armed, where this used to be skipped entirely for
-                // `expireTimeout: 0`. Skipping it is what let a "never
-                // expire" notification sit in the corner indefinitely, which
-                // the ceiling above exists to prevent. `popupIntervalFor`
-                // turns that request into `popupMaxMs` rather than obeying it.
+            const popupShown = (!root.popupInhibited || throughDnd) && !saveable;
+            if (popupShown) newNotifObject.popup = true;
+            // ALWAYS armed, where this used to be skipped entirely for
+            // `expireTimeout: 0`. Skipping it is what let a "never
+            // expire" notification sit in the corner indefinitely, which
+            // the ceiling above exists to prevent. `popupIntervalFor`
+            // turns that request into `popupMaxMs` rather than obeying it.
+            // Terminal notifications arm it too, even without a popup, so
+            // they are removed from the list after the same short time.
+            if (popupShown || terminal) {
                 newNotifObject.timer = notifTimerComponent.createObject(root, {
                     "notificationId": newNotifObject.notificationId,
                     "interval": root.popupIntervalFor(notification.expireTimeout),
                 });
-                // A transient is feedback, not something unread: it never
-                // lands in the history, so the bell must not count it.
-                if (!newNotifObject.isTransient) root.unread++;
             }
+            // A transient is feedback, not something unread: it never
+            // lands in the history, so the bell must not count it. Terminal
+            // notifications leave after their popup, so they do not add to
+            // the unread count either.
+            if (popupShown && !newNotifObject.isTransient && !terminal) root.unread++;
             // A transient that never popped is never anything at all: with no
             // popup no timer was armed either, so it would sit in the list
             // forever. Discard it now -- discard also dismisses the
@@ -1412,7 +1573,7 @@ Singleton {
         path: Qt.resolvedUrl(filePath)
         onLoaded: {
             const fileContents = notifFileView.text()
-            root.list = JSON.parse(fileContents).map((notif) => {
+            const restored = JSON.parse(fileContents).map((notif) => {
                 return notifComponent.createObject(root, {
                     "notificationId": notif.notificationId,
                     "actions": [], // Notification actions are meaningless if they're not tracked by the server or the sender is dead
@@ -1425,6 +1586,16 @@ Singleton {
                     "urgency": notif.urgency,
                 });
             });
+            // Terminal notifications already saved from an older session move
+            // to the small in-memory terminal list, so they do not stay in
+            // the bar after a shell reload.
+            for (const notif of restored) {
+                if (root.isTerminalNotification(notif))
+                    root.rememberTerminalNotification(notif);
+            }
+            root.list = restored.filter((notif) => !root.isTerminalNotification(notif));
+            if (root.list.length !== restored.length)
+                notifFileView.setText(stringifyList(root.list));
             // Find largest notificationId
             let maxId = 0
             root.list.forEach((notif) => {
@@ -1584,11 +1755,11 @@ Singleton {
         // The view is only reachable by a click that cannot be delivered to
         // this compositor from a script, so this is the same data, in words.
         function historyDump(): string {
-            if (root.history.length === 0)
+            if (root.historyWithTerminal.length === 0)
                 return "history empty";
-            return `${root.history.length}/${root.historyMax} remembered\n`
-                + root.historyNewestFirst.map((n, i) =>
-                    `${i}: app="${n.appName}" time=${n.time} "${(n.summary || "").slice(0, 40)}"`).join("\n");
+            return `${root.history.length}/${root.historyMax} remembered, ${root.terminalHistory.length} terminal\n`
+                + root.historyWithTerminal.map((n, i) =>
+                    `${i}: app="${n.appName}"${n.terminal ? " [terminal]" : ""} time=${n.time} "${(n.summary || "").slice(0, 40)}"`).join("\n");
         }
 
         // `notifications apps` -- every app this daemon has seen, what it was

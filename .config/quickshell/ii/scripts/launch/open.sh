@@ -23,7 +23,14 @@
 # nor the command needs quoting by the caller -- which is the whole reason this
 # is a script and not a `bash -c` built inside the shell's QML.
 #
-#   open.sh <label> <command> [tray-allowed]
+#   open.sh <label> <command> [tray-allowed] [asked]
+#
+# The optional fourth word says WHO asked: "asked" means a click in the shell
+# (a menu entry, a search result, a notification, the tray, the file manager),
+# and it is the word the compositor reads to decide whether a fullscreen app
+# has to step aside for the window this launch produces. A launch WITHOUT it
+# is a script's -- nothing asked for it just now -- and leaves a fullscreen app
+# alone (see custom/general.lua, "A fullscreen app steps down").
 #
 # The optional third word says the caller has ALREADY taken the tray permission
 # (see the allow call below): a third process that exists only to save a fourth.
@@ -31,6 +38,9 @@ set -u
 
 label="${1:-}"
 command="${2:-}"
+# "asked" marks a launch a CLICK produced. Anything else (a script, a login
+# entry, an automation) is deliberately unmarked -- see the header above.
+asked="${4:-}"
 
 if [ -z "$command" ]; then
     echo "open.sh: nothing to run" >&2
@@ -62,9 +72,19 @@ shell="${II_SHELL_NAME:-ii}"
 # A special workspace answers a NEGATIVE id, and those are deliberately not
 # recorded ("-"): an app started from the vault or a scratchpad belongs where
 # it is opened, not back in the vault.
-launch_ws="$(hyprctl activeworkspace 2>/dev/null | awk 'NR == 1 { print $3 }')"
+launch_ws="$(hyprctl activeworkspace 2>/dev/null | awk 'NR == 1 { print $2 }')"
 case "$launch_ws" in
     ''|*[!0-9]*) launch_ws="-" ;;
+esac
+# Ignore hidden headless-strip workspaces (101/102 and any out-of-range id):
+# an app launched while one of those is focused must never be parked there.
+case "$launch_ws" in
+    ''|*[!0-9]*) launch_ws="-" ;;
+    *)
+        if [ "$launch_ws" -gt 100 ] || [ "$launch_ws" -lt 1 ]; then
+            launch_ws="-"
+        fi
+        ;;
 esac
 
 # Close-to-tray apps (TrayApps.enforceTray) read a window appearing where
@@ -151,6 +171,7 @@ program_is_being_updated() {
 # A function because a launch can have to be retried (the update loop below);
 # each attempt is a fresh process, a fresh error log and its own renewal loop.
 start_program() {
+    attempt_t0=$(date +%s)
     # Truncated per attempt, so what the card quotes is from THIS launch.
     : >"$errlog" 2>/dev/null || true
     # The variable is set INLINE rather than through `env`: an assignment before
@@ -276,21 +297,31 @@ announce_child() {
     local registry="${XDG_RUNTIME_DIR:-/tmp}/ii-super-launched"
     local now
     now=$(date +%s)
+    # One line per launch: "<pid> <unix-seconds> <workspace> [asked]". The last
+    # column is written ONLY for a click's launch, so a line without it is a
+    # script's and keeps its old three-column shape.
+    emit_line() {
+        if [ -n "${4:-}" ]; then
+            printf '%s %s %s %s\n' "$1" "$2" "${3:-}" "$4"
+        else
+            printf '%s %s %s\n' "$1" "$2" "${3:-}"
+        fi
+    }
     {
         local tmp="${registry}.$$"
         : >"$tmp"
         if [ -f "$registry" ]; then
-            while read -r _pid _ts _ws; do
+            while read -r _pid _ts _ws _ask; do
                 [ -n "${_pid:-}" ] || continue
                 if [ "$((now - ${_ts:-0}))" -le 300 ]; then
-                    # Keep an older line's (missing) workspace column missing
-                    # rather than inventing one: the reader treats a two-column
-                    # line as "launched from the launcher, desktop unknown".
-                    printf '%s %s %s\n' "$_pid" "$_ts" "${_ws:-}" >>"$tmp"
+                    # The source column is carried over untouched, so a click's
+                    # line does not become a script's (or the reverse) just
+                    # because another launch rewrote the file.
+                    emit_line "$_pid" "$_ts" "${_ws:-}" "${_ask:-}" >>"$tmp"
                 fi
             done <"$registry"
         fi
-        printf '%s %s %s\n' "$child" "$now" "${launch_ws:--}" >>"$tmp"
+        emit_line "$child" "$now" "${launch_ws:--}" "$asked" >>"$tmp"
         mv -f "$tmp" "$registry" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     } 2>/dev/null || true
 }
@@ -361,9 +392,38 @@ while [ "$update_waits" -lt "$updateAttemptsMax" ] && program_is_being_updated; 
     [ "$status" -eq 0 ] && break
 done
 
+# ── A quick crash is retried, not reported straight away ──────────────────
+# Desktop apps can fail once on a transient race (a stale single-instance
+# socket, a config file being written, a bad startup moment) and work a
+# moment later. Retry a quick non-zero exit a couple of times before calling
+# the launch failed. Missing commands (127) and non-runnable files (126) are
+# not retried -- those will not fix themselves.
+crash_waits=0
+while [ "$status" -ne 0 ] && [ "$crash_waits" -lt 2 ]; do
+    case "$status" in 126|127) break ;; esac
+    now_s=$(date +%s)
+    [ $((now_s - attempt_t0)) -le 5 ] || break
+    crash_waits=$((crash_waits + 1))
+    qs -c "$shell" ipc call loading renew "${label:-}" >/dev/null 2>&1 || true
+    sleep 0.4
+    start_program
+    wait_for_program
+done
+
 # The renewal loop has done its job (or the app is gone); it must not outlive
 # this script, or a closed app would keep re-arming a wait that is over.
 kill "$renewer" 2>/dev/null || true
+
+# A command that exits 0 succeeded, even when it opened no NEW window:
+# already-running single-instance apps (Electron/Claude/Slack/Freebuff) hand
+# off to the running copy and exit 0, and apps that fork a child before the
+# window maps exit 0 too. Without this the shell's 10s failsafe called all of
+# them "Couldn't open ... (no window after 10s)" over a window that was right
+# there. Tell the shell the launch completed; it focuses a matching existing
+# window if one is open, otherwise quietly ends the wait.
+if [ "$status" -eq 0 ]; then
+    qs -c "$shell" ipc call loading ok "${label:-}" >/dev/null 2>&1 || true
+fi
 
 if [ "$status" -ne 0 ]; then
     # ── Out of patience, not out of luck ─────────────────────────────────

@@ -79,6 +79,7 @@ ColumnLayout {
         { key: "gameMode", group: "toggles", icon: "sports_esports", name: Translation.tr("Game mode") },
         { key: "performance", group: "toggles", icon: "speed", name: Translation.tr("Performance mode") },
         { key: "powerProfiles", group: "toggles", icon: "battery_saver", name: Translation.tr("Power profile") },
+        { key: "fan", group: "toggles", icon: "mode_fan", name: Translation.tr("Fan mode") },
         { key: "screenSnip", group: "toggles", icon: "screenshot_region", name: Translation.tr("Screen snip") },
         { key: "colorPicker", group: "toggles", icon: "colorize", name: Translation.tr("Color picker") },
     ]

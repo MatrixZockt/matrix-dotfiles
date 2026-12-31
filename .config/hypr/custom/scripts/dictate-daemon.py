@@ -544,6 +544,68 @@ def idle():
         _write_locked(time.time())
 
 
+# ── whisper server, only while a hold is live ───────────────────────────────
+# The warm server holds the model and its CUDA context (about 1 GB). It used
+# to sit loaded around the clock and was only unloaded after five idle
+# minutes. Now it starts when SUPER goes down and stops again as soon as the
+# hold's transcription has finished: no idle server, no idle timer. A single
+# worker thread sends the systemctl calls in order so a very short hold never
+# races its own start with a stop.
+_server_lock = threading.Lock()
+_server_state = {"holds": 0, "deliveries": 0, "want": "stopped"}
+_server_commands = queue.Queue()
+
+
+def _server_worker():
+    while True:
+        verb = _server_commands.get()
+        try:
+            subprocess.run(["systemctl", "--user", verb, "dictate-server.service"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=15)
+        except Exception as exc:
+            say("server %s failed:" % verb, exc)
+
+
+def _server_update_locked():
+    """Start the server while a hold/delivery is live, stop it when both end.
+
+    Called with _server_lock held.
+    """
+    want = "running" if (_server_state["holds"] > 0
+                          or _server_state["deliveries"] > 0) else "stopped"
+    if want == _server_state["want"]:
+        return
+    _server_state["want"] = want
+    _server_commands.put("start" if want == "running" else "stop")
+    say("server %s (%d hold(s), %d delivery(ies))" % (
+        want, _server_state["holds"], _server_state["deliveries"]))
+
+
+def server_hold_start():
+    with _server_lock:
+        _server_state["holds"] += 1
+        _server_update_locked()
+
+
+def server_hold_end():
+    with _server_lock:
+        _server_state["holds"] = max(0, _server_state["holds"] - 1)
+        _server_update_locked()
+
+
+def server_delivery_start():
+    with _server_lock:
+        _server_state["deliveries"] += 1
+        _server_update_locked()
+
+
+def server_delivery_end():
+    with _server_lock:
+        _server_state["deliveries"] = max(0, _server_state["deliveries"] - 1)
+        _server_update_locked()
+
+
 def heartbeat():
     """Keep the timestamp fresh while anything is running.
 
@@ -628,6 +690,11 @@ class Recorder(threading.Thread):
         self.drain_until = 0.0
 
     def run(self):
+        # A hold shorter than this thread's startup is already over before
+        # pw-record exists. Do not spawn a recorder nobody will stop: that
+        # race left two leaked pw-record processes running for hours.
+        if self.stop_flag.is_set():
+            return
         # pw-record, not parec: parec on this machine exits without an error and
         # without a single byte of audio (tested from the default source, a named
         # source and a null-sink monitor), which silently transcribes silence.
@@ -697,6 +764,16 @@ class Recorder(threading.Thread):
             # waiting by now, so leaving is better than hanging a dictation.
             if self.stop_flag.is_set() and time.time() > self.drain_until:
                 break
+        # Never leave the capture process behind, whatever path left the loop.
+        try:
+            if self.proc is not None and self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+        except Exception:
+            pass
 
     # ── cutting the recording into pieces as it arrives ──────────────────
     def _maybe_cut(self, rms):
@@ -809,6 +886,11 @@ class Recorder(threading.Thread):
         self.drain_until = time.time() + RELEASE_GRACE_S + 1.5
         self.stop_flag.set()
         proc = self.proc
+        if proc is None:
+            # run() may still be about to spawn pw-record. Give it a moment so
+            # it is either seen here or exits without spawning (see run()).
+            self.join(timeout=0.2)
+            proc = self.proc
         if proc is not None:
             # A beat of grace first, then a polite end. SIGINT, not SIGTERM:
             # pw-record finalises on it (dictate.sh's own recorder does the
@@ -924,6 +1006,11 @@ def finish(raw_bytes, parts=None, full_bytes=None, voiced=None):
     raw_path = os.path.join(STATE, "capture-%s.wav" % stamp)
     prefix_path = os.path.join(STATE, "parts-%s.txt" % stamp)
     full_path = os.path.join(STATE, "full-%s.pcm" % stamp)
+    # The caller already called server_delivery_start() BEFORE the hold counter
+    # dropped (see the release path in main), so the server is never stopped in
+    # the gap between hold end and delivery start. Starting it again here
+    # double-counted the delivery: one end in `finally` left the counter at 1
+    # forever and the server ran until the next daemon restart.
     try:
         say("release: %.2fs of tail left, %d part(s) already transcribed" % (
             len(raw_bytes) / 32000.0, len(parts)))
@@ -987,6 +1074,7 @@ def finish(raw_bytes, parts=None, full_bytes=None, voiced=None):
             except OSError:
                 pass
         set_task("transcribing", False)
+        server_delivery_end()
 
 
 # ── the watcher ─────────────────────────────────────────────────────────────
@@ -1020,6 +1108,7 @@ def main():
         f.write(str(os.getpid()))
     idle()
     threading.Thread(target=heartbeat, daemon=True).start()
+    threading.Thread(target=_server_worker, daemon=True).start()
     # Only the copy that owns the keyboards may say SUPER is up: a duplicate
     # copy (execs.lua runs again on every Hyprland reload) would otherwise clear
     # the marker while the real one has the key down, and a delivery would slip
@@ -1119,6 +1208,7 @@ def main():
         set_task("recording", False)
         recorder.stop()
         recorder = None
+        server_hold_end()
         armed_at = 0.0
         say("cancelled by", why)
 
@@ -1235,6 +1325,7 @@ def main():
                             # would otherwise sit in the set forever and make
                             # every later hold look like a swipe.
                             touch_live.clear()
+                            server_hold_start()
                             recorder = Recorder()
                             recorder.start()
                             armed_at = 0.0
@@ -1257,10 +1348,14 @@ def main():
                                 # coming back.
                                 if delivering:
                                     set_task("transcribing", True)
+                                    # Count the delivery BEFORE the hold ends so
+                                    # the server is never stopped in between.
+                                    server_delivery_start()
                                 set_task("recording", False)
                                 voiced = recorder.voiced
                                 raw, parts, full = recorder.stop()
                                 recorder = None
+                                server_hold_end()
                                 armed_at = 0.0
                                 if delivering:
                                     threading.Thread(target=finish,
@@ -1322,6 +1417,8 @@ def main():
     if recorder is not None:
         set_task("recording", False)
         recorder.stop()
+        recorder = None
+        server_hold_end()
     idle()
     try:
         if open(PIDFILE).read().strip() == str(os.getpid()):

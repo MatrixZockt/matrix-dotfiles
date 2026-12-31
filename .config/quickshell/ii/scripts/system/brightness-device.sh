@@ -62,6 +62,11 @@ resolve_device() {
 dev=$(resolve_device)
 [ -n "$dev" ] || { echo "no backlight device" >&2; exit 1; }
 
+# Every percent 0..100 maps onto the whole raw range (0..raw_max) with
+# rounding, so no percentage is skipped: on a 400-step panel 1% = 4 raw.
+raw_max=$(cat "/sys/class/backlight/$dev/max_brightness" 2>/dev/null || echo 0)
+case "$raw_max" in ''|*[!0-9]*) raw_max=0 ;; esac
+
 mode="${1:-read}"
 # ── Who asked ───────────────────────────────────────────────────────────
 # Every write to this panel goes through here, so this is the one place that
@@ -91,12 +96,27 @@ case "$mode" in
         log_call
         n="${2:-100}"
         case "$n" in ''|*[!0-9]*) echo "set: N must be 0-100" >&2; exit 2 ;; esac
+        [ "$n" -gt 100 ] && n=100
+        if [ "$raw_max" -gt 0 ]; then
+            raw=$(( (raw_max * n + 50) / 100 ))
+            [ "$raw" -lt 1 ] && [ "$n" -gt 0 ] && raw=1
+            [ "$raw" -gt "$raw_max" ] && raw="$raw_max"
+            exec brightnessctl -d "$dev" s "$raw" --quiet
+        fi
         exec brightnessctl -d "$dev" s "${n}%" --quiet
         ;;
     step)
         log_call
         amt="${2:-+5}"
         case "$amt" in [+-][0-9]*) ;; *) echo "step: use +N or -N" >&2; exit 2 ;; esac
+        if [ "$raw_max" -gt 0 ]; then
+            cur=$(brightnessctl -d "$dev" g) || exit 1
+            delta=$(( (raw_max * ${amt:1} + 50) / 100 ))
+            if [ "${amt:0:1}" = "+" ]; then nxt=$(( cur + delta )); else nxt=$(( cur - delta )); fi
+            [ "$nxt" -lt 1 ] && nxt=1
+            [ "$nxt" -gt "$raw_max" ] && nxt="$raw_max"
+            exec brightnessctl -d "$dev" s "$nxt" --quiet
+        fi
         # brightnessctl's delta syntax is direction-encoded: up is "+N%",
         # down is "N%-" (a leading "-" would parse as command-line options).
         if [ "${amt:0:1}" = "+" ]; then

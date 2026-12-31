@@ -6394,9 +6394,12 @@ ColumnLayout {
 
                                         Repeater {
                                             model: [
-                                                { p: PowerProfile.PowerSaver,  icon: "energy_savings_leaf",   tint: "#43d17c" },
-                                                { p: PowerProfile.Balanced,    icon: "airwave",               tint: Appearance.colors.colPrimary },
-                                                { p: PowerProfile.Performance, icon: "local_fire_department", tint: "#ff6d1f" }
+                                                // The leaf and the flame fill more of their em than
+                                                // the airwave, so they are drawn a step smaller to
+                                                // land on the same ink size as the rest of the icons.
+                                                { p: PowerProfile.PowerSaver,  icon: "energy_savings_leaf",   tint: "#a2bb84", glyphScale: 0.88 },
+                                                { p: PowerProfile.Balanced,    icon: "airwave",               tint: Appearance.colors.colPrimary, glyphScale: 1.0 },
+                                                { p: PowerProfile.Performance, icon: "local_fire_department", tint: "#ff6d1f", glyphScale: 0.86 }
                                             ]
 
                                             Rectangle {
@@ -6449,7 +6452,7 @@ ColumnLayout {
                                                     id: modeIcon
                                                     anchors.centerIn: parent
                                                     text: modeButton.modelData.icon
-                                                    iconSize: 24
+                                                    iconSize: Math.round(24 * (modeButton.modelData.glyphScale ?? 1.0))
                                                     color: modeButton.active || modeButton.hovered
                                                         ? modeButton.modelData.tint
                                                         : ColorUtils.transparentize(modeButton.modelData.tint, 0.5)

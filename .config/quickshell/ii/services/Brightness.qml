@@ -310,7 +310,7 @@ Singleton {
                 // land last -- the random brightness drops. Now the current
                 // write finishes before the next one starts, and if many
                 // steps arrive meanwhile only the latest value is written.
-                let valuePercentNumber = Math.floor(brightnessValue * 100);
+                let valuePercentNumber = Math.round(brightnessValue * 100);
                 if (valuePercentNumber == 0) valuePercentNumber = 1; // Prevent fully black
                 monitor.localWantedPercent = valuePercentNumber;
                 monitor.flushLocalWrite();

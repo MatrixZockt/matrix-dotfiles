@@ -151,6 +151,13 @@ hl.exec_cmd([[bash -c 'for i in 1 2 3 4 5; do hyprctl monitors >/dev/null 2>&1 &
 -- that matter here (a fullscreen window closing, a workspace switch, a popup
 -- taking focus). The mode is written only when the answer changes.
 local stripWidths = nil
+-- True while the shell's screen-snip selector (namespace
+-- quickshell:regionSelector) is mapped. Set from layer.opened/layer.closed
+-- events, so no polling is needed. While it is open the pointer must not rest
+-- in a strip: the selector has no surface there, so motion events would stop.
+local snipOpen = false
+local snipSurfaceCount = 0
+
 local function isFullscreen()
     local mons = hl.get_monitors()
     if not mons then return false end
@@ -207,8 +214,11 @@ local function clampCursorToPanel(real)
     local mx = tonumber(mn.x) or 0
     local my = tonumber(mn.y) or 0
     if lw <= 1 or lh <= 1 then return false end
-    local tx = math.min(math.max(cx, mx + 1), mx + lw - 1)
-    local ty = math.min(math.max(cy, my + 1), my + lh - 1)
+    -- Clamp to the very border of the panel (not 1 px inside), so a resize
+    -- box can reach the screen edge and keeps following the pointer while the
+    -- button/finger is still moving along it.
+    local tx = math.min(math.max(cx, mx), mx + lw - 0.05)
+    local ty = math.min(math.max(cy, my), my + lh - 0.05)
     if math.abs(tx - cx) < 0.01 and math.abs(ty - cy) < 0.01 then return false end
     hl.dispatch(hl.dsp.cursor.move({ x = tostring(tx), y = tostring(ty) }))
     return true
@@ -247,7 +257,48 @@ local function syncStripWidths()
     -- shell's popup file when the pointer is actually parked outside it, so
     -- the idle case is a cheap position check.
     local real = realMonitorName()
-    if pointerInStrip(real) and popupOpen() then
+    if pointerInStrip(real) and (snipOpen or popupOpen()) then
+        clampCursorToPanel(real)
+    end
+end
+
+-- Fast popup guard: while a shell popup (the snip selector) is up, put the
+-- pointer back on the panel within a few ms of it touching a strip. At 500 ms
+-- a snip resize lost the pointer (and its hover resize updates) at the left
+-- and right border for up to half a second, and a held drag could be
+-- cancelled by Qt before the pointer came back. The popup file is sampled a
+-- few times a second here (not every tick) to keep this cheap.
+local popupCached = false
+local popupTick = 0
+local function guardPopupEdge()
+    if snipOpen then
+        -- Snip is open: no file read and no cache delay.
+        popupCached = true
+    else
+        popupTick = (popupTick + 1) % 8
+        if popupTick == 0 then popupCached = popupOpen() end
+        if not popupCached then return end
+    end
+    local okp, cur = pcall(hl.get_cursor_pos)
+    if not okp or not cur then return end
+    local cx = tonumber(cur.x)
+    if cx == nil then return end
+    local real = realMonitorName()
+    if not real then return end
+    local mons = hl.get_monitors()
+    local mn = nil
+    if mons then
+        for _, m in ipairs(mons) do
+            if m.name == real then mn = m break end
+        end
+    end
+    if mn == nil then return end
+    local scale = tonumber(mn.scale) or 1
+    if scale <= 0 then scale = 1 end
+    local lw = (tonumber(mn.width) or 0) / scale
+    local mx = tonumber(mn.x) or 0
+    if lw <= 1 then return end
+    if cx < mx or cx >= mx + lw then
         clampCursorToPanel(real)
     end
 end
@@ -320,7 +371,7 @@ local function refocusReal(real)
     hl.dispatch(hl.dsp.focus({ monitor = real }))
     -- While a shell popup is open (the snip, the colour picker, ...) the
     -- pointer must stay on the panel; put it back on the panel's edge.
-    if popupOpen() then clampCursorToPanel(real) end
+    if snipOpen or popupOpen() then clampCursorToPanel(real) end
 end
 
 hl.on("monitor.focused", function(mon)
@@ -335,8 +386,11 @@ hl.on("monitor.focused", function(mon)
     if not real or real == name then return end
     local cur = readCursor()
     local moved = cursorMoved(cur)
-    if moved then
-        -- Pointer travel (or the first event after load): return at once.
+    if moved or snipOpen then
+        -- Pointer travel (or the first event after load), or any entry while
+        -- the snip selector is open (the selector has no strip surface, so
+        -- even a slow 1 px creep to the edge must return to the panel at
+        -- once): return at once.
         pendingTicks = 0
         hl.timer(function()
             refocusReal(realMonitorName())
@@ -351,6 +405,7 @@ end)
 -- focus to the panel when the click window has passed. Also keeps the cursor
 -- baseline fresh so the next monitor.focused can tell a move from a click.
 hl.timer(function()
+    guardPopupEdge()
     local cur = readCursor()
     if cur ~= nil then
         if lastCursor == nil then
@@ -388,6 +443,41 @@ hl.timer(function()
         end
     end
 end, { timeout = 25, type = "repeat" })
+
+-- While the snip selector is up, let the pointer crossing into a strip move
+-- monitor focus: that fires monitor.focused at once, and the handler above
+-- warps the pointer straight back onto the panel edge (1 ms, event-driven --
+-- no 25 ms polling delay and no lost motion events while hovering at the
+-- edge). When the selector closes, restore the normal fixed focus.
+local function setSnipOpen(open)
+    if snipOpen == open then return end
+    snipOpen = open
+    hl.config({ misc = { mouse_move_focuses_monitor = open } })
+    if open then
+        local real = realMonitorName()
+        if real and pointerInStrip(real) then clampCursorToPanel(real) end
+    end
+end
+
+local function snipLayer(ls)
+    if ls == nil then return false end
+    local ok, ns = pcall(function() return ls.namespace end)
+    return ok and ns == "quickshell:regionSelector"
+end
+
+hl.on("layer.opened", function(ls)
+    if snipLayer(ls) then
+        snipSurfaceCount = snipSurfaceCount + 1
+        setSnipOpen(true)
+    end
+end)
+
+hl.on("layer.closed", function(ls)
+    if snipLayer(ls) then
+        snipSurfaceCount = math.max(0, snipSurfaceCount - 1)
+        if snipSurfaceCount == 0 then setSnipOpen(false) end
+    end
+end)
 
 -- Moving the pointer onto a strip must not move monitor focus with it:
 -- focus stays on the real panel while the pointer is past the edge, so

@@ -1389,6 +1389,26 @@ Item {
             openDismissTimer.restart();
             return;
         }
+        if (mode === "open-with-default") {
+            if (payload !== root.openWithPath) return;
+            if (code !== 0) {
+                root.openWithNote = Translation.tr("Could not set default")
+                    + (root.firstLine(shellProc.output).length > 0
+                        ? " · " + root.firstLine(shellProc.output) : "");
+                return;
+            }
+            let data = null;
+            try {
+                data = JSON.parse(String(shellProc.output ?? "").trim() || "null");
+            } catch (e) {
+                data = null;
+            }
+            const name = String(data?.name ?? "");
+            root.openWithNote = name.length > 0
+                ? Translation.tr("Always opens this type with %1").arg(name)
+                : Translation.tr("Default application changed");
+            return;
+        }
         // ── The launch feedback's two endings ─────────────────────────────
         // openEntry announced this attempt into the main shell (`loading
         // display`), so it has to be ended HERE on both outcomes: a failure
@@ -1971,6 +1991,12 @@ Item {
             return;
         }
         root.remoteListing = true;
+        // A cached network folder can be a ghost: renamed or removed on the
+        // drive since the cache was written, so the window looks normal while
+        // the mount has nothing there. Check the mount in a child process
+        // (with a deadline, so a hung mount does not move the window) and
+        // leave the ghost for the nearest existing folder.
+        root.verifyRemoteFolder(p);
         // Anything already known about this folder is drawn first; the read
         // below refreshes it. Stale rows beat an empty window.
         const known = root.remoteCache[p];
@@ -2005,6 +2031,36 @@ Item {
             return;
         }
         root.startRemoteRead(p);
+    }
+
+    // Checks, off the UI thread, that a network folder still exists. A healthy
+    // mount answers at once; a missing path walks up in the same process and
+    // prints the nearest folder that does exist. Code 124 (the 5s deadline) is
+    // ignored: a mount that did not answer is not a folder that is gone.
+    Process {
+        id: remoteExistsProc
+        property string target: ""
+        command: []
+        stdout: StdioCollector { id: remoteExistsOut }
+        onExited: (code, status) => {
+            if (code !== 0) return;
+            if (remoteExistsProc.target !== root.path || !root.remoteListing)
+                return;
+            const found = String(remoteExistsOut.text ?? "").trim();
+            if (found.length === 0 || found === remoteExistsProc.target)
+                return;
+            root.openExistingDestination(remoteExistsProc.target, found);
+        }
+    }
+    function verifyRemoteFolder(p) {
+        const path = String(p ?? "").replace(/\/+$/, "");
+        if (path.length === 0) return;
+        remoteExistsProc.target = path;
+        remoteExistsProc.command = ["timeout", "5", "bash", "-c",
+            "d=\"$1\"; while [ \"$d\" != \"/\" ] && [ ! -d \"$d\" ]; do d=$(dirname -- \"$d\"); done; printf '%s' \"$d\"",
+            "_verify", path];
+        remoteExistsProc.running = false;
+        remoteExistsProc.running = true;
     }
 
     // The one place a network read is launched.
@@ -2552,6 +2608,22 @@ Item {
         root.sh(root.announcePrefix(root.openAnnounced)
             + "python3 " + root.shq(Quickshell.shellPath("scripts/system/open-with.py"))
             + " run " + root.shq(path) + " " + root.shq(id), "open-with-run", path);
+    }
+    function setOpenWithDefault(app) {
+        const id = String(app?.id ?? "");
+        const path = root.openWithPath;
+        if (id.length === 0 || path.length === 0) return;
+        // Move the Default marker immediately; the helper writes the real
+        // association to mimeapps.list and the next list load confirms it.
+        root.openWithApps = root.openWithApps.map(function (a) {
+            const copy = Object.assign({}, a);
+            copy.default = String(a?.id ?? "") === id;
+            return copy;
+        });
+        root.openWithNote = Translation.tr("Setting default") + "…";
+        root.sh("python3 " + root.shq(Quickshell.shellPath("scripts/system/open-with.py"))
+            + " default " + root.shq(path) + " " + root.shq(id),
+            "open-with-default", path);
     }
 
     // ── Opening ─────────────────────────────────────────────────────────
@@ -5539,9 +5611,50 @@ Item {
     // no collision to ask about, so the transfer starts and reports whatever is
     // actually wrong with the destination itself. Silence was the old outcome,
     // and silence is the one answer a paste must never give.
+    // A destination that is no longer on disk -- a Google Drive folder renamed
+    // on the drive after this window cached it, or a tab restored onto an old
+    // path. The helper answers MISSING with the nearest folder that still
+    // exists. Open that folder fresh, forget the ghost's cached rows, and say
+    // why, instead of running the transfer against nothing (which used to end
+    // as the bare "destination is not a folder" error).
+    function forgetRemoteFolder(p) {
+        const key = String(p ?? "").replace(/\/+$/, "");
+        if (key.length === 0) return;
+        const next = {};
+        const cache = root.remoteCache ?? {};
+        for (const k of Object.keys(cache)) {
+            if (k === key || k.indexOf(key + "/") === 0) continue;
+            next[k] = cache[k];
+        }
+        root.remoteCache = next;
+        remoteCacheSave.restart();
+    }
+    function openExistingDestination(dest, ancestor) {
+        const from = String(dest ?? "").replace(/\/+$/, "");
+        const to = String(ancestor ?? "").replace(/\/+$/, "") || "/";
+        root.forgetRemoteFolder(from);
+        root.statusNote = "";
+        const why = Translation.tr("This folder is no longer there — opened its parent instead.");
+        if (from.length > 0 && to !== from) {
+            root.navigateTo(to);
+            if (root.remoteListing) root.syncRemote();
+            else root.refresh();
+        }
+        root.setStatusError(why);
+        root.notify(Translation.tr("Folder not found"), why, true);
+    }
     function handleConflictCheck(output) {
-        const found = root.parseConflicts(String(output ?? ""));
+        const text = String(output ?? "");
         const p = root.pendingTransfer;
+        const missing = /^MISSING (.*)$/m.exec(text);
+        if (missing) {
+            root.pendingTransfer = null;
+            root.conflictEntries = [];
+            root.conflictAsking = false;
+            if (p) root.openExistingDestination(p.dest, missing[1]);
+            return;
+        }
+        const found = root.parseConflicts(text);
         if (found.length === 0) {
             root.pendingTransfer = null;
             if (p) root.runTransfer(p.sources, p.dest, p.move, p.cleanup, "keep");
@@ -12154,6 +12267,13 @@ Item {
                     radius: Appearance.rounding.small
                     color: openWithRow.containsMouse
                         ? CF.ColorUtils.transparentize(Appearance.colors.colPrimary, 0.84) : "transparent"
+                    MouseArea {
+                        id: openWithRow
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.runOpenWith(modelData)
+                    }
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 6
@@ -12196,13 +12316,14 @@ Item {
                             font.pixelSize: Appearance.font.pixelSize.smallest
                             color: Appearance.colors.colPrimary
                         }
-                    }
-                    MouseArea {
-                        id: openWithRow
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.runOpenWith(modelData)
+                        ActionButton {
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 86
+                            implicitHeight: 26
+                            visible: modelData.default !== true
+                            label: Translation.tr("Always use")
+                            onActivated: root.setOpenWithDefault(modelData)
+                        }
                     }
                 }
             }

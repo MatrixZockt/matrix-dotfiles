@@ -51,14 +51,14 @@ Singleton {
             "name": Translation.tr("Normal"),
             "icon": "balance",
             "default": true,
-            "description": Translation.tr("Balanced, and the default. The platform profile stays balanced, so the machine chooses clock speeds on its own, and the shell animates at full length. Nothing is forced in either direction.")
+            "description": Translation.tr("Balanced, and the default. The platform profile stays balanced, the panel runs at 120 Hz, and the shell animates at full length.")
         },
         {
             "value": "eco",
             "name": Translation.tr("Eco"),
             "icon": "energy",
             "default": false,
-            "description": Translation.tr("Power saver. The CPU keeps the same limits as Normal so the desktop stays smooth, while the graphics and the panel refresh are held back to stretch the battery. The right choice on battery.")
+            "description": Translation.tr("Power saver. The CPU keeps the same limits as Normal so the desktop stays smooth, while the graphics and the panel refresh (60 Hz) are held back to stretch the battery. The right choice on battery.")
         },
         {
             "value": "performance",
@@ -361,6 +361,13 @@ Singleton {
         root.apply(root.current);
         if (!root.armed || previous === root.current)
             return;
+        // A performance-mode change puts the fan back into Auto (Quiet).
+        // The Razer app owns the fan hardware; ask it directly so the switch
+        // lands now instead of waiting for its background poll.
+        Quickshell.execDetached([
+            `${Quickshell.env("HOME")}/.local/bin/razer-command-center`,
+            "--fan-auto", "on"
+        ]);
         root.lastChange = {
             "from": previous,
             "to": root.current,

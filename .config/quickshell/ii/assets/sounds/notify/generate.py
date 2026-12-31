@@ -40,6 +40,14 @@ OUT = os.path.dirname(os.path.abspath(__file__))
 # the shipped sound can never drift apart.
 CHOSEN = "notify-tone-warm-a"
 
+# Silent lead-in before the chime in notification.wav only. A Bluetooth
+# headset's output suspends after a few seconds of silence, and waking the
+# link takes about 0.1-0.3 s. Without this the start of the short chime was
+# cut off. 300 ms of silence gives the link time to wake, then the chime is
+# heard complete. It is kept out of the preview sounds so only the played
+# chime has the delay.
+NOTIFICATION_LEAD_IN_MS = 300
+
 # What the preview page offers: the main voices, one per character, plus the warm
 # take's two register neighbours and the two low-arch takes that were liked.
 # Every other design above is still in SOUNDS -- main() skips it and deletes its
@@ -727,7 +735,9 @@ def main():
         path = os.path.join(OUT, slug + ".wav")
         write_wav(path, signal)
         if slug == CHOSEN:
-            write_wav(os.path.join(OUT, "..", "notification.wav"), signal)
+            lead_in = np.zeros(int(SR * NOTIFICATION_LEAD_IN_MS / 1000))
+            write_wav(os.path.join(OUT, "..", "notification.wav"),
+                      np.concatenate((lead_in, signal)))
         info = measure(signal)
         info.update({"slug": slug, "name": name, "blurb": blurb,
                      "bytes": os.path.getsize(path), "wave": svg_wave(signal)})

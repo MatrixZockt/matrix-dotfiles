@@ -852,16 +852,90 @@ server_listening() {
 }
 
 # One request to the warm server. 0 = a non-empty reply is sitting in $2.
-ask_server() { # ask_server <wav> <reply-file> <prompt>
+ask_server() { # ask_server <wav> <reply-file> <prompt> [language]
     local -a prompt_arg=()
+    local lang="${4:-$LANGUAGE}"
     [ -n "${3:-}" ] && prompt_arg=(-F "prompt=$3")
     # carry_initial_prompt=true, so a server started without the flag still
     # carries the list into every window instead of only the first.
     curl -s --max-time 300 -F "file=@$1" -F response_format=verbose_json \
-        -F temperature=0 -F "language=$LANGUAGE" \
+        -F temperature=0 -F "language=$lang" \
         -F carry_initial_prompt=true "${prompt_arg[@]}" \
         "http://127.0.0.1:${DICTATE_PORT:-8917}/inference" -o "$2" 2>/dev/null \
         && [ -s "$2" ]
+}
+
+# Short German clips are often guessed as English by whisper's language
+# detector (low probability), and the English decode turns into nonsense
+# ("Wie heißt du?" -> "Vihai Stu?"). True when the automatic guess was weak
+# and the clip was short enough for that to happen.
+reply_needs_german_retry() {
+    python3 - "$1" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(1)
+lang = (d.get("detected_language") or "").strip().lower()
+prob = d.get("detected_language_probability")
+dur = d.get("duration")
+ambiguous = (lang in ("", "english") and isinstance(prob, (int, float))
+             and prob < 0.98 and isinstance(dur, (int, float)) and dur <= 4.0)
+raise SystemExit(0 if ambiguous else 1)
+PY
+}
+
+reply_has_text() {
+    python3 - "$1" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(1)
+raise SystemExit(0 if str(d.get("text") or "").strip() else 1)
+PY
+}
+
+# The retry may come back empty or as a hallucinated sign-off; keeping it then
+# would replace a usable first reply with no words at all. Prints "ok" when
+# the reply is usable, otherwise a short reason (for the log, never the text).
+reply_quality() {
+    python3 - "$1" <<'PY'
+import json, re, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("unreadable"); raise SystemExit(1)
+text = str(d.get("text") or "").strip()
+if not text:
+    print("empty"); raise SystemExit(1)
+if not re.search(r"[0-9A-Za-zÀ-ÿ]", text):
+    print("no-letters"); raise SystemExit(1)
+sure = None
+for s in d.get("segments") or []:
+    if not isinstance(s, dict):
+        continue
+    value = None
+    ns = s.get("no_speech_prob")
+    lp = s.get("avg_logprob")
+    if isinstance(ns, (int, float)):
+        value = 1.0 - float(ns)
+    if isinstance(lp, (int, float)):
+        v = max(0.0, min(1.0, float(lp) + 1.0))
+        value = v if value is None else max(value, v)
+    if value is not None:
+        sure = value if sure is None else max(sure, value)
+if sure is not None and sure < 0.35:
+    print(f"low-certainty {sure:.2f}"); raise SystemExit(1)
+key = re.sub(r"\s+", " ", re.sub(r"[^0-9a-zà-ÿ' ]+", " ", text.lower().replace("’", "'"))).strip()
+BAD = {"", "you", "bye", "okay", "thank you", "thanks", "thank you very much",
+       "thank you for watching", "thanks for watching", "please subscribe",
+       "vielen dank", "danke", "danke schön", "musik", "applaus", "untertitel",
+       "das war's", "bis zum nächsten mal", "see you next time"}
+if key in BAD:
+    print("sign-off only"); raise SystemExit(1)
+print("ok")
+PY
 }
 
 transcribe() { # transcribe <wav> -> prints the text
@@ -992,6 +1066,24 @@ transcribe() { # transcribe <wav> -> prints the text
     prompt="$(dictate_prompt)"
     if ask_server "$wav" "$reply" "$prompt"; then
         got=1
+        if [ "$LANGUAGE" = "auto" ] && reply_needs_german_retry "$reply"; then
+            local auto_state de_reply de_state
+            auto_state="$(reply_quality "$reply")"
+            de_reply="$(mktemp "$STATE/reply.XXXXXX")" || de_reply="$STATE/reply.de.json"
+            if ask_server "$wav" "$de_reply" "$prompt" "de"; then
+                de_state="$(reply_quality "$de_reply")"
+                if [ "$de_state" = "ok" ]; then
+                    mv -f "$de_reply" "$reply"
+                    say "auto language guess was weak (first reply: $auto_state) -- used german retry"
+                else
+                    rm -f "$de_reply"
+                    say "auto language guess was weak (first reply: $auto_state; german retry: $de_state) -- kept first reply"
+                fi
+            else
+                rm -f "$de_reply"
+                say "auto language guess was weak (first reply: $auto_state) -- german retry got no reply, kept first reply"
+            fi
+        fi
     elif ! server_listening; then
         say "the warm server is not answering -- waiting for it instead of loading the model cold"
         # START IT, don't just wait for it. Since 2026-12-11 the server is
@@ -1168,7 +1260,7 @@ def strip_sign_off(text):
     while sentences and sign_off(sentences[-1]):
         sentences.pop()
         cut += 1
-    if not cut:
+    if not cut or not sentences:
         return text
     return " ".join(s.strip() for s in sentences).strip()
 
@@ -1369,8 +1461,9 @@ def judge(text, segments):
     if not text:
         return ""
     sure = certainty(segments)
-    if sure is not None and sure < 0.35:
-        return ""                      # the model itself says this was not speech
+    # No low-certainty rejection here: after a wrong-language guess (German
+    # speech forced into English) whisper still returns real words, just with
+    # weak scores. Dropping them made the whole dictation come back empty.
     if not re.search(r"[0-9A-Za-zÀ-ÿ]", text):
         return ""                      # punctuation, musical notes, markup only
     if re.match(r"^\s*[*\[(].*[*\])]\s*$", text):
@@ -1408,14 +1501,26 @@ else:
         # The segments are the truth now, whether one was dropped or one was CUT
         # short: the reply's whole-sentence string still carries the invented
         # words.
-        joined = " ".join(str(s.get("text") or "").strip() for s in kept).strip()
+        joined = ""
+        for s in kept:
+            part = str(s.get("text") or "").strip()
+            if not part:
+                continue
+            if not joined:
+                joined = part
+            elif joined[-1:].isalpha() and part[:1].islower():
+                # whisper.cpp can split a long word across two segments
+                # ("schrei" + "be"); put it back together.
+                joined += part
+            else:
+                joined += " " + part
         if joined:
             words = joined
     text = judge(words, kept)
 with open(os.environ["TF_TEXT"], "w") as f:
     f.write(text)
 # whisper names the language ("german"); the bar wants the tag ("de").
-name = (data.get("detected_language") or "").strip().lower()
+name = (data.get("language") or data.get("detected_language") or "").strip().lower()
 if name:
     codes = dict(p.split(":", 1) for p in os.environ.get("LANG_CODES", "").split() if ":" in p)
     lang = codes.get(name) or name[:2]

@@ -83,6 +83,21 @@ hl.window_rule({ match = { class = "^(@codebuff/freebuff%-desktop|Freebuff|Whats
 -- from stealing focus from the window the pointer is actually over.
 hl.window_rule({ match = { class = "^()$", title = "^()$" }, float = true, no_initial_focus = true })
 
+-- Discord's own updater / splash window: it titles itself "Discord Updater"
+-- (and briefly "Discord" while the main window boots) and asks to be
+-- activated again and again while an update installs. With
+-- misc:focus_on_activate on that request pulls the view back to Discord every
+-- time, so a running update pins the desktop to its workspace. This one rule
+-- stops the splash from taking focus on map and from activating itself; the
+-- main window, whose title is "<channel> - Discord", is not matched and keeps
+-- normal activation, so the dock and the launcher still focus Discord.
+hl.window_rule({
+    name  = "discord-updater-no-steal",
+    match = { class = "^(discord)$", title = "^(Discord|Discord Updater)$" },
+    no_initial_focus = true,
+    suppress_event = "activate",
+})
+
 -- Exception 1: dialogs. Same list the base config floats -- an "Open File"/
 -- "Save As" window is sized by its parent application and is unusable
 -- stretched across the screen -- plus the portal backends (the desktop's own
@@ -492,4 +507,16 @@ hl.window_rule({
     name     = "thunderbird-readable-minimum",
     match    = { class = "^(org%.mozilla%.Thunderbird)$" },
     min_size = { 760, 480 },
+})
+
+-- NowCaption captions: a floating strip along the bottom edge, not a centred card.
+-- The Flatpak runs as a normal undecorated toplevel on Hyprland, so this rule places it:
+-- centred horizontally (monitor_w/2 - half of the app's 1100px width) and near the bottom.
+-- Resizing is the app's own: drag its right or bottom edge. The compositor resize binds do
+-- not apply because the app asks GTK for a fixed-size window outside layer-shell.
+hl.window_rule({
+    name  = "nowcaption-captions",
+    match = { class = "^io.github.Techlm77.NowCaption$" },
+    float = true,
+    move  = "monitor_w/2-550 monitor_h-180",
 })

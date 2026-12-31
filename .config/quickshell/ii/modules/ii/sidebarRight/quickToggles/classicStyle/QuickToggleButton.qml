@@ -5,6 +5,7 @@ import QtQuick
 GroupButton {
     id: button
     property string buttonIcon
+    property string badge: ""
     baseWidth: 40
     baseHeight: 40
     clickedWidth: baseWidth + 20
@@ -24,6 +25,18 @@ GroupButton {
         Behavior on color {
             animation: Appearance.animation.elementMoveFast.colorAnimation.createObject(this)
         }
+    }
+
+    // Small badge on the icon (e.g. fan "a" while Auto is on).
+    StyledText {
+        visible: button.badge !== ""
+        text: button.badge
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: 4
+        font.pixelSize: Appearance.font.pixelSize.smaller
+        font.weight: Font.Bold
+        color: toggled ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer1
     }
 
 }

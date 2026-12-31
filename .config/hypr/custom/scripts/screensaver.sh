@@ -126,7 +126,10 @@ current_pct() {
 
 restore_brightness() {
     if [ -f "$STATE_BRIGHTNESS" ]; then
-        brightnessctl -d "$DEV" set "$(cat "$STATE_BRIGHTNESS")%" >/dev/null 2>&1
+        local pct
+        pct=$(cat "$STATE_BRIGHTNESS" 2>/dev/null)
+        case "$pct" in ''|*[!0-9]*) pct=100 ;; esac
+        brightnessctl -d "$DEV" set "${pct}%" >/dev/null 2>&1
         rm -f "$STATE_BRIGHTNESS"
     fi
 }

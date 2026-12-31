@@ -110,14 +110,6 @@ Item {
                 Layout.topMargin: 2
             }
 
-            // Quick quiet: one click puts the machine in Quiet, one more puts
-            // back the mode that was before (see FanQuietRow.qml). Moved here
-            // from the top bar at the owner's request.
-            FanQuietRow {
-                Layout.fillWidth: true
-                visible: !root.notificationsExtended
-            }
-
             // Volume sits UNDER the quick toggles: system buttons first, then the
             // toggles, then this, then the media player.
             Loader {

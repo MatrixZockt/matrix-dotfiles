@@ -49,6 +49,8 @@ Rectangle {
         }
 
         Separator {}
+        NotificationSoundControl {}
+        Separator {}
         TimeWidget {}
         Separator {
             visible: Battery.available
@@ -64,6 +66,42 @@ Rectangle {
         Layout.fillHeight: true
         Layout.topMargin: 10
         Layout.bottomMargin: 10
+    }
+
+    component NotificationSoundControl: RowLayout {
+        id: notifSoundControl
+        Layout.alignment: Qt.AlignVCenter
+        spacing: 4
+
+        // 0..1 slider; 1.0 is 100% loudness, default 0.70.
+        readonly property real level: Math.max(0, Math.min(1,
+            Number(Config?.options.notifications.soundVolume ?? 0.70)))
+
+        MaterialSymbol {
+            text: notifSoundControl.level <= 0.001 ? "notifications_off" : "notifications"
+            iconSize: 20
+            color: Appearance.colors.colOnSurfaceVariant
+            Layout.alignment: Qt.AlignVCenter
+        }
+        StyledSlider {
+            id: notifSlider
+            Layout.preferredWidth: 90
+            Layout.alignment: Qt.AlignVCenter
+            value: notifSoundControl.level
+            configuration: StyledSlider.Configuration.XS
+            usePercentTooltip: false
+            tooltipContent: `${Math.round(notifSlider.value * 100)}% loudness`
+            onMoved: {
+                Config.options.notifications.soundVolume = value;
+                Audio.previewSystemSound(Notifications.notificationGain);
+            }
+        }
+        StyledText {
+            Layout.alignment: Qt.AlignVCenter
+            text: Math.round(notifSoundControl.level * 100) + "%"
+            color: Appearance.colors.colOnSurface
+            font.pixelSize: Appearance.font.pixelSize.small
+        }
     }
 
     component TimeWidget: StyledText {

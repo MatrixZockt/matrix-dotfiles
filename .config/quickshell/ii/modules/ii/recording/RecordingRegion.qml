@@ -80,10 +80,19 @@ Variants {
             && rx + rw > 0 && ry + rh > 0
             && rx < (frame.modelData?.width ?? 0) && ry < (frame.modelData?.height ?? 0)
 
+        // The frame lives OUTSIDE the recorded rect. When the take reaches an
+        // edge (a full-screen recording included), the rounded corners would
+        // otherwise peek a few red pixels into the top-left of the screen --
+        // and into the clip. Show the frame only when 7 px of free space
+        // exists on every side.
+        readonly property bool frameHasRoom: rx >= 7 && ry >= 7
+            && rx + rw <= (frame.modelData?.width ?? 0) - 7
+            && ry + rh <= (frame.modelData?.height ?? 0) - 7
+
         readonly property color accent: QuickRecord.paused
             ? Appearance.colors.colTertiary : Appearance.colors.colError
 
-        visible: frame.onThisScreen && !held
+        visible: frame.onThisScreen && frame.frameHasRoom && !held
 
         // A PanelWindow is a WINDOW, not an Item -- it has no `opacity`, so the
         // fade lives on this Item instead. (Assigning `opacity` to the window

@@ -3001,6 +3001,7 @@ Item { // Bar content region
     Toggles.GameModeToggle { id: gameModeModel }
     Toggles.PerformanceToggle { id: performanceModel }
     Toggles.PowerProfilesToggle { id: powerProfilesModel }
+    Toggles.FanModeToggle { id: fanModeModel }
     Toggles.ScreenSnipToggle { id: screenSnipModel }
     Toggles.ColorPickerToggle { id: colorPickerModel }
 
@@ -3019,14 +3020,16 @@ Item { // Bar content region
     // pin that is not on the bar today is sized the day it is pinned.
     readonly property var pinGlyphEm: ({
         "airwave": 1.05,              // balanced
-        "energy_savings_leaf": 1.05,  // eco
-        "local_fire_department": 1.00 // performance
+        "energy_savings_leaf": 1.16,  // eco
+        "local_fire_department": 1.14, // performance
+        "mode_fan": 0.95              // fan. The glyph fills more of its em
     })
 
     component HoverIconButton: Rectangle {
         id: hoverIconButton
         property alias symbol: hoverIconSymbol
         property string tooltipText: ""
+        property string badge: ""
         property bool hovered: false
         // ── Hover that the pointer did not cause ─────────────────────────
         // The bar's cursor position, fed in by whoever can see it (only the
@@ -3091,6 +3094,18 @@ Item { // Bar content region
         // as a different kind of control sitting in the strip.
         property color symbolColor: "transparent"
         color: "transparent"
+        StyledText {
+            visible: hoverIconButton.badge !== ""
+            text: hoverIconButton.badge
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: 1
+            font.pixelSize: Appearance.font.pixelSize.smaller
+            font.weight: Font.Bold
+            color: hoverIconButton.symbolColor.a > 0
+                ? hoverIconButton.symbolColor
+                : Appearance.colors.colOnLayer0
+        }
         MaterialSymbol {
             id: hoverIconSymbol
             anchors.centerIn: parent
@@ -4850,6 +4865,7 @@ Item { // Bar content region
                     { key: "gameMode", icon: "sports_esports", model: gameModeModel },
                     { key: "performance", icon: "speed", model: performanceModel },
                     { key: "powerProfiles", icon: "battery_saver", model: powerProfilesModel },
+                    { key: "fan", icon: "mode_fan", model: fanModeModel },
                     { key: "screenSnip", icon: "screenshot_region", model: screenSnipModel },
                     { key: "colorPicker", icon: "colorize", model: colorPickerModel },
                 ]
@@ -4870,6 +4886,7 @@ Item { // Bar content region
                     // was pinned to "battery_saver" for ever -- the icon could
                     // never show which mode the machine was actually in.
                     tooltipText: `${modelData.model?.name ?? ""} · ${modelData.model?.statusText ?? ""} · ${Translation.tr("tap: toggle")} · ${Translation.tr("two-finger tap: sidebar")}`
+                    badge: modelData.model?.badge ?? ""
                     symbol.text: modelData.model?.icon || modelData.icon
                     // The same drawn size as its neighbours, whatever glyph the
                     // toggle happens to use. See `pinGlyphEm`.
@@ -5613,7 +5630,7 @@ Item { // Bar content region
     // What each gain scales is a FRACTION of that control's own range, so the
     // ceiling is applied per zone at the target, not here: brightness ends at
     // the panel's maximum (1.0 of `max_brightness`) and volume at
-    // `Audio.hardMaxValue` (200%, the rail's end and PipeWire's).
+    // `Audio.hardMaxValue` (1.0 = 0 dB, the rail's end and PipeWire's 100%).
     readonly property real swipeGainBrightness: 2.2
     readonly property real swipeGainVolume: 1.1
 
@@ -7006,13 +7023,11 @@ Item { // Bar content region
         // `intel_backlight`), so 100% is the hardware limit and there is
         // nothing above it to reach for.
         //
-        // Volume now tops out at 1.0 like brightness, because 1.0 IS the
-        // ceiling on both scales: the shell's 100% is `Audio.hardMaxValue`
-        // (2.0) and `Audio.setSinkVolume` applies that ratio. It used to read
-        // `Audio.hardMaxValue` here, back when the anchor was the sink's own
-        // value and "100%" meant 1.0 -- and before that it was clamped to 1.0
-        // here, so the swipe stopped at 100% while the rail beside it went to
-        // 200%.
+        // Volume tops out at 1.0 like brightness, because 1.0 IS the ceiling
+        // on both scales: the shell's 100% is `Audio.hardMaxValue` (1.0 = 0 dB;
+        // the 0..100% curve lives in Audio.qml). This used to be a 2.0 ceiling
+        // that let the swipe and the keys go to 200% (+6 dB boost); that
+        // ceiling is gone.
         const ceiling = 1.0;
         // Volume may reach ZERO; brightness may not.
         //

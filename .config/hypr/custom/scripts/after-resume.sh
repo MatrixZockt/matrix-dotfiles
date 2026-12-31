@@ -420,6 +420,69 @@ if [ -n "${sink:-}" ] && [ -n "${vol:-}" ]; then
     esac
 fi
 
+# 3b. HEAL A SILENT INTERNAL MIC AFTER WAKE -- WITHOUT RESTARTING PIPEWIRE.
+#
+# On 2026-12-28 the microphone was silent in every app all day after the
+# 07:39 wake: the mic node had been built while the codec was still in its
+# broken post-wake state, so PipeWire captured silence while raw ALSA (hw:1,6)
+# worked. Restarting wireplumber rebuilds the mic node and brings it straight
+# back; restarting pipewire too would also fix it but breaks the audio
+# connections of running Chromium apps (Discord/WhatsApp/Brave show "mic not
+# found" afterwards). So test the default source first, and only when it reads
+# silence restart wireplumber alone. A wireplumber restart drops a connected
+# Bluetooth headset to headset-head-unit (call mode), so reconnect it to get
+# A2DP back.
+mic_peak() {
+    local f=/tmp/ii-resume-mic.wav p
+    timeout 2 pw-record --target @DEFAULT_AUDIO_SOURCE@ --rate 48000 --channels 1 \
+        -P '{ stream.capture.sink=false }' "$f" >/dev/null 2>&1 &
+    p=$!
+    sleep 1
+    kill "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+    timeout 3 ffmpeg -hide_banner -i "$f" -af volumedetect -f null - 2>&1 |
+        sed -n 's/.*max_volume: \(-*[0-9.]*\) dB.*/\1/p' | head -1
+    rm -f "$f"
+}
+mic_is_silent() {
+    local peak
+    peak="$(mic_peak)"
+    [ -n "$peak" ] || return 1
+    awk -v p="$peak" 'BEGIN { exit !(p < -80) }'
+}
+if command -v pw-record >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1 &&
+   timeout 3 systemctl --user cat wireplumber.service >/dev/null 2>&1; then
+    if mic_is_silent; then
+        if timeout 20 systemctl --user restart wireplumber.service >/dev/null 2>&1; then
+            sleep 2
+            if mic_is_silent; then
+                record "       mic check: still silent after wireplumber restart"
+            else
+                record "       mic check: was silent, healed by wireplumber restart"
+            fi
+        else
+            record "       mic check: silent and wireplumber restart FAILED"
+        fi
+        if command -v bluetoothctl >/dev/null 2>&1; then
+            for mac in $(timeout 3 bluetoothctl devices Connected 2>/dev/null |
+                         awk '{print $2}'); do
+                timeout 3 bluetoothctl info "$mac" 2>/dev/null |
+                    grep -q 'Audio Sink' || continue
+                timeout 5 bluetoothctl disconnect "$mac" >/dev/null 2>&1 || true
+                sleep 1
+                timeout 8 bluetoothctl connect "$mac" >/dev/null 2>&1 || true
+            done
+        fi
+        if [ -n "${sink:-}" ] && [ -n "${vol:-}" ]; then
+            pactl set-sink-volume "$sink" "$vol" >/dev/null 2>&1 || true
+            case "${mute:-no}" in
+                yes) pactl set-sink-mute "$sink" 1 >/dev/null 2>&1 || true ;;
+                no)  pactl set-sink-mute "$sink" 0 >/dev/null 2>&1 || true ;;
+            esac
+        fi
+    fi
+fi
+
 # 4. RE-APPLY THE KEYBOARD LIGHTING.
 #
 # WHY THIS EXISTS. The per-key matrix lives in the keyboard controller's RAM,

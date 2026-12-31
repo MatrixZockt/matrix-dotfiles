@@ -17,6 +17,10 @@ directories, the .desktop parser, and the field-code rules.
     open-with.py run PATH DESKTOP_ID
         Launch that application on that file. Exit status is the answer.
 
+    open-with.py default PATH DESKTOP_ID
+        Make that application the default for the file's MIME type in the
+        user's mimeapps.list. Prints the type and app as JSON.
+
 WHY NOT `gio mime` AND `gtk-launch`
 -----------------------------------
 `gio mime` prints a human sentence in the user's locale ("Default application
@@ -305,6 +309,31 @@ def cmd_run(path, desktop_id):
     return 0
 
 
+def cmd_default(path, desktop_id):
+    """Make DESKTOP_ID the default handler for PATH's file type."""
+    apps = installed()
+    entry = apps.get(desktop_id)
+    if entry is None:
+        sys.stderr.write("no such application: %s\n" % desktop_id)
+        return 2
+    mime = guess_mime(path) or "application/octet-stream"
+    try:
+        out = subprocess.run(["xdg-mime", "default", desktop_id, mime],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write("%s\n" % exc)
+        return 1
+    if out.returncode != 0:
+        sys.stderr.write((out.stderr or out.stdout or "xdg-mime failed").strip() + "\n")
+        return 1
+    print(json.dumps({
+        "mime": mime,
+        "default": desktop_id,
+        "name": entry.get("Name", desktop_id),
+    }))
+    return 0
+
+
 def main(argv):
     if len(argv) < 3:
         sys.stderr.write(__doc__.split("usage:")[0].strip() + "\n")
@@ -316,6 +345,8 @@ def main(argv):
         return cmd_check(argv[2])
     if verb == "run" and len(argv) >= 4:
         return cmd_run(argv[2], argv[3])
+    if verb == "default" and len(argv) >= 4:
+        return cmd_default(argv[2], argv[3])
     sys.stderr.write("unknown request: %s\n" % verb)
     return 2
 

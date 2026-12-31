@@ -48,13 +48,26 @@ BarAnchoredPanel {
         }
     }
 
+    // The leaf and the flame fill more of their em than the airwave, so they
+    // are drawn a step smaller to match the ink size of the rest of the icons.
+    function glyphSizeFor(value) {
+        switch (value) {
+        case "eco":
+            return Math.round(Appearance.font.pixelSize.larger * 0.88)
+        case "performance":
+            return Math.round(Appearance.font.pixelSize.larger * 0.86)
+        default:
+            return Appearance.font.pixelSize.larger
+        }
+    }
+
     // Balanced is not tinted: it has no colour of its own to say, and this
     // theme's accent is a grey taken from the wallpaper -- a tinted balanced
     // glyph would read as a disabled row. See PowerProfilesToggle.tint.
     function tintFor(value) {
         switch (value) {
         case "eco":
-            return "#43d17c"
+            return "#a2bb84"
         case "performance":
             return "#ff6d1f"
         default:
@@ -91,7 +104,7 @@ BarAnchoredPanel {
                 // The live mode, not the setting: this header must agree with
                 // the icon in the bar it was opened from (see liveMode).
                 text: root.glyphFor(PowerMode.liveMode)
-                iconSize: Appearance.font.pixelSize.larger
+                iconSize: root.glyphSizeFor(PowerMode.liveMode)
                 color: root.tintFor(PowerMode.liveMode)
             }
             StyledText {
@@ -154,7 +167,7 @@ BarAnchoredPanel {
                     MaterialSymbol {
                         Layout.alignment: Qt.AlignVCenter
                         text: root.glyphFor(modeRow.modelData.value)
-                        iconSize: Appearance.font.pixelSize.larger
+                        iconSize: root.glyphSizeFor(modeRow.modelData.value)
                         color: root.tintFor(modeRow.modelData.value)
                     }
                     StyledText {

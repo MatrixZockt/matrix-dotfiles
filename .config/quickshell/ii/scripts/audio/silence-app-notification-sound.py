@@ -176,11 +176,17 @@ def main():
     note("run window=%ss want=%s ids=%s" % (window, sorted(want), sys.argv[2:]))
 
     ours = set()
+    early = set()
     # Streams that were already muted BEFORE we did anything: that is the user's
     # mute in the mixer, and it must survive this untouched.
     user_muted = {s.get("index") for s in sink_inputs() if s.get("mute")}
+    # A stream already playing (music, a video, a call) is muted for at most
+    # 0.8 s: long enough to swallow a notification chime on it, short enough
+    # not to stop the media for the whole window. A stream born during the
+    # window (the sender's own notification sound) stays muted to the end.
+    early_seconds = min(window, 0.8)
 
-    def consider(stream):
+    def consider(stream, preexisting=False):
         index = stream.get("index")
         if index is None or index in ours:
             return
@@ -194,9 +200,13 @@ def main():
             # one before it, so a stream born during our window inherits OUR
             # mute. It is ours to undo.
             ours.add(index)
+            if preexisting:
+                early.add(index)
             return
         set_mute(index, True)
         ours.add(index)
+        if preexisting:
+            early.add(index)
 
     events = subprocess.Popen(
         ["pactl", "subscribe"], stdout=subprocess.PIPE,
@@ -207,14 +217,23 @@ def main():
         # running is caught by the event stream rather than falling between the
         # two.
         for stream in sink_inputs():
-            consider(stream)
+            consider(stream, preexisting=True)
 
         deadline = time.monotonic() + window
+        early_deadline = time.monotonic() + early_seconds
         while True:
-            left = deadline - time.monotonic()
+            now = time.monotonic()
+            if early and now >= early_deadline:
+                for index in list(early):
+                    set_mute(index, False)
+                    early.discard(index)
+                continue
+            left = deadline - now
             if left <= 0:
                 break
-            ready, _, _ = select.select([events.stdout], [], [], left)
+            if early:
+                left = min(left, early_deadline - now)
+            ready, _, _ = select.select([events.stdout], [], [], max(0.0, left))
             if not ready:
                 continue
             line = events.stdout.readline()

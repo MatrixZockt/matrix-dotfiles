@@ -226,10 +226,10 @@ hl.exec_cmd("$HOME/.config/hypr/custom/scripts/panel-care.py heal")
 -- To switch it off again: comment the two lines below, then
 --   systemctl --user disable --now dictate-daemon.service
 -- (disable, not just stop: enabled + stopped would come back at the next login).
--- dictate-server.service can stay running either way -- it is only the whisper
--- endpoint on 127.0.0.1:8917 and cannot be triggered on its own.
-hl.exec_cmd("[ -f \"$HOME/.config/systemd/user/dictate-server.service\" ] "
-    .. "&& systemctl --user start dictate-server.service dictate-daemon.service")
+-- dictate-server.service is no longer started here or at login: the daemon
+-- starts it when SUPER goes down and stops it when that hold is transcribed.
+hl.exec_cmd("[ -f \"$HOME/.config/systemd/user/dictate-daemon.service\" ] "
+    .. "&& systemctl --user start dictate-daemon.service")
 
 -- ── Files: keep one copy WARM so SUPER + E is instant ────────────────────
 -- The file manager is a real QML app and paid ~1.8 s of QML parsing on every
@@ -246,15 +246,11 @@ hl.exec_cmd("[ -f \"$HOME/.config/systemd/user/dictate-server.service\" ] "
 -- not stack a second 130 MB process.
 hl.exec_cmd([[bash -c 'sleep 6; exec "$HOME/.config/quickshell/ii/scripts/launch/filemanager.sh" spare' &]])
 
--- ── Single-finger double-tap-and-drag (2026-12-21) ──────────────────────
--- general.lua turns tap_and_drag OFF to stop libinput 1.32's right-click
--- bug (right click followed by an automatic left click). That also turns
--- off single-finger double-tap-and-hold drag, which browsers use to move a
--- tab. This daemon watches the touchpad passively and adds only the
--- single-finger drag back on a virtual mouse; see its header for the exact
--- tap/movement gates. It takes an exclusive lock file and exits when one
--- copy is already running, so the per-reload parse cannot stack copies.
-hl.exec_cmd("$HOME/.config/hypr/custom/scripts/touchpad-tapdrag.py")
+-- ── Touchpad double-tap-drag: use libinput's standard tap_and_drag ─────
+-- The custom touchpad-tapdrag.py daemon is no longer started (2026-12-23).
+-- general.lua sets input:touchpad:tap_and_drag = true, so libinput owns
+-- taps and drags again and a double tap is not a single click first.
+-- The script file is kept, but nothing runs it.
 
 -- ── Agent turn notifications ────────────────────────────────────────────
 -- The Freebuff CLI has no notification setting and never calls notify-send,

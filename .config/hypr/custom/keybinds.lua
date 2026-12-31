@@ -416,14 +416,15 @@ end
 -- no longer do). These unbind-and-rebind rows keep the keys on simple,
 -- stateless commands that cannot go stale -- every reload re-runs this
 -- file, so the keys are always freshly wired.
--- The volume steps are in SINK units, and the shell calls the sink's 2.0
--- "100%" -- so one press is 4% here (the shell's own 2% step) and the cap is
--- 2.0, not 1.5. At 2%/-l 1.5 the keys stopped at three quarters of the
--- desktop's own scale and every press moved the bar's number by one percent:
--- the keys and the bar disagreed about where the top was.
+-- The volume steps are in SINK units, and the shell calls the sink's 1.0
+-- "100%" (smooth curve 0..100%, 100% = 0 dB, no boost; see Audio.qml). One
+-- press is 4% of the sink, so 25 presses go from 0 to 1.0. The cap is 1.0,
+-- the same top the bar has: the keys and the bar must not disagree about
+-- where the top is. (It was -l 2.0 while the old 2.0 ceiling existed; 2.0 is
+-- +6 dB software boost.)
 do
     local mediaKeys = {
-        { "XF86AudioRaiseVolume", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 4%+ -l 2.0", "Volume up" },
+        { "XF86AudioRaiseVolume", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 4%+ -l 1.0", "Volume up" },
         { "XF86AudioLowerVolume", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 4%-",        "Volume down" },
         { "XF86AudioMute",        "wpctl set-mute @DEFAULT_SINK@ toggle",             "Toggle mute" },
         { "XF86AudioMicMute",     "wpctl set-mute @DEFAULT_SOURCE@ toggle",           "Toggle mic mute" },

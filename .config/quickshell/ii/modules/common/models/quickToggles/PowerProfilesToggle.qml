@@ -49,7 +49,7 @@ QuickToggleModel {
     // and this theme's accent is a grey taken from the wallpaper, so a tinted
     // balanced glyph would just be the grey icon it replaced.
     readonly property color tint: switch (root.mode) {
-        case "eco": return "#43d17c"
+        case "eco": return "#a2bb84"
         case "performance": return "#ff6d1f"
         default: return "transparent"
     }

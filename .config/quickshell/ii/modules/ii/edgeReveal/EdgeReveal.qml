@@ -192,9 +192,17 @@ Scope {
         readonly property bool hoverLatched: edgeWindow.isLeft
             ? GlobalStates.sidebarLeftEdgeLatch
             : GlobalStates.sidebarRightEdgeLatch
+        // Pointer y when the latch was set. Moving along the edge to a
+        // different height is a new hover, so it clears the latch too.
+        property real latchAnchorY: NaN
+
         // Written through one place, per edge: the flag belongs to this strip's
         // side of the screen and nowhere else.
         function setLatch(on) {
+            if (on && !edgeWindow.hoverLatched)
+                edgeWindow.latchAnchorY = NaN;
+            if (!on)
+                edgeWindow.latchAnchorY = NaN;
             if (edgeWindow.isLeft)
                 GlobalStates.sidebarLeftEdgeLatch = on;
             else
@@ -343,6 +351,20 @@ Scope {
             }
             edgeWindow.cursorCheckAgain = false;
             cursorCheckProc.running = true;
+        }
+
+        // If a stale enter leaves containsMouse true while the pointer is
+        // elsewhere, keep asking where the pointer really is until it lands on
+        // the edge, so hovering the border always opens regardless of height.
+        Timer {
+            id: hoverReverify
+            interval: 200
+            repeat: true
+            running: edgeMouseArea.containsMouse && !edgeWindow.cursorVerified
+            onTriggered: {
+                if (!edgeWindow.cursorCheckPending)
+                    edgeWindow.startCursorCheck();
+            }
         }
 
         Process {
@@ -675,13 +697,24 @@ Scope {
                     if (parts.length < 2)
                         return;
                     const x = Number(parts[0]);
-                    if (isNaN(x))
+                    const y = Number(parts[1]);
+                    if (isNaN(x) || isNaN(y))
                         return;
                     // Still on the edge -- or PAST it, which is still on this
                     // edge's side -- and the dismissal stands. Well inside,
                     // and the next visit hovers as it always did.
-                    if (edgeWindow.inwardFrom(x) > root.stripWidth)
+                    if (edgeWindow.inwardFrom(x) > root.stripWidth) {
                         edgeWindow.setLatch(false);
+                        return;
+                    }
+                    // A different height on the same edge is a new approach:
+                    // let hover open again rather than staying latched from
+                    // wherever the panel was last dismissed.
+                    if (isNaN(edgeWindow.latchAnchorY)) {
+                        edgeWindow.latchAnchorY = y;
+                    } else if (Math.abs(y - edgeWindow.latchAnchorY) > 24) {
+                        edgeWindow.setLatch(false);
+                    }
                 }
             }
         }
@@ -854,8 +887,14 @@ Scope {
         }
         implicitHeight: root.stripWidth
 
+        // The lowest few pixels of the left and right edge belong to the side
+        // strips, so hovering the border at the bottom corner still opens the
+        // sidebar. The dock handle works everywhere else along the bottom.
         mask: Region {
-            item: bottomMouseArea
+            x: root.stripWidth
+            y: 0
+            width: Math.max(0, bottomEdgeWindow.width - root.stripWidth * 2)
+            height: bottomEdgeWindow.height
         }
 
         readonly property bool dockAvailable: (Config.options?.dock.enable ?? true)

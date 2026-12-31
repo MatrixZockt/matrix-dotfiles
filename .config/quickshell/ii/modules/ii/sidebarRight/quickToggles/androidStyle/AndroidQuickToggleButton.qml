@@ -34,6 +34,7 @@ GroupButton {
     property string statusText: (toggleModel?.hasStatusText) ? (toggleModel?.statusText || (toggled ? Translation.tr("On") : Translation.tr("Off"))) : ""
     property string tooltipText: toggleModel?.tooltipText ?? ""
     property string buttonIcon: toggleModel?.icon ?? "close"
+    property string badge: toggleModel?.badge ?? ""
     property bool available: toggleModel?.available ?? true
     toggled: toggleModel?.toggled ?? false
     property var mainAction: toggleModel?.mainAction ?? null
@@ -129,6 +130,19 @@ GroupButton {
                     iconSize: root.expandedSize ? 22 : 24
                     color: root.colIcon
                     text: root.buttonIcon
+                }
+
+                // Small auto badge on the icon (fan: "a" while Auto is on).
+                StyledText {
+                    visible: root.badge !== ""
+                    text: root.badge
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.rightMargin: 1
+                    anchors.bottomMargin: 0
+                    font.pixelSize: Appearance.font.pixelSize.smaller
+                    font.weight: Font.Bold
+                    color: root.colIcon
                 }
 
                 // State layer

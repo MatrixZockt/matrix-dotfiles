@@ -26,21 +26,39 @@ Singleton {
     property PwNode source: Pipewire.defaultAudioSource
     // ── One scale for volume, and its end is 100% ─────────────────────────
     //
-    // `hardMaxValue` is the sink value the shell calls 100%. It is 2.0: the top
-    // of PipeWire's range on this machine, so 100% is the loudest it can go.
+    // `hardMaxValue` is the sink value the shell calls 100%.
     //
-    // History of this number, so it is not moved again by accident:
-    //   · 2.0 -- chosen again on 2026-12-13 ("set it back to 100% with 2.0 max
-    //     value, I don't want it to go over 100%"). The UI never names a number
-    //     above 100%; 2.0 is only what that 100% means to PipeWire.
-    //   · 1.0 / 1.5 -- tried the same day and rejected as too quiet.
+    // It is 1.0: PipeWire's own 100%, no software gain above unity. It was 2.0
+    // for a while, which made the shell's "100%" write 2.0 (+6 dB software
+    // amplification) and made the UI show half the real value (a 37% sink
+    // looked like 19%). That is the "headphones sound overboosted" report:
+    // above the shell's 50% the sink was pushed past 100% and clipped, while a
+    // small slider move changed the raw volume twice as fast.
+    readonly property real hardMaxValue: 1.00
+
+    // The scale is a smooth power curve: sink = fraction ^ volumeCurveExponent.
+    // 0% -> sink 0, 100% -> sink 1.0 (0 dB). No knee and no boost anywhere:
+    // nothing above 1.0 is written.
     //
-    // It applies to every output -- cable USB, wireless receiver, Bluetooth,
-    // speaker, HDMI -- because it is one sink number, not a per-device setting.
-    // The two functions below (`currentVolume` / `setSinkVolume`) are the only
-    // places that know the ratio. Changing it does NOT touch the sound: a sink
-    // at 0.75 keeps 0.75 and only the percentage the UI names changes.
-    readonly property real hardMaxValue: 2.00
+    // History, in reports:
+    //   2026-12-22: "goes too loud too quick from 14% to 18%" -- a loud knee
+    //     (first 20% of the bar = 85% of the sink) sat here; it was removed.
+    //   2026-12-22: "40 should be around 20, slightly too quiet already" --
+    //     pure linear (sink = fraction) was too quiet low on the bar. This
+    //     exponent puts sink 0.40 (what linear called 40%) at bar ~20%:
+    //     20% -> sink 40% (-24 dB), 40% -> sink 59% (-15.5 dB),
+    //     100% -> sink 100% (0 dB). The curve is smooth (no jump anywhere).
+    readonly property real volumeCurveExponent: 0.57
+
+    function sinkValueForFraction(fraction: real): real {
+        const f = Math.max(0, Math.min(1, Number(fraction) || 0));
+        return root.hardMaxValue * Math.pow(f, root.volumeCurveExponent);
+    }
+
+    function fractionForSinkValue(raw: real): real {
+        const v = Math.max(0, Math.min(1, (Number(raw) || 0) / root.hardMaxValue));
+        return Math.pow(v, 1 / root.volumeCurveExponent);
+    }
     property string audioTheme: Config.options.sounds.theme
     // The shell's own volume fraction (0..1, 100% = `hardMaxValue`). A MIRROR,
     // never a write path: the sink is the only thing that reaches PipeWire, so
@@ -710,7 +728,9 @@ Timer {
         // the factor itself stays clamped so no caller can silently believe in
         // a boost, and the one legitimate boost -- the loudness floor below --
         // is computed here rather than requested by a caller.
-        const factor = (isNaN(gain) || gain <= 0) ? 1.0 : Math.min(1, gain);
+        // The notification slider in the SUPER+G overlay can ask for up to
+        // 2x; paplay is the branch that carries a value above 100%.
+        const factor = (isNaN(gain) || gain <= 0) ? 1.0 : Math.min(2, gain);
         const volume = row * factor;
         if (root.systemSoundMuted() || volume <= 0.001) {
             print(`[mixer] preview silent: muted=${root.systemSoundMuted()} row=${row} gain=${factor}`);
@@ -749,8 +769,10 @@ Timer {
         const sinkVolume = Math.max(0.0001, Math.min(1, Audio.sink?.audio?.volume ?? 1));
         const sinkDb = 60 * Math.log10(sinkVolume);
         const boostDb = 0;
-        const linear = Math.min(1, volume);
-        const level = linear.toFixed(3);
+        const linear = Math.min(2, volume);
+        // pw-play clamps at 1.0, so the pw branch gets unity at most; the
+        // paplay branch (used when paplayVolume > 65536) carries the boost.
+        const level = Math.min(1, linear).toFixed(3);
         const paplayVolume = Math.round(linear * 65536);
         print(`[mixer] preview playing ${path} at ${level} (row ${row} x ${factor}, sink ${sinkDb.toFixed(1)} dB, boost ${boostDb.toFixed(1)} dB -> ${paplayVolume}/65536)`);
         // The mark the mixer filters on (see isSystemSoundNode). pw-play and
@@ -850,14 +872,14 @@ Timer {
     property real lastSystemSoundPreview: 0
     readonly property int systemSoundPreviewInterval: 600
 
-    function previewSystemSound(): bool {
+    function previewSystemSound(gain): bool {
         const now = Date.now();
         if (now - root.lastSystemSoundPreview < root.systemSoundPreviewInterval) {
             print(`[mixer] preview suppressed (rate limit)`);
             return false;
         }
         root.lastSystemSoundPreview = now;
-        return root.playSystemSoundFile(Quickshell.shellPath("assets/sounds/notification.wav"));
+        return root.playSystemSoundFile(Quickshell.shellPath("assets/sounds/notification.wav"), gain);
     }
 
     // An event sound from the configured sound theme (battery, timers). Named
@@ -904,21 +926,19 @@ Timer {
 
     function persistRemembered() {
         try {
-            rememberWriter.body = JSON.stringify(root.rememberedVolumes ?? {});
-            rememberWriter.running = false;
-            rememberWriter.running = true;
+            // Write the remembered values with python and separate argv
+            // entries, not through a shell-quoted string: JSON keys can carry
+            // an apostrophe and a broken write lost every remembered level on
+            // the next shell reload (System Sounds jumped back to 100 % and
+            // the notification chime got loud again).
+            Quickshell.execDetached(["python3", "-c",
+                "import os, sys; p = sys.argv[1]; os.makedirs(os.path.dirname(p), exist_ok=True); "
+                + "open(p, 'w').write(sys.argv[2])",
+                root.rememberedPath, JSON.stringify(root.rememberedVolumes ?? {})]);
         } catch (error) {
             // Persistence is a convenience; a shell that cannot write the file
             // must still control volume for this session.
         }
-    }
-
-    Process {
-        id: rememberWriter
-        property string body: "{}"
-        running: false
-        command: ["bash", "-c",
-            `mkdir -p "$(dirname '${root.rememberedPath}')" && printf '%s' '${root.body}' > '${root.rememberedPath}'`]
     }
 
     // The remembered volumes are the one mixer value that cannot be re-read
@@ -1097,14 +1117,14 @@ Timer {
     onSinkChanged: {
         const v = root.sink?.audio?.volume;
         if (v === undefined || v === null || isNaN(v)) return;
-        root.lastVolumeFraction = Math.max(0, Math.min(1, v / root.hardMaxValue));
+        root.lastVolumeFraction = root.fractionForSinkValue(v);
     }
     Connections {
         target: root.sink?.audio ?? null
         function onVolumeChanged() {
             const v = root.sink?.audio?.volume;
             if (v === undefined || v === null || isNaN(v)) return;
-            root.lastVolumeFraction = Math.max(0, Math.min(1, v / root.hardMaxValue));
+            root.lastVolumeFraction = root.fractionForSinkValue(v);
         }
     }
 
@@ -1112,15 +1132,15 @@ Timer {
         const raw = Audio.sink?.audio?.volume;
         if (raw === undefined || raw === null || isNaN(raw))
             return root.lastVolumeFraction;
-        return Math.max(0, Math.min(1, raw / root.hardMaxValue));
+        return root.fractionForSinkValue(raw);
     }
 
 
     function setSinkVolume(fraction: real): void {
         if (!Audio.sink?.audio) return;
-        // Clamped to 0..1 of the SHELL's scale. That top is the sink value in
-        // `hardMaxValue` (2.0), so the rail's end is the loudest this scale
-        // offers and it never asks for more.
+        // Clamped to 0..1 of the SHELL's scale. That top is `hardMaxValue`
+        // (1.0 = 0 dB), so the rail's end is the loudest this scale offers and
+        // it never asks for more.
         //
         // Sustained maximum is inert: the sink only writes when the value
         // changes, and both the swipe's band and the rail stop at the ceiling
@@ -1146,7 +1166,7 @@ Timer {
         // other automatic audio decision here. One line per real move.
         if (Math.abs(clamped - root.currentVolume()) > 0.005)
             console.log(`[audio] volume write ${Math.round(root.currentVolume() * 100)} -> ${Math.round(clamped * 100)} (sink ${Audio.sink.name})`);
-        Audio.sink.audio.volume = clamped * root.hardMaxValue;
+        Audio.sink.audio.volume = root.sinkValueForFraction(clamped);
         if (clamped <= 0 && !Audio.sink.audio.muted)
             Audio.sink.audio.muted = true;
         else if (clamped > 0 && wasSilent && Audio.sink.audio.muted)
@@ -1160,8 +1180,8 @@ Timer {
     // A stream's own volume is PipeWire's own scale (1.0 is its unity gain),
     // but the default sink's is the shell's -- so a row that read and wrote
     // `node.audio.volume` itself made the System slider a HALF-length control:
-    // its right end landed on the sink's 1.0, which the shell now calls 50%,
-    // and its tooltip named "200%" at the loud end. These two route a node
+    // its right end landed on the sink's 1.0, which the old 2.0 ceiling called
+    // 50%, and its tooltip named "200%" at the loud end. Now 1.0 is 100%. These two route a node
     // through the scale that belongs to what the node is, so one row component
     // can serve both without knowing which it got.
     function isDefaultSink(node): bool {

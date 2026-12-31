@@ -53,6 +53,19 @@ case "$mode" in
     *) say "FAIL unknown mode: $mode"; exit 2 ;;
 esac
 if [ ! -d "$dest" ]; then
+    if [ "$mode" = "conflicts" ]; then
+        # The destination is a stale cached folder (usually a Google Drive
+        # folder renamed on the drive since the Files window cached it). Walk
+        # up to the nearest real folder and hand that back so the window can
+        # open it instead of trying the transfer against nothing.
+        anc=$dest
+        while [ "$anc" != "/" ] && [ ! -d "$anc" ]; do
+            anc=$(dirname -- "$anc")
+        done
+        [ -d "$anc" ] || anc="/"
+        say "MISSING $anc"
+        exit 0
+    fi
     say "FAIL destination is not a folder: $dest"
     exit 2
 fi
@@ -126,6 +139,37 @@ for src in "$@"; do
     total=$((total + bytes))
 done
 say "BEGIN $total $#"
+
+# Fail BEFORE moving a byte when the batch cannot fit. Without this, rsync
+# filled the USB stick for ten minutes and only then died with "No space left",
+# and the failure path below threw the completed files away.
+avail_kb=$(df -Pk -- "$dest" 2>/dev/null | awk 'NR == 2 {print $4}')
+avail_kb=${avail_kb:-0}
+if [ "$total" -gt 0 ] && [ $((avail_kb * 1024)) -lt "$total" ]; then
+    # A folder fill (keep both, folder exists) skips the files already inside,
+    # so count only what is still missing before refusing the batch.
+    needed=0
+    idx=0
+    for src in "$@"; do
+        size=${sizes[$idx]}
+        name=$(basename -- "$src")
+        idx=$((idx + 1))
+        [ -e "$src" ] || continue
+        if [ -d "$src" ] && [ -d "$dest/$name" ] && [ "$policy" = "keep" ]; then
+            missing=$(rsync -arn --ignore-existing --out-format='%l' -- "$src/" "$dest/$name/" 2>/dev/null | awk '{s += $1} END {print s + 0}')
+            needed=$((needed + ${missing:-0}))
+        else
+            needed=$((needed + size))
+        fi
+    done
+    if [ $((avail_kb * 1024)) -lt "$needed" ]; then
+        need_mib=$(( (needed + 1048575) / 1048576 ))
+        have_mib=$(( avail_kb / 1024 ))
+        say "FAIL not enough space on destination: need ${need_mib} MiB, ${have_mib} MiB free"
+        say "DONE"
+        exit 1
+    fi
+fi
 
 # A filesystem that cannot store unix permissions must not be told about them,
 # or rsync answers "chmod ... Operation not supported" and exits non-zero on a
@@ -316,8 +360,13 @@ for src in "$@"; do
         say "PROGRESS $((done_bytes + size)) $total"
         say "OK $target"
     else
-        # A half-written target is not a copy; take it back out.
-        [ -e "$target" ] && rm -rf -- "$target" 2>/dev/null
+        # rsync removes its own unfinished temp file. A folder's completed
+        # files are good and are kept, so the next try resumes from them (the
+        # keep policy fills the existing folder). Only a half-written single
+        # file is taken back out.
+        if [ -f "$target" ] && [ ! -L "$target" ]; then
+            rm -f -- "$target" 2>/dev/null
+        fi
         say "FAIL $name could not be copied"
         failures=$((failures + 1))
     fi

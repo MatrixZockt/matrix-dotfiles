@@ -1009,7 +1009,12 @@ Singleton {
     // muted nothing is spawned at all, and the sink applies its own volume to
     // the stream exactly as it does to music. This is a level for THIS sound,
     // not a way around the mixer.
-    readonly property real notificationGain: 1.0
+    // The slider (0..1) lives in Config notifications.soundVolume and is exposed
+    // in the SUPER+G overlay. The chime plays at exactly that fraction, so what
+    // the slider says is what the notification sounds like; 0.70 (default) is
+    // 70%, and 1.0 is the loudest it can be (100%, no extra boost).
+    readonly property real notificationGain: Math.max(0, Math.min(1,
+        Number(Config?.options.notifications.soundVolume ?? 0.70)))
 
     // One comparable spelling of an app: the basename (identities arrive as
     // desktop-file ids and as icon paths), no file extension, lowercase, and
@@ -1175,28 +1180,21 @@ Singleton {
     // the same streams carry its calls, its music and the video it is playing.
     readonly property string appSoundSilenceSeconds: "2"
 
+    // RESTORED (2026-12-22): without this, apps like Claude Desktop, Discord,
+    // WhatsApp and Thunderbird play their own notification sound at full app
+    // volume, so a notification is loud no matter what the SUPER+G notification
+    // slider says. The helper mutes the sender's own stream only briefly (and
+    // pre-existing streams for at most 0.8 s), so the desktop chime controlled
+    // by the SUPER+G slider is the notification sound that remains.
     function silenceOwnAppSound(notification) {
         if (!notification)
             return false;
         const appName = String(notification.appName ?? "");
         const desktopEntry = String(notification.desktopEntry ?? "");
         const appIcon = String(notification.appIcon ?? "");
-        // ── Every notification, not only the muted apps (2026-11-19) ─────
-        //
-        // REQUESTED: "the administration prompt's chime sounds stronger and
-        // higher quality -- make sure the rest of the notifications are also
-        // this way". They already are: the mixer log shows the same file at
-        // the same level for all 341 plays, including the prompt's. What the
-        // prompt does NOT have is an app playing its own chime at the same
-        // instant -- and two sounds arriving together read as one muddy one,
-        // which is the whole difference that was heard. So the sender's own
-        // sound is silenced by default for EVERY notification, and the chime
-        // is heard alone, exactly as at the prompt. The per-app Sound switch
-        // still silences one app on its own when this is switched off.
         const everyApp = Config?.options.notifications.silenceAppSounds ?? true;
         if (!everyApp && !root.isAppSoundMuted(appName, desktopEntry, appIcon))
             return false;
-        console.log("[Notifications] silencing the app's own sound: " + appName);
         const identities = root.identitiesOf(appName, desktopEntry, appIcon)
             .map((identity) => String(identity ?? "").trim())
             .filter((identity) => identity.length > 0);
@@ -1375,6 +1373,10 @@ Singleton {
                 notification.dismiss();
                 return;
             }
+            // The app's own sound goes first, before any branch can return:
+            // whether the notification is shown or muted, an app whose sound
+            // is switched off must not be heard while its notification lands.
+            root.silenceOwnAppSound(notification);
             // ── A muted app stops here ─────────────────────────────────
             //
             // Counted, chime, then dismissed: no popup and no card, but the
@@ -1383,10 +1385,6 @@ Singleton {
             // notification is gone (dismiss watches the DBus
             // NotificationClosed signal) instead of being left to believe a
             // card is waiting to be read.
-            // The app's own sound goes first, before any branch can return:
-            // whether the notification is shown or muted, an app whose sound
-            // is switched off must not be heard while its notification lands.
-            root.silenceOwnAppSound(notification);
             if (root.isMuted(notification.appName ?? "", notification.desktopEntry ?? "", notification.appIcon ?? "")) {
                 root.recordApp(notification.appName, notification.appIcon, notification.summary, "blocked");
                 root.playNotificationSound(notification);

@@ -34,6 +34,7 @@ AbstractQuickPanel {
         AntiFlashbang {}
         GameMode {}
         PerformanceModeToggle {}
+        FanModeToggle {}
         IdleInhibitor {}
         EasyEffectsToggle {}
         CloudflareWarp {}

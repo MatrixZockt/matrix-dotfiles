@@ -184,17 +184,37 @@ def abs_range(fd, code):
     return minimum, maximum
 
 
+def is_virtual(event_path):
+    """True for a uinput device (no hardware parent under /sys/devices)."""
+    try:
+        return "/virtual/" in os.path.realpath(
+            f"/sys/class/input/{os.path.basename(event_path)}/device")
+    except OSError:
+        return False
+
+
 def find_touchpad(explicit=None):
     """Prefer a device named like a touchpad; fall back to MT-protocol-B caps.
 
     An explicit device (--device, or QS_TOUCHPAD_DEVICE) wins: that is how a
     second touchpad, an unusual one, or a test device gets picked.
+
+    The touchpad-tapdrag daemon grabs the real pad (for the double-tap-drag
+    fix) and republishes its events on a virtual touchpad with the same name.
+    A grabbed node reads as silent, so when that virtual pad exists, track it
+    -- it carries the same stream. Without the daemon, the real pad is used.
     """
     candidates = sorted(glob.glob("/dev/input/event*"))
     explicit = explicit or os.environ.get("QS_TOUCHPAD_DEVICE")
     if explicit:
         return explicit
-    named = [p for p in candidates if "touchpad" in device_name(p).lower()]
+    named = [p for p in candidates
+             if "touchpad" in device_name(p).lower()
+             and device_caps(p) & CAP_MT_SLOT
+             and device_caps(p) & CAP_MT_TRACKING_ID]
+    virtual = [p for p in named if is_virtual(p)]
+    if virtual:
+        return virtual[0]
     for path in named:
         return path
     for path in candidates:

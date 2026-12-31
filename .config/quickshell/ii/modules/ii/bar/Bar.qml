@@ -2921,6 +2921,21 @@ Scope {
                         cut: barRoot.gapPassthrough
                     }
 
+                    // The outermost edge strips belong to EdgeReveal: leave
+                    // them out of the bar's input region so hovering the
+                    // left/right border at the top corner still opens the
+                    // sidebar (the bar still covers the rest of its height).
+                    GapCut {
+                        from: 0
+                        to: Appearance.sizes.edgeRevealStripWidth
+                        cut: true
+                    }
+                    GapCut {
+                        from: barRoot.width - Appearance.sizes.edgeRevealStripWidth
+                        to: barRoot.width
+                        cut: true
+                    }
+
                     Region {
                         // Child regions are combined (unioned) by default.
                         width: barMask.dropW

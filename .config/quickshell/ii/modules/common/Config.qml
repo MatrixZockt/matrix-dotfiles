@@ -389,6 +389,7 @@ Singleton {
                     property bool idleInhibitor: false
                     property bool gameMode: false
                     property bool powerProfiles: false
+                    property bool fan: false
                     property bool screenSnip: false
                     property bool colorPicker: false
                     property bool performance: false
@@ -506,6 +507,20 @@ Singleton {
                 // "noisy" pins them high for a cooler machine, "manual"
                 // pins the exact level in fanManualLevel (TFN1, 0-50).
                 property string fanMode: "default"
+                // The fan speed setting shared by the app and the shell's
+                // fan buttons: quiet, normal (Balanced / automatic), boost,
+                // or custom (the RPM in fanRpm, 2000-5000). Separate from
+                // fanMode so it controls only the fan and leaves the
+                // performance mode alone.
+                property string fanControl: "normal"
+                property int fanRpm: 2700
+                // Auto fan control (default true): smooth temperature curve
+                // from Quiet (2000 RPM) upward. With Auto off every mode uses
+                // its own manual RPM below.
+                property bool fanAuto: true
+                property int fanRpmQuiet: 2000
+                property int fanRpmNormal: 2700
+                property int fanRpmBoost: 4800
                 property int fanManualLevel: 0
                 // The TFN1 level the app last actually wrote. The kernel's
                 // cooling_device0/cur_state is write-only on this machine
@@ -707,7 +722,12 @@ Singleton {
                 // notification sound the way that one does.
                 // Off means only the apps in soundMutedApps are silenced, which
                 // is how this behaved before.
-                property bool silenceAppSounds: true
+                property bool silenceAppSounds: false
+                // Notification chime level, 0..1, shown in the SUPER+G overlay.
+                // The notification plays at exactly this fraction of the chime
+                // (Notifications.notificationGain = this value). 1.0 is 100%,
+                // the loudest it gets; 0.70 is the default (70%).
+                property real soundVolume: 0.70
                 // ── Apps the user has muted ──
                 // A list of names, not a JsonObject: the config adapter DROPS
                 // any key inside a JsonObject that is not declared here (see the

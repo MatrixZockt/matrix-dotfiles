@@ -252,7 +252,14 @@ Scope {
                 if (below <= maxY)
                     return { x: clamp(rightAligned, margin, maxX), y: below };
 
-                return null;   // no room outside the take: see `visible` above
+                // Full-screen / edge-to-edge take: there is no outside. Keep the
+                // control visible INSIDE the top-right corner (under the bar)
+                // instead of hiding it. A hidden control let a recording run
+                // unnoticed and silently suppress notification popups.
+                return {
+                    x: clamp(rightAligned, margin, maxX),
+                    y: Math.min(maxY, Math.max(margin, Appearance.sizes.barHeight + win.gap))
+                };
             }
 
             // No region known: the corner it has always used, below the bar so

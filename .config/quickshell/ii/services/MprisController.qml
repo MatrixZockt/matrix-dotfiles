@@ -795,7 +795,25 @@ Singleton {
 		id: tabAction
 		stdout: StdioCollector {
 			onStreamFinished: {
-				console.log(`[tab] ${String(text ?? "").trim()}`)
+				const answer = String(text ?? "").trim()
+				console.log(`[tab] ${answer}`)
+				try {
+					const parsed = JSON.parse(answer || "{}")
+					if (parsed && parsed.action === "play" && root.pendingResumeEntry) {
+						const entry = root.pendingResumeEntry
+						root.pendingResumeEntry = null
+						if (parsed.ok !== true) {
+							try {
+								if (typeof entry.play === "function") entry.play()
+								else entry.togglePlaying()
+							} catch (error) {
+								console.warn(`[tap] could not resume the browser: ${error}`)
+							}
+						}
+					}
+				} catch (error) {
+					// Not JSON (an older script): leave the fallback to the next press.
+				}
 				// Re-read straight away: the glyph and the name both come from the
 				// probe, and waiting for the 1.2s timer made the button look stuck
 				// for a moment after every press.
@@ -1113,20 +1131,14 @@ Singleton {
 			if (Mpris.players.values.indexOf(entry) < 0) continue
 			if (root.isBrowser(entry)) {
 				// Bring back the tab the previous press stopped, not the one the
-				// browser's media session happens to point at -- when the browser
-				// can be asked at all. Without a debugging port the tab action is
-				// a silent no-op (`ok: false`), and the press would resume
-				// nothing: the media-session verb is the one that works there.
-				if (root.browserTabPlaying) {
-					root.browserTabAction("play")
-				} else {
-					try {
-						if (typeof entry.play === "function") entry.play()
-						else entry.togglePlaying()
-					} catch (error) {
-						console.warn(`[tap] could not resume the browser: ${error}`)
-					}
-				}
+				// browser's media session happens to point at. `browserTabPlaying`
+				// is false after the pause, so using it to choose meant this
+				// branch could never take the CDP path that remembers the tab.
+				// Ask the remembered tab first; if DevTools is not answering
+				// (`ok: false`), tabAction's reply falls back to the player's own
+				// play verb.
+				root.pendingResumeEntry = entry
+				root.browserTabAction("play")
 				root.tapSilenced = []
 				return "Brave"
 			}
@@ -1165,6 +1177,9 @@ Singleton {
 	// directions: a stale "last silenced" entry made a press start a video that
 	// was not playing, and then the following press stopped everything.
 	property bool tapPending: false
+	// Browser player waiting for the CDP `play` reply, used only if that reply
+	// says the remembered tab could not be asked (browser without DevTools).
+	property var pendingResumeEntry: null
 
 	function tapDecide(browserTitles) {
 		const remembered = (root.tapSilenced ?? []).filter(x => x !== null && x !== undefined)
@@ -1222,11 +1237,19 @@ Singleton {
 			const silenced = root.silenceEverything()
 			// The switch has decided: what it stopped is stopped, so the mark
 			// says so now rather than when the bus catches up.
-			if (silenced !== "") root.notePlaybackIntent(false)
-			else root.tabIntentActive = false
+			if (silenced !== "") {
+				root.notePlaybackIntent(false)
+				const kept = (root.tapSilenced ?? []).length
+				console.log(`[tap] 3-finger tap: silenced ${silenced} (browser=${browserPlaying} players=${otherPlaying} local=${localPlaying} audible=${audiblePlaying} bareApp=${audibleWithoutPlayer} remembered=${kept})`)
+				return
+			}
+			// A bare app stream made the press look active, but nothing could be
+			// stopped (a notification chime, a game, a lingering browser stream).
+			// Do not swallow the press: fall through to bringing back what the
+			// previous press silenced.
+			root.tabIntentActive = false
 			const kept = (root.tapSilenced ?? []).length
-			console.log(`[tap] 3-finger tap: silenced ${silenced || "nothing"} (browser=${browserPlaying} players=${otherPlaying} local=${localPlaying} audible=${audiblePlaying} bareApp=${audibleWithoutPlayer} remembered=${kept})`)
-			return
+			console.log(`[tap] 3-finger tap: nothing to silence (browser=${browserPlaying} players=${otherPlaying} local=${localPlaying} audible=${audiblePlaying} bareApp=${audibleWithoutPlayer} remembered=${kept})`)
 		}
 		if (remembered.length > 0) {
 			const resumed = root.resumeLastSilenced()

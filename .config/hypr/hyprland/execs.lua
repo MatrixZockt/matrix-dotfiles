@@ -76,7 +76,10 @@ hl.on("hyprland.start", function ()
     -- `timeout` bounds cliphist store: wl-paste can wait forever for a child whose
     -- stdin never gets EOF (seen 2026-12-15, the watcher sat 75 min and no image
     -- was stored or announced again). The update call runs either way.
-    hl.exec_cmd([[bash -c 'exec 8>"$XDG_RUNTIME_DIR/ii-clip-image.lock"; flock -n 8 || exit 0; exec wl-paste --type image --watch bash -c "timeout 4 cliphist store; qs -c $qsConfig ipc call cliphistService update"']])
+    -- Restart the watcher if it ever exits: on 2026-12-26 it had died while
+    -- the text watcher stayed alive, so copied images were never stored and no
+    -- "Image copied" card appeared. The loop keeps the lock and re-arms it.
+    hl.exec_cmd([[bash -c 'exec 8>"$XDG_RUNTIME_DIR/ii-clip-image.lock"; flock -n 8 || exit 0; while :; do wl-paste --type image --watch bash -c "timeout 4 cliphist store; qs -c $qsConfig ipc call cliphistService update"; sleep 1; done']])
     -- X11 -> Wayland text bridge. Hyprland 0.57.2 advertises an XWayland
     -- selection's MIME types to Wayland clients but the data transfer hangs
     -- (wl-paste --list-types works, reading times out). That made copy buttons

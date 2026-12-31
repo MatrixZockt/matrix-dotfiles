@@ -84,7 +84,8 @@ def set_value(value):
     # Raw value, not a percentage: a percent round-trip can land one step off
     # the value read from sysfs, and the restore check would then think the
     # restore failed and adopt the wrong value.
-    subprocess.run(["brightnessctl", "-d", DEV, "set", str(int(value)), "--quiet"],
+    v = int(value)
+    subprocess.run(["brightnessctl", "-d", DEV, "set", str(v), "--quiet"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

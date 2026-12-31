@@ -601,6 +601,22 @@ Item { // Bar content region
     // is not addressable from the panel that has to be told to open.
     property bool pinPopupOpen: false
 
+    // Only one top-bar popup may be open at a time. Each panel calls this when
+    // it opens, and it clears the other four flags; their Connections then
+    // close those panels too.
+    function closeOtherBarPopups(keep) {
+        if (keep !== "power" && root.pinPopupOpen)
+            root.pinPopupOpen = false
+        if (keep !== "vpn" && vpnButton.popupOpen)
+            vpnButton.popupOpen = false
+        if (keep !== "wifi" && networkButton.popupOpen)
+            networkButton.popupOpen = false
+        if (keep !== "bluetooth" && bluetoothButton.popupOpen)
+            bluetoothButton.popupOpen = false
+        if (keep !== "sound" && soundButton.popupOpen)
+            soundButton.popupOpen = false
+    }
+
     readonly property int pocketDwellMs: 180
     property string dwellPocketId: ""
     property real dwellCenterX: 0
@@ -5425,8 +5441,11 @@ Item { // Bar content region
                 Connections {
                     target: powerModePanel
                     function onOpenChanged() {
-                        if (!powerModePanel.open && root.pinPopupOpen)
+                        if (powerModePanel.open) {
+                            root.closeOtherBarPopups("power");
+                        } else if (root.pinPopupOpen) {
                             root.pinPopupOpen = false;
+                        }
                     }
                 }
             }
@@ -5450,8 +5469,11 @@ Item { // Bar content region
                 Connections {
                     target: vpnPanel
                     function onOpenChanged() {
-                        if (!vpnPanel.open && vpnButton.popupOpen)
+                        if (vpnPanel.open) {
+                            root.closeOtherBarPopups("vpn");
+                        } else if (vpnButton.popupOpen) {
                             vpnButton.popupOpen = false;
+                        }
                     }
                 }
             }
@@ -5474,8 +5496,11 @@ Item { // Bar content region
                 Connections {
                     target: wifiPanel
                     function onOpenChanged() {
-                        if (!wifiPanel.open && networkButton.popupOpen)
+                        if (wifiPanel.open) {
+                            root.closeOtherBarPopups("wifi");
+                        } else if (networkButton.popupOpen) {
                             networkButton.popupOpen = false;
+                        }
                     }
                 }
             }
@@ -5492,8 +5517,11 @@ Item { // Bar content region
                 Connections {
                     target: bluetoothPanel
                     function onOpenChanged() {
-                        if (!bluetoothPanel.open && bluetoothButton.popupOpen)
+                        if (bluetoothPanel.open) {
+                            root.closeOtherBarPopups("bluetooth");
+                        } else if (bluetoothButton.popupOpen) {
                             bluetoothButton.popupOpen = false;
+                        }
                     }
                 }
             }
@@ -5514,8 +5542,11 @@ Item { // Bar content region
                 Connections {
                     target: soundPanel
                     function onOpenChanged() {
-                        if (!soundPanel.open && soundButton.popupOpen)
+                        if (soundPanel.open) {
+                            root.closeOtherBarPopups("sound");
+                        } else if (soundButton.popupOpen) {
                             soundButton.popupOpen = false;
+                        }
                     }
                 }
             }

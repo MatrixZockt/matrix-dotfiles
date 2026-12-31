@@ -41,6 +41,10 @@ a symlink into this repo, so an edit is one reload away and git is the undo butt
 
 ## Before you start
 
+> **Putting this on a new PC?** Follow [AGENTS.md](AGENTS.md). It is the
+> step-by-step runbook for both a person and an AI agent: base desktop,
+> dependencies, installer, reload, checks, and what cannot be copied.
+
 This is not a standalone config. It is a layer on top of
 [end-4/dots-hyprland](https://github.com/end-4/dots-hyprland), which brings Hyprland,
 Quickshell and the whole illogical-impulse shell. Install that base first, or this

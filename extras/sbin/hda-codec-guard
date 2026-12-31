@@ -113,7 +113,7 @@ probe_codec() {
     # child left in D state must not keep the caller's stdout open, or the unit
     # it was started under stays "activating" until its timeout and the resume
     # hook looks hung for a reason that has nothing to do with audio.
-    ( hda-verb "/dev/snd/$node" 0x20 0xf00 0x00 >"$out" 2>&1
+    ( hda-verb "/dev/snd/$node" 0x0 0xf00 0x00 >"$out" 2>&1
       echo $? >"$marker" ) </dev/null >/dev/null 2>&1 &
     pid=$!
 
@@ -264,6 +264,18 @@ else
     value="$(probe_codec "$node")"
     probe_rc=$?
 
+    # At boot the codec can be on the bus but still silent for a few seconds
+    # while the SOF firmware finishes loading. Do not reset a codec that is
+    # just slow: retry for up to 6 s before deciding it needs a reset.
+    if [ "$probe_rc" -eq 0 ] && [ -z "$value" ]; then value="0x0"; fi
+    probe_until=$((SECONDS + 6))
+    while [ "$probe_rc" -eq 0 ] && [ "$value" = "0x0" ] && [ "$SECONDS" -lt "$probe_until" ]; do
+        sleep 0.5
+        value="$(probe_codec "$node")"
+        probe_rc=$?
+        if [ "$probe_rc" -eq 0 ] && [ -z "$value" ]; then value="0x0"; fi
+    done
+
     if [ "$probe_rc" -eq 0 ] && [ -n "$value" ] && [ "$value" != "0x0" ]; then
         say "ok: $CODEC_ID answers on $node (vendor $value)"
         exit 0
@@ -310,7 +322,21 @@ if [ -n "$node" ] && [ "$have_hda_verb" -eq 0 ]; then
     exit 3
 fi
 
-[ -n "$node" ] && value="$(probe_codec "$node")"
+value=""
+if [ -n "$node" ]; then
+    # After a reset the codec can take several seconds to answer again.
+    # Retry for up to 15 s instead of probing once and reporting a failure
+    # while the device is still coming back (this was the boot failure).
+    probe_until=$((SECONDS + 15))
+    while :; do
+        value="$(probe_codec "$node")"
+        if [ -n "$value" ] && [ "$value" != "0x0" ]; then break; fi
+        [ "$SECONDS" -ge "$probe_until" ] && break
+        sleep 0.5
+        node="$(find_codec_node)" || node=""
+        [ -z "$node" ] && break
+    done
+fi
 
 if [ -n "$value" ] && [ "$value" != "0x0" ]; then
     start_audio_stack

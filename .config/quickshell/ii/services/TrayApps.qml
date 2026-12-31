@@ -122,6 +122,20 @@ Singleton {
         return root.windowsOf(cls).filter(w => root.isPrimaryWindow(w));
     }
 
+    // Every class the watcher enforces: the shell-owned registry PLUS any
+    // running window whose class is opted into tray.closeToTray (Discord is
+    // the one that matters -- it brings its own SNI tray icon, so it has no
+    // registry entry, and that is why the watcher never parked it at boot).
+    function trayClasses() {
+        const out = root.registry.map(e => e.cls);
+        for (const w of (HyprlandData.windowList ?? [])) {
+            const cls = w && w.class;
+            if (cls && out.indexOf(cls) === -1 && root.closeToTrayEnabled(cls))
+                out.push(cls);
+        }
+        return out;
+    }
+
     // Any window of the class exists, parked or visible.
     // For the shell's registry-backed tray apps (WhatsApp, Thunderbird) this
     // is the only visibility check: the tray icon exists while the app has a
@@ -700,8 +714,8 @@ Singleton {
         // 25s launch shield), and every later reveal was judged legitimate:
         // the vault stayed up with the app fullscreen in it. A class that has
         // a window out is skipped, so restoring via show() is untouched.
-        const inside = root.registry.some(e => {
-            const wins = root.windowsOf(e.cls);
+        const inside = root.trayClasses().some(cls => {
+            const wins = root.windowsOf(cls);
             if (wins.length === 0)
                 return false;
             const parked = wins.filter(w => w.workspace && w.workspace.name === "special:tray");
@@ -728,11 +742,11 @@ Singleton {
         // here is a window the user put there.
         if (!root.adopted && (HyprlandData.windowList ?? []).length > 0) {
             root.adopted = true;
-            for (const e of root.registry) {
-                if (!root.closeToTrayEnabled(e.cls))
+            for (const cls of root.trayClasses()) {
+                if (!root.closeToTrayEnabled(cls))
                     continue;
-                if (root.windowsOf(e.cls).length > 0 && !root.isHidden(e.cls))
-                    root.setIntent(e.cls, true, "adopt after reload");
+                if (root.windowsOf(cls).length > 0 && !root.isHidden(cls))
+                    root.setIntent(cls, true, "adopt after reload");
             }
         }
         // ── The vault itself must not sit on screen ───────────────────────
@@ -755,8 +769,7 @@ Singleton {
         // vault on screen, which is the bug this replaces.
         root.closeStrayVault();
         const seen = Object.assign({}, root.hadWindows);
-        for (const e of root.registry) {
-            const cls = e.cls;
+        for (const cls of root.trayClasses()) {
             const wins = root.windowsOf(cls);
             const has = wins.length > 0;
             if (!root.closeToTrayEnabled(cls)) {

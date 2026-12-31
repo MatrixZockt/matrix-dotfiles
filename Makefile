@@ -56,4 +56,7 @@ deps: ## Install the runtime dependencies this config needs (no bloat)
 deps-dry: ## Show what `make deps` would install
 	@./scripts/install-deps.sh --dry-run
 
-.PHONY: help reload check keybinds status save push install deps deps-dry
+verify: ## Check that the repo is fully installed on this machine
+	@./scripts/verify-install.sh
+
+.PHONY: help reload check keybinds status save push install deps deps-dry verify

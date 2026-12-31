@@ -57,7 +57,9 @@ for pair in "applications:$HOME/.local/share/applications" \
     [[ -d "$src" ]] || continue
     mkdir -p "$dest"
     for f in "$src"/*; do
-        [[ -e "$f" ]] || continue
+        # Skip directories (e.g. __pycache__): `install` aborts the whole
+        # script when handed one, which used to cut the bin copy short.
+        [[ -f "$f" ]] || continue
         echo "  copy    $(basename "$f") -> $dest"
         # bin/ holds executables (appimage-run, the double-click handler):
         # install with the exec bit. Everything else is plain data.
@@ -297,6 +299,51 @@ fi
 # button.ko) so the parameter has to be set at boot from userspace. The unit's
 # header carries the measurement and the revert recipe; a failure here is
 # visible in `systemctl --failed` and named by lid-guard.sh in the journal.
+
+# Remaining system-wide files in extras/etc and extras/lib (sysctl, udev and
+# modprobe rules, hda-codec watch units, sleep hooks). The blocks above cover
+# the files with special setup; this loop makes sure a fresh machine also gets
+# the rest, and enables the timer that goes with them. Same silent-sudo rule:
+# without root these are skipped with a note, never a password prompt.
+ROOT_EXTRAS=0
+if [[ $DRY_RUN -eq 0 ]]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        ROOT_EXTRAS=1
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        ROOT_EXTRAS=1
+    else
+        echo "  (skipped: run 'sudo bash install.sh' to deploy extras/etc and extras/lib)"
+    fi
+fi
+if [[ $ROOT_EXTRAS -eq 1 ]]; then
+    sudo_or=""
+    [ "$(id -u)" -ne 0 ] && sudo_or="sudo"
+    if [[ -d "$REPO/extras/etc" ]]; then
+        while IFS= read -r -d '' f; do
+            rel="${f#$REPO/extras/}"
+            $sudo_or install -Dm 0644 "$f" "/$rel"
+            echo "  system  /$rel"
+        done < <(find "$REPO/extras/etc" -type f -print0 | sort -z)
+    fi
+    if [[ -d "$REPO/extras/lib/systemd/system" ]]; then
+        for f in "$REPO/extras/lib/systemd/system"/*; do
+            [[ -e "$f" ]] || continue
+            $sudo_or install -Dm 0644 "$f" "/etc/systemd/system/$(basename "$f")"
+            echo "  system  /etc/systemd/system/$(basename "$f")"
+        done
+    fi
+    if [[ -d "$REPO/extras/lib/systemd/system-sleep" ]]; then
+        for f in "$REPO/extras/lib/systemd/system-sleep"/*; do
+            [[ -e "$f" ]] || continue
+            $sudo_or install -Dm 0755 "$f" "/usr/lib/systemd/system-sleep/$(basename "$f")"
+            echo "  sleep   $(basename "$f")"
+        done
+    fi
+    $sudo_or systemctl daemon-reload >/dev/null 2>&1 || true
+    $sudo_or systemctl enable hda-codec-boot-guard.service hda-codec-watch.timer >/dev/null 2>&1 || true
+    $sudo_or sysctl --system >/dev/null 2>&1 || true
+    $sudo_or udevadm control --reload >/dev/null 2>&1 || true
+fi
 
 # Make AppImages and loose executables launch on double-click, permanently:
 # register appimage-run as the default handler for their mime types. This

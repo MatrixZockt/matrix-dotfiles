@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Services.Mpris
 import qs.services
@@ -104,8 +105,8 @@ Singleton {
     //                absent on purpose: they never put white frames on screen).
     //
     //   browserApps  everything that can play both. A browser suspends the
-    //                shader ONLY while one of its windows is on screen in real
-    //                fullscreen -- the state a video is actually watched in.
+    //                shader only while a visible window is in real fullscreen
+    //                or shows the tab that has the media (see below).
     //
     // WHY BROWSERS NEED THAT SECOND TEST (2026-11-21). Keying a browser off the
     // app name alone meant that music playing in a tab -- and every pause and
@@ -115,6 +116,11 @@ Singleton {
     // changes the screen brightness or removes the anti-flash". A background
     // tab is not a video, and a fullscreen value below 2 is not fullscreen
     // (1 is maximized, which a music tab can also be), so neither holds now.
+    //
+    // VIDEO IN A NORMAL WINDOW (2027-01-02). A browser also holds while the
+    // title of a visible window contains the title its player publishes: that
+    // tab is then the one in front. Music in a background tab does not match. A
+    // paused video still counts, so pause and play do not change the brightness.
     readonly property var videoApps: [
         "mpv", "vlc", "celluloid", "haruna", "totem", "smplayer",
         "kodi", "freetube", "qutebrowser", "epiphany"
@@ -155,6 +161,8 @@ Singleton {
     property bool dedicatedPlaying: false
     property bool browserPlaying: false
     property bool browserFullscreen: false
+    property bool browserTabInFront: false
+    property var browserTitles: []
     property bool videoPlaying: false
     property string videoName: ""
 
@@ -164,24 +172,58 @@ Singleton {
         const browsers = playing.filter(p => root.matchesApp(p, root.browserApps));
         root.dedicatedPlaying = dedicated.length > 0;
         root.browserPlaying = browsers.length > 0;
+        root.browserTitles = (Mpris.players.values ?? [])
+            .filter(p => root.matchesApp(p, root.browserApps)
+                && p.playbackState !== MprisPlaybackState.Stopped)
+            .map(p => root.plainTitle(p.trackTitle))
+            .filter(t => t.length >= 3);
         root.videoName = String((dedicated[0] ?? browsers[0])?.identity ?? "");
-        if (root.browserPlaying) {
+        if (root.browserPlaying || root.browserTitles.length > 0) {
             root.refreshBrowserWindow();
         } else {
             root.browserFullscreen = false;
+            root.browserTabInFront = false;
             root.updateVideoPlaying();
         }
     }
 
-    function updateVideoPlaying() {
-        // Assigning the same boolean does not emit, so a poll that changes
-        // nothing costs nothing: no write, no re-apply.
-        root.videoPlaying = root.dedicatedPlaying
-            || (root.browserPlaying && root.browserFullscreen);
+    Timer {
+        id: releaseTimer
+        interval: 1200
+        onTriggered: root.videoPlaying = false
     }
 
-    // Is a browser window in REAL fullscreen right now? Only asked while a
-    // browser is playing, and one readback is queued rather than stacked.
+    // React to the window change itself; the poll below is only the fallback.
+    Connections {
+        target: Hyprland
+        function onRawEvent(event) {
+            if (["fullscreen", "activewindowv2", "windowtitlev2",
+                    "workspacev2", "closewindow"].includes(event.name))
+                root.refreshVideoHold();
+        }
+    }
+
+    function plainTitle(title) {
+        return String(title ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+    }
+
+    function updateVideoPlaying() {
+        // Hold at once, let go late: a track change or a buffering gap must not
+        // flip the shader on and off over a running video.
+        const video = root.dedicatedPlaying || root.browserFullscreen
+            || root.browserTabInFront;
+        if (video) {
+            releaseTimer.stop();
+            root.videoPlaying = true;
+        } else if (root.videoPlaying && !releaseTimer.running) {
+            releaseTimer.start();
+        }
+    }
+
+    // Is a visible browser window in REAL fullscreen, or showing the tab that
+    // plays? Visible, not focused: clicking the window beside a video must not
+    // bring the shader back. Only asked while a browser has media, and one readback is
+    // queued rather than stacked.
     property bool pendingWindowRead: false
 
     function refreshBrowserWindow() {
@@ -194,20 +236,43 @@ Singleton {
 
     Process {
         id: activeWindowProc
-        command: ["hyprctl", "-j", "activewindow"]
+        command: ["sh", "-c", "hyprctl -j monitors; echo '@@'; hyprctl -j clients"]
         stdout: StdioCollector {
             onStreamFinished: {
                 let full = false;
+                let inFront = false;
                 try {
-                    const win = JSON.parse(text);
-                    const cls = String(win?.class ?? "").toLowerCase();
-                    const fullscreen = Number(win?.fullscreen ?? 0);
-                    // 2 is fullscreen; 1 is only maximized.
-                    full = fullscreen >= 2 && root.browserApps.some(n => cls.includes(n));
+                    const parts = text.split("\n@@\n");
+                    // No flatMap in this QML engine.
+                    const shown = [];
+                    for (const m of JSON.parse(parts[0]))
+                        shown.push(m.activeWorkspace?.id, m.specialWorkspace?.id || undefined);
+                    const wins = JSON.parse(parts[1]).filter(w =>
+                        w.mapped && !w.hidden && shown.includes(w.workspace?.id));
+                    for (const win of wins) {
+                        const cls = String(win.class ?? "").toLowerCase();
+                        if (!root.browserApps.some(n => cls.includes(n)))
+                            continue;
+                        // 2 is fullscreen; 1 is only maximized.
+                        if (Number(win.fullscreen ?? 0) >= 2) {
+                            full = true;
+                            continue;
+                        }
+                        // Covered by another window's fullscreen: not visible.
+                        if (wins.some(o => o.workspace.id === win.workspace.id
+                                && Number(o.fullscreen ?? 0) >= 2))
+                            continue;
+                        const title = root.plainTitle(win.title);
+                        if (root.browserTitles.some(t => title.includes(t)))
+                            inFront = true;
+                    }
                 } catch (e) {
                     full = false;
+                    inFront = false;
+                    console.log(`[HyprlandAntiFlashbangShader] Could not read windows: ${e}`);
                 }
                 root.browserFullscreen = full;
+                root.browserTabInFront = inFront;
             }
         }
         onExited: {
@@ -232,12 +297,11 @@ Singleton {
         function onPlayingPlayersChanged() { root.refreshVideoHold(); }
     }
 
-    // Cleared when the user sets a level BY HAND during playback -- a click that
-    // visibly does nothing reads as a broken switch -- and re-armed when the
-    // video stops, so the next one holds again.
-    property bool autoHold: true
-    readonly property bool heldByVideo: root.videoPlaying && root.autoHold
-    onVideoPlayingChanged: if (!root.videoPlaying) root.autoHold = true
+    // Always held while a video is up. The button still changes the remembered
+    // level then; it takes effect when the video is gone. (Until 2027-01-02 a
+    // click during playback cancelled the hold, which left the shader running
+    // over the rest of the video.)
+    readonly property bool heldByVideo: root.videoPlaying
     onHeldByVideoChanged: root.apply()
 
     // What the compositor should hold: the user's level, or nothing while a
@@ -300,10 +364,6 @@ Singleton {
         // fall through `pathFor()` to "" and turn the effect off in silence.
         if (!(level in root.levels))
             return;
-        // Asked for by hand while a video plays: honour it for the rest of that
-        // playback instead of having the hold undo the click on the next frame.
-        if (root.videoPlaying)
-            root.autoHold = false;
         root.intent = level;
         // THE SCREEN FIRST, THE STATE FILE SECOND. This order is the fix for the
         // switch and the compositor disagreeing: a click that wrote Persistent

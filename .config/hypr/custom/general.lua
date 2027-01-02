@@ -204,6 +204,15 @@ hl.config({
     },
 })
 
+-- Keep the panel out of HDR mode for fullscreen HDR video. Each switch is a full
+-- screen reset, which showed as black blinking in fullscreen Brave (2027-01-02).
+-- HDR video then plays in normal brightness, as it does in a window.
+hl.config({
+    render = {
+        cm_auto_hdr = 0,
+    },
+})
+
 -- Keyboard layouts are NOT set here any more. They live in the shell config
 -- (keyboard.layouts) and are written to custom/keyboard.lua by
 -- scripts/keyboard/apply.sh, so the settings app can manage them. That file is
